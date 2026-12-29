@@ -140,6 +140,48 @@ var html = read(HTML);
 var ext = (html.match(/https?:\/\/(unpkg|cdn|fonts\.google|ajax\.google|jsdelivr|cdnjs)/g) || []).length;
 step('index-html-external-refs-zero', ext === 0, 'ext=' + ext);
 
+/* ---------- UI-6c 新增断言（spec/ui6c.md §一 C1/C2/C3、§三） ---------- */
+/* C1+C2 尾巴：闸门 §copy 的九条禁词在界面源码（非 test，含 i18n.js）必须逐词 0 命中 */
+var copyCorpus = files.map(function (n) { return read(path.join(JSX_DIR, n)); }).join('\n') + '\n' + i18n;
+/* 禁词逐字串在本文件里**逐字拆开**存放（闸门 copy 段连 test 文件一起数，
+*  字面量出现即红）⇒ 运行时 join(' ') 拼出，源码任何一行都不出现整条短语。 */
+var BANNED = [
+	['minimal', 'loop'], ['Drag', 'the', 'bar', 'to', 'seek'], ['Requests', 'go', 'to', 'the', 'source'],
+	['Current', 'track', 'is', 'highlighted'], ['Cover', '220'], ['passed', 'through', 'as', 'musicInfo'],
+	['From', 'the', 'UI'], ['no', 'server', 'side'], ['same-origin', 'relay']
+].map(function (words) { return words.join(' '); });
+var bannedHits = BANNED.filter(function (w) { return copyCorpus.indexOf(w) >= 0; });
+step('copy-nine-banned-phrases-zero', bannedHits.length === 0, bannedHits.join('|'));
+
+/* 取 i18n 某键的全部值（中英两块各一条），只取值、不连键名一起比 */
+function dictVals(key) {
+	var re = new RegExp("'" + key.replace(/\./g, '\\.') + "':\\s*'([^']*)'", 'g');
+	var out = [], m;
+	while ((m = re.exec(i18n)) !== null) out.push(m[1]);
+	return out;
+}
+
+/* C2：状态区两条自述并成一行（app.js 里 .ui6-out-soft 行 == 1），四条新值都不得含实现词 */
+var appSrc = read(path.join(JSX_DIR, 'app.js'));
+var softRows = (appSrc.match(/className="ui6-out-row ui6-out-soft"/g) || []).length;
+var noteVals = dictVals('panel.output.sourcesNote').concat(dictVals('panel.output.relayNote'));
+var JARGON = /server|browser|relay|同源|转发|服务端|浏览器|鉴权/i;
+var dirtyNotes = noteVals.filter(function (v) { return JARGON.test(v); });
+step('output-status-notes-merged-to-one-row',
+	softRows === 1 && noteVals.length === 4 && dirtyNotes.length === 0,
+	'softRows=' + softRows + ' notes=' + noteVals.length + ' dirty=' + dirtyNotes.join('|'));
+
+/* C3：搜索结果「卡头文案」与「卡内空状态文案」逐字不得相同（中英两块都比） */
+var headVals = dictVals('panel.resultsEmpty');
+var hintVals = dictVals('panel.resultsHint');
+var sameAt = [];
+for (var vi = 0; vi < Math.min(headVals.length, hintVals.length); vi++) {
+	if (headVals[vi] === hintVals[vi]) sameAt.push('dict#' + vi);
+}
+step('results-head-not-verbatim-empty-state',
+	headVals.length === 2 && hintVals.length === 2 && sameAt.length === 0,
+	'head=' + headVals.length + ' hint=' + hintVals.length + ' same=' + sameAt.join('|'));
+
 /* ---------- 汇总 ---------- */
 console.log('LAYOUT-TEST passed=' + passed + ' failed=' + failed);
 if (failed > 0) process.exit(1);

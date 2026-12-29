@@ -290,8 +290,8 @@ class OutputStatus extends Component {
 
 				<div className="ui6-out-row">{t('panel.output.mpd', {port: MPD_PORT})}</div>
 				<div className="ui6-out-row">{t('panel.output.http', {port: JUKEBOX_PORT})}</div>
-				<div className="ui6-out-row ui6-out-soft">{t('panel.output.sourcesNote')}</div>
-				<div className="ui6-out-row ui6-out-soft">{t('panel.output.relayNote')}</div>
+				{/* UI-6c C2（spec/ui6c.md §一 C2）：两行技术自述并成一行，文案改为用户话（i18n panel.output.sourcesNote / relayNote）；状态区总行数 -1，不新增节点类型、不引入外部资源。 */}
+				<div className="ui6-out-row ui6-out-soft">{t('panel.output.sourcesNote') + ' · ' + t('panel.output.relayNote')}</div>
 
 				<div className="ui6-out-row ui6-out-modes">
 					<PlayerStopButton key="stop" events={this.props.events} />

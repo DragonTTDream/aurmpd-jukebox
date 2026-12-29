@@ -1061,10 +1061,6 @@ export default class Sources extends Component {
 							onKeydown={function (e) { if (e.key === 'Enter') self.importOnline(); }} />
 						<button className="ui mini primary button" disabled={this.state.importing}
 							onClick={this.importOnline}>{this.state.importing ? t('sources.importing') : t('sources.import')}</button>
-						<label className="ui mini basic button lx-local-import">
-							<input type="file" accept=".js,.javascript" onChange={this.onFilePicked} />
-							{t('sources.localImport')}
-						</label>
 					</div>
 				</div>
 				{/* D7（spec/ui6b.md §一 D7，证据 i18n 键 panel.sourcesNote）：导入区只留「导入 / 数量 / 日志」，
@@ -1104,7 +1100,7 @@ export default class Sources extends Component {
 				) : null}
 				{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
 				{isKuwo ? this.renderKuwo() :
-					<div className="kuwo-empty">{t('panel.resultsEmpty')}</div>}
+					<div className="kuwo-empty">{t('panel.resultsHint')}</div>}
 				{isKuwo ? (
 					<div className="ui6-res-pager">
 						<button className="ui mini basic button" disabled={this.state.kuwoBusy || pn <= 1}

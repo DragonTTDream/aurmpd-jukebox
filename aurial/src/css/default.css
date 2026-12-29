@@ -855,8 +855,6 @@
 .lx-count { font-weight: 400; opacity: .75; }
 .lx-import-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .lx-online-input { flex: 1 1 14em; min-width: 8em; }
-.lx-local-import { display: inline-flex; align-items: center; cursor: pointer; }
-.lx-local-import input[type="file"] { display: none; }
 
 .lx-error {
 	margin-top: .4em; padding: .35em .6em;
