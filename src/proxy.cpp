@@ -65,6 +65,8 @@ struct ProxyCtx {
   bool chunked_up;                // 上游 Transfer-Encoding: chunked
   bool chunked_out;               // 回浏览器用分块（上游无 Content-Length）
   bool chunk_trailer, bad_framing;
+  bool need_crlf;                 // G7-S4：一块正文吃完后，块尾 CRLF 必须先消费，不得进长度行解析
+  bool terminator_written;        // G7-S4：分块输出的终止块只写一次
   long long content_len;          // 上游 Content-Length，-1 = 未知
   size_t in_chunk, forwarded;
   char url[PROXY_URL_MAX];
@@ -241,7 +243,11 @@ static struct mg_connection *live_client(struct mg_connection *uc, struct ProxyC
 
 static void proxy_finish_client(struct mg_connection *c, struct ProxyCtx *ctx) {
   if (c == NULL) return;
-  if (ctx->state == PROXY_ST_STREAM && ctx->chunked_out) mg_http_write_chunk(c, NULL, 0);
+  // G7-S4：终止块条件不再依赖 state（收尾点已在置 DONE 之前调用本函数），且只写一次
+  if (ctx->chunked_out && !ctx->terminator_written) {
+    mg_http_write_chunk(c, NULL, 0);
+    ctx->terminator_written = true;
+  }
   c->is_resp = 0;
   c->is_draining = 1;  // 发完就关
 }
@@ -354,6 +360,19 @@ static void proxy_pump(struct mg_connection *uc, struct ProxyCtx *ctx) {
     }
     if (len == 0) return;
 
+    // G7-S4：块尾 CRLF 在这里消费掉（原 :403-409 的分支要求 avail==0，永不可达，
+    // 于是 CRLF 被喂进长度行解析、置 bad_framing、把未转发正文整块丢掉 = 截断根因）
+    if (ctx->chunked_up && ctx->in_chunk == 0 && ctx->need_crlf) {
+      if (len >= 2) {
+        mg_iobuf_del(&uc->recv, 0, 2);
+        ctx->need_crlf = false;
+        len = uc->recv.len;
+        buf = uc->recv.buf;
+        continue;
+      }
+      return;  // CRLF 还没收全，下次 poll 再来
+    }
+
     if (ctx->chunked_up && ctx->in_chunk == 0) {
       if (ctx->chunk_trailer) {  // 0 长度块 ⇒ 正文结束
         ctx->state = PROXY_ST_DONE;
@@ -410,7 +429,10 @@ static void proxy_pump(struct mg_connection *uc, struct ProxyCtx *ctx) {
     used = proxy_forward(uc, ctx, (const char *) buf, avail);
     if (used == 0) return;  // 客户端没了 / 反压：数据留在原地，下次 poll 再搬
     mg_iobuf_del(&uc->recv, 0, used);
-    if (ctx->in_chunk > 0) ctx->in_chunk -= used;
+    if (ctx->in_chunk > 0) {
+      ctx->in_chunk -= used;
+      if (ctx->chunked_up && ctx->in_chunk == 0) ctx->need_crlf = true;  // G7-S4：下一轮先跳块尾 CRLF
+    }
     if (used < avail) return;  // 只搬了 64 KiB，剩下的下次搬
     if (ctx->content_len >= 0 && (long long) ctx->forwarded >= ctx->content_len) {
       ctx->state = PROXY_ST_DONE;
@@ -479,7 +501,14 @@ static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
     if (ctx->state == PROXY_ST_AWAIT) proxy_send_head(c, ctx, hm);
     proxy_pump(uc, ctx);
   } else if (ev == MG_EV_ERROR) {  // DNS 发不出去 / 连接失败 ⇒ 502
-    if (ctx->state == PROXY_ST_AWAIT) proxy_reject_live(uc, ctx, 502, "upstream-failed");
+    if (ctx->state == PROXY_ST_AWAIT) {
+      proxy_reject_live(uc, ctx, 502, "upstream-failed");
+    } else if (ctx->state == PROXY_ST_STREAM) {
+      // G7-S4：内置 TLS 收到 close_notify 会走 mg_error（mongoose.c:10845）。
+      // 流中途的这类"上游结束"必须按完成收尾：先搬完缓冲，再写终止块，不得回 502、不得丢正文。
+      proxy_pump(uc, ctx);
+      proxy_finish_client(live_client(uc, ctx), ctx);
+    }
     ctx->state = PROXY_ST_DONE;
   } else if (ev == MG_EV_CLOSE) {
     struct mg_connection *c = live_client(uc, ctx);
