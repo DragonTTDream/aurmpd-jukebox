@@ -895,3 +895,53 @@
 .lx-card-relay-base { font-size: .74em; opacity: .7; word-break: break-all; }
 .relay-field .relay-hint { font-size: .78em; opacity: .75; margin-top: .35em; line-height: 1.45; }
 .relay-field .relay-base-bad { margin-top: .45em; }
+
+/* ============ UI-4 歌词面板（spec/ui4.md §一） ============ */
+/* 歌词区 = 以当前行为中心的 5 行窗口随进度滑动（进度只用现成 mpdstate 的 elapsedTime，
+   不自起计时器）：桌面档隐藏最外两行 = 3 行（上一行淡 / 当前行大字高亮 / 下一行常规），
+   竖屏档 5 行全显。见 nowplaying.js 的 currentLines(LYRIC_WINDOW=2)。 */
+.nowplaying-lyric-panel { margin: .1em 0 .5em; }
+.nowplaying-lyric { overflow: hidden; max-height: 5.6em; }
+.nowplaying-lyric-row { display: flex; align-items: baseline; gap: .45em; line-height: 1.5; opacity: .55; transition: opacity .18s linear; }
+.nowplaying-lyric-row.prev { opacity: .4; }
+.nowplaying-lyric-row.next { opacity: .78; }
+.nowplaying-lyric-row.current { opacity: 1; font-weight: 700; color: #2185d0; }
+.nowplaying-lyric-row.blank { opacity: .12; }
+.nowplaying-lyric-row.edge { display: none; }
+.nowplaying-lyric-text { flex: 1 1 auto; min-width: 0; overflow-wrap: break-word; }
+.nowplaying-lyric-ts { flex: 0 0 auto; font-family: monospace; font-size: .7em; opacity: .5; }
+.nowplaying-lyric-trans { flex: 0 1 auto; opacity: .72; font-size: .82em; }
+.nowplaying-lyric-word.off { opacity: .25; }
+.nowplaying-lyric-word.on { opacity: 1; }
+.nowplaying-lyric.font-s .nowplaying-lyric-row { font-size: .92em; }
+.nowplaying-lyric.font-m .nowplaying-lyric-row { font-size: 1.05em; }
+.nowplaying-lyric.font-l .nowplaying-lyric-row { font-size: 1.3em; }
+.nowplaying-lyric .nowplaying-lyric-row.current { font-size: 1.35em; }
+.nowplaying-lyric-note { font-size: .78em; color: #a5673f; margin: .1em 0 .2em; }
+.nowplaying-lyric-fallback { text-align: center; }
+.nowplaying-lyric-fb-title { font-size: 1.9em; font-weight: 700; line-height: 1.2; overflow-wrap: break-word; }
+.nowplaying-lyric-fb-artist { font-size: 1.1em; opacity: .8; margin-bottom: .25em; }
+.nowplaying-lyric-fb-note { font-size: .8em; opacity: .75; margin-bottom: .3em; }
+.nowplaying-lyric-fb-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.nowplaying-lyric-paste { flex: 1 1 12em; min-width: 8em; min-height: 3.2em; font-size: .8em; font-family: monospace; }
+.nowplaying-lyric-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .55em; font-size: .8em; margin-top: .25em; }
+.nowplaying-lyric-group { display: inline-flex; align-items: center; gap: .3em; }
+.nowplaying-lyric-bar .ui.button { padding: .35em .6em; }
+.nowplaying-lyric-toggle { display: inline-flex; align-items: center; gap: .3em; }
+
+/* 手机 / iPad 竖屏档（面板 5，390×844 一类）：歌词 5 行、当前行高亮、控件收成一行。
+   Wyse 800×480 一档本批不做（spec §一.8）。 */
+@media (max-width: 420px) {
+	.nowplaying-lyric { max-height: 12em; }
+	.nowplaying-lyric-row.edge { display: flex; }
+	.nowplaying-lyric-row.prev { opacity: .5; }
+	.nowplaying-lyric-row.next { opacity: .8; }
+	.nowplaying-lyric-row.current { color: #db2828; }
+	.nowplaying-lyric-bar { flex-wrap: nowrap; overflow-x: auto; }
+	.nowplaying-lyric-group { flex: 0 0 auto; }
+	.nowplaying-lyric-toggle { flex: 0 0 auto; }
+	.nowplaying-lyric-bar .ui.button { padding: .3em .45em; margin: 0; }
+	.nowplaying-lyric-fb-title { font-size: 1.5em; }
+	.nowplaying-lyric-fb-actions { flex-wrap: nowrap; }
+	.nowplaying-lyric-paste { min-height: 2.4em; }
+}

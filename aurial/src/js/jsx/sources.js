@@ -148,8 +148,129 @@ export default class Sources extends Component {
 		this.setHomepage = this.setHomepage.bind(this);
 		this.setHeadersJson = this.setHeadersJson.bind(this);
 
+		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
+		props.events.subscribe({
+			subscriber: this,
+			event: ["lyricRequest"]
+		});
+		this.receive = this.receive.bind(this);
+		this.requestLyric = this.requestLyric.bind(this);
+		this.onLyricRequest = this.onLyricRequest.bind(this);
+
 		this.hydrate();
 	}
+
+	/* ---------------- UI-4 取词（spec/ui4.md §一.3，发起处 = 本文件的取链成功处） ----------------
+	 *
+	 * lx 规范只有三个动作：musicUrl / lyric / pic；本批用 lyric。请求形状（info 原样透传给脚本，
+	 * 字段名是本批自定、逐字写进 work/ui1/RESULT-ui4.md）：
+	 *   {type: null, musicInfo: {name, song, singer, source, duration, hash, strid, tmid, url, target}}
+	 *     name/song = 标题；singer = 艺术家；source = 平台键；duration = 秒；
+	 *     hash/strid/tmid = 本批没有上游条目 ID，一律空串；url = 交给点歌链路的播放地址；target = 取到的直链。
+	 * 返回值必须过现成宿主校验（lxhost.js:107-112 与常量 63-65：主歌词 string <= 51200、
+	 * tlyric/rlyric < 5120、lxlyric < 8192，不合格子项置 null；主项不合格判失败），
+	 * 校验不过 ⇒ 事件里带 error ⇒ 播放视图走降级形态。
+	 *
+	 * 逐字事实（写进结论，不放宽宿主）：宿主白名单里只有 local 源允许声明 lyric 动作
+	 * （lxhost.js:47-55），在线平台键（kw/kg/tx/wy/mg/xm）在现成宿主下必然被拒
+	 * 「action not declared」⇒ 这里把原因经事件写明，界面显示降级，不静默。
+	 */
+	requestLyric(record, sourceKey, quality, songInfo) {
+		var self = this;
+		var info = songInfo || {};
+		var url = String(info.url || '');
+
+		function publish(payload) {
+			if (self.props.events) self.props.events.publish({event: 'lyricResult', data: payload});
+		}
+
+		// spec §一.3 末句：本地条目不发取词请求
+		if (sourceKey === 'local') {
+			publish({url: url, source: sourceKey, local: true});
+			return;
+		}
+
+		var src = (record && record.sources) ? record.sources[sourceKey] : null;
+		if (!src || !(src.actions instanceof Array) || src.actions.indexOf('lyric') < 0) {
+			publish({url: url, source: sourceKey, error: t('lyric.actionUnsupported')});
+			return;
+		}
+
+		this.hostRequest(record, 'lyric', sourceKey, {
+			type: null,
+			musicInfo: {
+				name: String(info.name || ''),
+				song: String(info.song || ''),
+				singer: String(info.singer || ''),
+				source: sourceKey,
+				duration: Number(info.duration || 0),
+				hash: String(info.hash || ''),
+				strid: String(info.strid || ''),
+				tmid: String(info.tmid || ''),
+				url: String(info.url || ''),
+				target: String(info.target || '')
+			}
+		}).then(function (r) {
+			var d = (r && r.data) ? r.data : {};
+			publish({
+				url: url, source: sourceKey, quality: quality,
+				lyric: d.lyric, tlyric: d.tlyric, rlyric: d.rlyric, lxlyric: d.lxlyric
+			});
+		}, function (err) {
+			publish({url: url, source: sourceKey, error: err && err.message ? err.message : String(err)});
+		});
+	}
+
+	/** 播放视图的「搜词」按钮：把当前歌名/艺术家填进在线搜索输入框，再向声明了 lyric 的源要词 */
+	onLyricRequest(d) {
+		var self = this;
+		if (!d) return;
+		var song = String(d.song || '').trim();
+		var singer = String(d.singer || '').trim();
+		var text = [song, singer].filter(function (v) { return v !== ''; }).join(' ');
+		this.setState({playSong: text});
+
+		var picked = null;
+		var key = '';
+		function pick(wantKey) {
+			self.usableRecords().forEach(function (rec) {
+				if (picked) return;
+				var s = rec.sources[wantKey];
+				if (!s || s.actions.indexOf('lyric') < 0) return;
+				picked = rec;
+				key = wantKey;
+			});
+		}
+		if (this.state.playSource) pick(this.state.playSource);
+		if (!picked) {
+			this.usableRecords().forEach(function (rec) {
+				if (picked) return;
+				Object.keys(rec.sources).forEach(function (k) {
+					if (picked) return;
+					if (rec.sources[k].actions.indexOf('lyric') >= 0) { picked = rec; key = k; }
+				});
+			});
+		}
+
+		var url = String(d.url || '');
+		if (!picked) {
+			this.logLine(t('lyric.noSource'));
+			if (this.props.events) this.props.events.publish({
+				event: 'lyricResult', data: {url: url, source: key, error: t('lyric.noSource')}
+			});
+			return;
+		}
+		this.logLine(t('lyric.requested', {source: key, song: text}));
+		this.requestLyric(picked, key, null, {
+			name: song, song: song, singer: singer,
+			duration: Number(d.duration || 0), url: url
+		});
+	}
+
+	receive(event) {
+		if (event && event.event === 'lyricRequest') this.onLyricRequest(event.data);
+	}
+
 
 	/* ---------------- 持久化与恢复 ---------------- */
 
@@ -520,6 +641,13 @@ export default class Sources extends Component {
 			var tracks = [{ artist: '', album: '', title: song, url: playUrl }];
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: url, source: sourceKey, quality: quality}
+			});
+			// UI-4 取词（spec/ui4.md §一.3）：条目由在线源给出 ⇒ 对该源发起 lyric 动作调用；
+			// 本地条目（sourceKey==='local'）不发取词请求（requestLyric 里判，直接交降级形态）。
+			// 现成点歌链路与代流改写（上面几行 + 下面的 fetch）逐字未动。
+			self.requestLyric(record, sourceKey, quality, {
+				name: song, song: song, singer: '', duration: 0,
+				url: playUrl, target: url
 			});
 			return fetch('/api/queue/add/play', {
 				method: 'POST',

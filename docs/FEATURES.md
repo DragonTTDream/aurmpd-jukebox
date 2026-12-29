@@ -659,3 +659,15 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 - **前端接入**（`aurial/src/js/jsx/sources.js` + `settings.js`）：音源卡片新增**站点主页**（默认取脚本头 `@homepage`）与**注入头 JSON**（默认 `{"Referer":"<站点主页>/","User-Agent":"<固定 UA>"}`），连同每源的**走代流**开关（默认开）一起随源记录存 localStorage；设置页新增**代流基址**输入框（默认 `http://192.168.1.9:8090/stream`，存键 `lxRelayBase`，与 Subsonic 的 `url/username/token/salt` 不撞名；代码逻辑只读 localStorage，不把地址写进判断）。播放时：开启 ⇒ 取链得到的直链改写成 `<基址>?u=<encodeURIComponent(直链)>&h=<btoa(unescape(encodeURIComponent(头JSON)))>` 再交给现成的 `/api/queue/add/play` 点歌链路（端点与请求体形状逐字保留）；关闭 ⇒ 裸 URL 直接进点歌链路（G1 实证裸 http 流可播）。取链失败/超时/校验不过的红字写明原因并提示"可尝试开启走代流"。
 - **自测**：`work/g3/relay/selftest.py`（零第三方依赖、自带 mock 上游、全离线）末行 `RELAY-SELFTEST passed=27 failed=0`，覆盖注入头、`Range` 透传与 `206`+`Content-Range`、内网目标 `403`、非法协议 `400`、上游 404 透传、64 KiB 流式完整性、客户端断开、日志字段。
 - **实现位置**：`work/g3/relay/jukebox-relay.py`、`work/g3/relay/selftest.py`、`aurial/src/js/jsx/sources.js`（改写与卡片配置）、`aurial/src/js/jsx/settings.js`（基址输入框）、`aurial/src/js/i18n.js`（中英新词条）、`aurial/src/css/default.css` 末尾。
+
+### 7.9 歌词面板（UI-4）
+- **是什么**：主播放视图（`播放` 页，不新开标签页）在进度区下方新增歌词区：当前行大字高亮、上一行淡色、下一行常规色，随播放进度自动滚动到当前行；**播放进度只用现成 mpd 状态里的 elapsedTime**（player.js 转发的 WebSocket 推送），前端不自起第二个计时器估位置。
+- **LRC 解析**（自写、零依赖、纯函数）：支持一行多个时间戳（`[00:01.20][00:30.00]文本` 拆成两条）、`[mm:ss]` 与 `[mm:ss.xx]`（也认 `.xxx` 毫秒写法与 `mm:ss:xx`）、空文本行（`[00:00.00]` 后为空 ⇒ 不高亮）；元数据行（`[ti:][ar:][by:][al:][re:][ve:]` 等）只进元数据、不进逐行序列；文件级 `[offset:±毫秒]` 参与时间平移（换算成秒后与校准偏移同向叠加）；解析不出任何时间戳 ⇒ 判「无歌词」走降级形态；非法行（空标签、未闭合、秒数越界、无标签纯文本）一律忽略且不崩。
+- **取词链路**：条目由在线源播放时（现成 `lxOnlineMeta` 事件同一处）对该源发起 `lyric` 动作调用，`info` 原样透传（本批 `musicInfo` 形状见下），返回值必须过现成宿主校验（`{lyric, tlyric, rlyric, lxlyric}`，主歌词 string ≤51200、`tlyric/rlyric<5120`、`lxlyric<8192`，lxhost.js:63-112 逐字常量），不合格走降级形态。**本地条目不发取词请求**（也走降级形态，不发网络）。
+- **无歌词降级形态**（绝不出现空面板）：大字歌名 + 艺术家 + 两个控件——「搜词」按钮（把当前歌名/艺术家填进在线搜索输入框并向音源取词）与「粘贴歌词」文本框 + 应用按钮（粘贴的 LRC 只在内存里解析显示）。
+- **歌词正文只存在于内存**：`lrc.js` 里没有任何本地存储/文件/网络调用，单测逐字断言其源码不含 `localStorage`；只有校准/字号/显示开关这类**用户偏好**持久化（localStorage 键 `lxLyricPrefs`，与 `lxSources`/`lxRelayBase` 不撞名）。换曲即丢弃歌词正文。
+- **校准控件**：偏移 `−0.6 / 0.0 / +0.6` 秒三档（约定：偏移值加到每行时间戳上，正值让歌词延后出现）；字号 3 档（小/中/大）；「显示时间戳」开关；「显示翻译行」开关（`tlyric` 解析后取与当前行时间最近的翻译行合并显示）。
+- **逐字 KTV**：`lxlyric` 可解析时按字推进（已过字实色、未到字淡色，逐字时间戳同样参与校准平移）；解析不了 ⇒ 整行高亮，并在界面上写明「上游给了 lxlyric 但形状不可解析 ⇒ 整行模式」，不静默。
+- **手机 / iPad 竖屏档**：`max-width: 420px` 的 media query —— 歌词 5 行全显（桌面档隐藏窗口最外两行 = 3 行）、当前行高亮、校准控件收成一行；**Wyse 800×480 一档本批不做**。
+- **实现位置**：`aurial/src/js/jsx/lrc.js`（LRC/lxlyric 解析与行定位纯函数，CommonJS 导出，node 可直接 require）、`aurial/src/js/jsx/lrc.test.js`（零依赖 node 单测 19 条）、`aurial/src/js/jsx/nowplaying.js`（歌词区渲染 + 降级形态 + 校准控件 + 取词结果落地）、`aurial/src/js/jsx/sources.js`（取词请求发起处与「搜词」接词）、`aurial/src/js/i18n.js`（中英两份）、`aurial/src/css/default.css` 末尾（歌词样式 + 竖屏 media query）。
+- **已知边界**：`lyric` 动作在现成宿主白名单里只允许 `local` 源声明（lxhost.js:47-55），在线平台键的取词请求必然被宿主拒绝 ⇒ 界面写明原因并走降级（宿主校验与白名单本批逐字未动）；上游音源是否真给逐字 `lxlyric` 未取证，按「有就用、解析不了整行」实现。
