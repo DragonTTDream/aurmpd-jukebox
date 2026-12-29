@@ -671,3 +671,18 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 - **手机 / iPad 竖屏档**：`max-width: 420px` 的 media query —— 歌词 5 行全显（桌面档隐藏窗口最外两行 = 3 行）、当前行高亮、校准控件收成一行；**Wyse 800×480 一档本批不做**。
 - **实现位置**：`aurial/src/js/jsx/lrc.js`（LRC/lxlyric 解析与行定位纯函数，CommonJS 导出，node 可直接 require）、`aurial/src/js/jsx/lrc.test.js`（零依赖 node 单测 19 条）、`aurial/src/js/jsx/nowplaying.js`（歌词区渲染 + 降级形态 + 校准控件 + 取词结果落地）、`aurial/src/js/jsx/sources.js`（取词请求发起处与「搜词」接词）、`aurial/src/js/i18n.js`（中英两份）、`aurial/src/css/default.css` 末尾（歌词样式 + 竖屏 media query）。
 - **已知边界**：`lyric` 动作在现成宿主白名单里只允许 `local` 源声明（lxhost.js:47-55），在线平台键的取词请求必然被宿主拒绝 ⇒ 界面写明原因并走降级（宿主校验与白名单本批逐字未动）；上游音源是否真给逐字 `lxlyric` 未取证，按「有就用、解析不了整行」实现。
+
+### 7.10 酷我在线搜索播放（UI-5 / G2b，三类请求全部经代流）
+
+- **是什么**：「在线搜索播放」区（G2a 的输入区）新增**平台 = 酷我 (kuwo)** 通路：输入关键词 → 搜索 → 结果列表（每行 `name` / `artist` / `album` / `songTimeMinutes`）→ 点一条即点歌（现成 `/api/queue/add/play` 端点与请求体形状逐字保留）。结果区显示「共 total 条」与「下一页」（`pn+1`，`rn` 固定 20）；空结果显示「没有搜到」。
+- **接口事实来自实测取证，接口随时可能变**：全部逐字事实取自 2026-12-29/30 的本机 curl 取证（台账 `/home/loong/文档/Develop/kw_probe_20261230/README.md`，92 份原始响应在同目录 `raw/`）。三个接口都**无鉴权**（无 cookie/token/签名）：
+  - 搜索 `GET https://wapi.kuwo.cn/openapi/v1/www/search/searchMusicBykeyWord?key=<URL编码>&pn=<1起>&rn=<条数>` → `data.total`（字符串数字）+ `data.list[]`（22 键，本批用 `rid/name/artist/album/songTimeMinutes/duration`）；取证脏数据：`name` 常是 URL 编码串（`%E5%87%8C%E6%99%A8%E4%B8%89%E7%82%B9` = 凌晨三点）或 UUID 串 ⇒ 解码失败保留原串。
+  - 取链 `GET .../api/v1/www/music/playUrl?mid=<rid>&type=music` → 成功 `data.url`（带 CDN 签名+时效段的直链）；失败形如 `{"code":-1,"msg":"该歌曲为付费内容，请下载酷我音乐客户端后付费收听"}`，下线 `code=-1001`。
+  - 歌词 `GET .../openapi/v1/www/lyric/getlyric?musicId=<rid>` → `data.lrclist[] = {lineLyric, time(字符串秒)}`；不存在的 rid ⇒ `{"code":200,"data":{}}` ⇒ 判「无歌词」。
+- **为什么必须经代流**：取证 §4 实测 wapi 的 `Access-Control-Allow-Origin` **只放 `https://www.kuwo.cn`**（`Origin: http://localhost:3000` 无 ACAO、`OPTIONS` 预检亦无 ACAO）⇒ 浏览器直连必被 CORS 挡。三类请求（搜索 / 取链 / 歌词）一律走 G3 同源代流包装 `<代流基址>?u=<encodeURIComponent(目标)>&h=<base64(JSON 头)>`，头固定 `{"Referer":"https://www.kuwo.cn/","User-Agent":"<G3 那个固定 UA>"}`；代流基址沿用设置页现成配置（键 `lxRelayBase`，不把 IP 写死）。音频直链同样经代流交点歌链路（复用 G3 的 `relayTargetUrl`，签名逐字未动；取证实测直链无头依赖、签名段改一位即 `403`）。
+- **失败不静默**：平台返回的 `msg` 原样一行红字显示（例：「该歌曲为付费内容，请下载酷我音乐客户端后付费收听」「该歌曲已下线」「请求失败」「musicId is required」）；代流不可用/返回非 JSON 也写明原因，不弹框。
+- **歌词**：播放该条目后自动取词（经代流）→ `lrclist` 转 LRC（取证形状 `[秒.两位小数]`，如 `[54.70]年月把拥有变作失去`；交现成 UI-4 面板时用面板认得的 `[mm:ss.xx]` 形状，`lrc.js` 逐字未改）→ 走现成 `lyricResult` 事件，**歌词正文只在内存里**，不落盘；`data` 为空对象走面板的「无歌词」降级形态。
+- **音质**：取证实测 `bitrate=128/192/320/flac/aac` 对返回**无影响**（三次同一 url，均为 128k mp3）⇒ 界面只有一行说明「音质由平台返回决定」，**没有音质下拉**。
+- **持久化边界**：搜索关键词与结果列表**不写 localStorage**（只在组件 state 内存里）；只有平台选择作为用户偏好持久化（键 `lxPlaySource`，与 `lxSources`/`lxSourcesUi`/`lxRelayBase`/`lxLyricPrefs` 不撞名）。
+- **未取证 ⇒ 写进结论的边界**（详见 `work/ui1/RESULT-ui5.md` §六）：`rn`/`pn` 上限未取证 ⇒ `rn=20` 且「下一页」无上限保护；直链时效上界未取证 ⇒ **取链即时、不缓存 URL**；付费判定字段（`pay`/`isListenFee`/`payInfo`）语义未取证 ⇒ **只认取链接口的 `code`/`msg`**；本批只做酷我一家（kg/tx/wy/mg 接口未取证，未实现）。
+- **实现位置**：`aurial/src/js/jsx/kw.js`（URL 构造 / 响应解析 / 歌名解码 / `lrclist`→LRC，纯函数 CommonJS，源码里没有网络调用也没有本地存储）、`aurial/src/js/jsx/kw.test.js`（零依赖 node 单测 20 条，fixture 照取证响应形状内嵌）、`aurial/src/js/jsx/sources.js`（酷我通路：搜索、结果列表、点歌、取词）、`aurial/src/js/i18n.js`（中英各 23 条）、`aurial/src/css/default.css` 末尾、`aurial/src/webpack.*` 与 `package.json` **逐字未动**（零新增依赖）。

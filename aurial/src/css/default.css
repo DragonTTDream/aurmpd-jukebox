@@ -945,3 +945,39 @@
 	.nowplaying-lyric-fb-actions { flex-wrap: nowrap; }
 	.nowplaying-lyric-paste { min-height: 2.4em; }
 }
+
+/* ---------------- UI-5 / G2b 酷我在线搜索播放（结果区在 G2a 输入区下方） ---------------- */
+.kuwo-quality-note { font-size: .8em; opacity: .75; padding: 0 .2em; }
+.kuwo-zone { margin-top: .5em; }
+.kuwo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; font-size: .82em; }
+.kuwo-bar .ui.button { padding: .3em .6em; }
+.kuwo-total { font-weight: bold; }
+.kuwo-page { opacity: .8; }
+.kuwo-base { margin-left: auto; opacity: .6; font-size: .92em; }
+.kuwo-empty { opacity: .65; font-size: .85em; padding: .4em 0; }
+.kuwo-results {
+	max-height: 18em; overflow-y: auto; margin-top: .35em;
+	border: 1px solid rgba(140,140,140,.18); border-radius: 4px;
+}
+.kuwo-row {
+	display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em;
+	padding: .3em .5em; font-size: .88em; cursor: pointer;
+	border-bottom: 1px solid rgba(140,140,140,.12);
+}
+.kuwo-row:last-child { border-bottom: 0; }
+.kuwo-row:hover { background: rgba(200,200,200,.16); }
+.kuwo-row.busy { opacity: .6; cursor: progress; }
+.kuwo-row-name { flex: 1 1 10em; }
+.kuwo-row-artist { flex: 0 1 8em; opacity: .85; }
+.kuwo-row-album { flex: 0 1 8em; opacity: .7; }
+.kuwo-row-time { flex: 0 0 auto; font-family: monospace; opacity: .8; }
+.kuwo-row-act { flex: 0 0 auto; color: #2185d0; }
+
+/* 竖屏档（延用 UI-4 的 420px 断点）：列表更矮、专辑列让位给歌名 */
+@media (max-width: 420px) {
+	.kuwo-results { max-height: 14em; }
+	.kuwo-row { font-size: .82em; gap: .35em; }
+	.kuwo-row-album { display: none; }
+	.kuwo-base { margin-left: 0; }
+	.kuwo-bar .ui.button { padding: .28em .5em; margin: 0; }
+}

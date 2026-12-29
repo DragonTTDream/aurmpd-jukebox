@@ -2,6 +2,11 @@ import { h, Component } from 'preact';
 import {UniqueID} from '../util'
 import {t} from '../i18n'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH} from './lxhost'
+import {
+	KUWO_SOURCE, KUWO_HOMEPAGE, KUWO_REFERER, KUWO_USER_AGENT, SEARCH_RN,
+	kuwoHeadersJson, searchTargetUrl, playUrlTargetUrl,
+	lyricTargetUrl, relayWrappedUrl, parseSearchResponse, parsePlayUrlResponse, parseLyricResponse
+} from './kw'
 
 /*
  * 音源管理界面（G2a）。
@@ -31,6 +36,10 @@ export const RELAY_KEY = 'lxRelayBase';
 export const RELAY_DEFAULT_BASE = 'http://192.168.1.9:8090/stream';
 // 代流缺 h 时注入的固定 UA（与 work/g3/relay/jukebox-relay.py 里的常量逐字一致）
 export const RELAY_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
+
+/* UI-5：平台选择是**用户偏好**（spec/ui5.md §三末行：搜索关键词与结果列表不写 localStorage，
+   平台选择可持久化）。键名与 lxSources/lxSourcesUi/lxRelayBase/lxLyricPrefs 与 Subsonic 现成键都不撞名。 */
+export const PLAY_SOURCE_KEY = 'lxPlaySource';
 
 const MAX_SOURCES = 20;            // 产品约定：最多 20 个已导入源（界面层拦截）
 const LOG_LIMIT = 50;
@@ -115,6 +124,15 @@ function loadUi() {
 	} catch (e) { return []; }
 }
 
+/* UI-5：读回上次选的平台（用户偏好；酷我通路不依赖音源脚本，所以恒在候选里） */
+function loadPlaySource() {
+	try {
+		var raw = localStorage.getItem(PLAY_SOURCE_KEY);
+		var key = String(raw == null ? '' : raw).trim();
+		return key;
+	} catch (e) { return ''; }
+}
+
 export default class Sources extends Component {
 
 	state = {
@@ -126,7 +144,15 @@ export default class Sources extends Component {
 		playSource: '',
 		playQuality: '',
 		playBusy: false,
-		playError: ''      // 红字（取链失败/需代流）
+		playError: '',     // 红字（取链失败/需代流）
+		// UI-5 酷我在线搜索播放（G2b）：搜索词/结果/翻页/红字都只在组件 state 内存里，
+		// 关键词与结果列表一律不写 localStorage（spec §三末行；平台选择属用户偏好，可持久化）
+		kuwoPn: 1,
+		kuwoTotal: null,
+		kuwoItems: [],
+		kuwoBusy: false,
+		kuwoPlayBusy: '',  // 正在取链播放的 rid
+		kuwoError: ''
 	}
 
 	constructor(props, context) {
@@ -147,6 +173,15 @@ export default class Sources extends Component {
 		this.toggleRelay = this.toggleRelay.bind(this);
 		this.setHomepage = this.setHomepage.bind(this);
 		this.setHeadersJson = this.setHeadersJson.bind(this);
+
+		// UI-5 酷我在线搜索播放（G2b）：搜索 / 下一页 / 点歌 / 取词，三类请求全部经代流
+		this.kuwoHeadersB64 = this.kuwoHeadersB64.bind(this);
+		this.kuwoFetchJson = this.kuwoFetchJson.bind(this);
+		this.kuwoSearch = this.kuwoSearch.bind(this);
+		this.kuwoNextPage = this.kuwoNextPage.bind(this);
+		this.kuwoPlayItem = this.kuwoPlayItem.bind(this);
+		this.kuwoFetchLyric = this.kuwoFetchLyric.bind(this);
+		this.renderKuwo = this.renderKuwo.bind(this);
 
 		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
 		props.events.subscribe({
@@ -272,6 +307,202 @@ export default class Sources extends Component {
 	}
 
 
+	/* ---------------- UI-5 酷我在线搜索播放（G2b） ----------------
+	 *
+	 * 接口事实逐字来自 2026-12-29/30 实测取证（kw_probe_20261230/README.md，原始响应在 raw/）；
+	 * URL 构造与响应解析全在 kw.js，本处只做四件事：经代流发请求、渲染结果、交现成点歌链路、
+	 * 把歌词交给 UI-4 面板（内存，不落盘）。
+	 *
+	 * 为什么三类请求一律经代流（spec §一.4）：wapi 的 Access-Control-Allow-Origin 只放
+	 * https://www.kuwo.cn ⇒ 浏览器直连必被 CORS 挡。包装形状逐字：
+	 *   `<代流基址>?u=<encodeURIComponent(目标)>&h=<base64(JSON 头)>`
+	 * 头固定 {"Referer":"https://www.kuwo.cn/","User-Agent":"<G3 那个固定 UA>"}（kw.js 常量）；
+	 * 基址沿用设置页现成「代流基址」（relayBase()，键 lxRelayBase），不把 IP 写死。
+	 *
+	 * 未取证 ⇒ 本批的实现选择（逐条写进 work/ui1/RESULT-ui5.md §六）：
+	 *   rn 固定 20 且「下一页」无上限保护；直链即时取用不缓存（时效上界未取证）；
+	 *   付费/下线判定只认取链接口的 code 与 msg（pay/isListenFee/payInfo 语义未取证）；
+	 *   只做酷我一家。
+	 */
+
+	// 注入头（kw.js 常量逐字两键）→ 代流的 h（base64，走 G3 的 b64Json，中文按 UTF-8 字节上线）
+	kuwoHeadersB64() {
+		return b64Json({ 'Referer': KUWO_REFERER, 'User-Agent': KUWO_USER_AGENT });
+	}
+
+	/** 三类请求共用的经代流取 JSON：包装 -> fetch -> 文本 -> JSON.parse（body 不是 JSON ⇒ 抛可读原因） */
+	kuwoFetchJson(target) {
+		var url = relayWrappedUrl(String(target || ''), relayBase(), this.kuwoHeadersB64());
+		if (url === '') return Promise.reject(new Error(t('kuwo.noRelayBase')));
+		return fetch(url).then(function (response) {
+			if (!response.ok) throw new Error(t('errors.httpFailed', {status: response.status}));
+			return response.text();
+		}).then(function (text) {
+			try { return JSON.parse(text); }
+			catch (e) { throw new Error(t('kuwo.notJson', {text: String(text).substring(0, 60)})); }
+		});
+	}
+
+	/** 搜索（pn 从 1 起，rn 固定 20）；失败一行红字写明平台 msg 原文（spec §二.3、§二.4） */
+	kuwoSearch(pn) {
+		var self = this;
+		var keyword = String(this.state.playSong || '').trim();
+		var page = Math.floor(Number(pn));
+		if (!isFinite(page) || page < 1) page = 1;
+		if (keyword === '') {
+			this.setState({kuwoItems: [], kuwoTotal: null, kuwoPn: page, kuwoError: t('kuwo.needKeyword')});
+			return;
+		}
+		this.setState({kuwoBusy: true, kuwoError: '', kuwoPn: page});
+		this.kuwoFetchJson(searchTargetUrl(keyword, page, SEARCH_RN)).then(function (json) {
+			var parsed = parseSearchResponse(json);
+			if (!parsed.ok) {
+				// 平台返回的 msg 原样一行显示（例：搜索接口缺 key 时的「请求失败」），不静默、不弹框
+				self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: parsed.error});
+				self.logLine(t('kuwo.searchFailed', {error: parsed.error}));
+				return;
+			}
+			self.setState({
+				kuwoBusy: false, kuwoItems: parsed.items, kuwoTotal: parsed.total,
+				kuwoError: parsed.empty ? t('kuwo.empty') : ''
+			});
+			self.logLine(t('kuwo.searchOk', {
+				keyword: keyword, pn: page, count: parsed.items.length,
+				total: parsed.total === null ? '-' : parsed.total
+			}));
+		}, function (err) {
+			var msg = err && err.message ? err.message : String(err);
+			self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: t('kuwo.searchFailed', {error: msg})});
+			self.logLine(t('kuwo.searchFailed', {error: msg}));
+		});
+	}
+
+	/** 下一页：pn+1、rn 不变（取证未测 pn/rn 上限 ⇒ 本批不做上限保护，写进结论 §六.1） */
+	kuwoNextPage() {
+		var page = Math.floor(Number(this.state.kuwoPn)) || 1;
+		this.kuwoSearch(page + 1);
+	}
+
+	/** 点一条 = 点歌：取链（即时，不缓存直链）→ 代流改写 → 现成 /api/queue/add/play 形状 */
+	kuwoPlayItem(item) {
+		var self = this;
+		if (!item || !(Number(item.rid) > 0)) {
+			this.setState({kuwoError: t('kuwo.noRid')});
+			return;
+		}
+		this.setState({kuwoPlayBusy: String(item.rid), kuwoError: ''});
+		this.kuwoFetchJson(playUrlTargetUrl(item.rid)).then(function (json) {
+			var link = parsePlayUrlResponse(json);
+			if (!link.ok) {
+				// spec §二.4：直接展示平台返回的 msg 原文（例：「该歌曲为付费内容，请下载酷我音乐客户端后付费收听」）
+				var why = link.msg !== '' ? link.msg : link.error;
+				var failText = t('kuwo.playFailed', {error: why, code: link.code === null ? '-' : link.code});
+				self.setState({kuwoPlayBusy: '', kuwoError: failText});
+				self.logLine(failText);
+				return;
+			}
+			// G3 现成代流改写函数（签名逐字未动）：直链 + 站点主页 + 注入头 JSON → 代流地址
+			var playUrl = relayTargetUrl(link.url, KUWO_HOMEPAGE, kuwoHeadersJson());
+			// 现成点歌链路：/api/queue/add/play 端点与请求体形状逐字保留（player.js:238）
+			var tracks = [{
+				artist: item.artist || '', album: item.album || '',
+				title: item.name !== '' ? item.name : item.rawName, url: playUrl
+			}];
+			if (self.props.events) self.props.events.publish({
+				event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
+			});
+			return fetch('/api/queue/add/play', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'Accept': 'application/json',
+				},
+				body: JSON.stringify(tracks)
+			}).then(function (response) {
+				self.setState({kuwoPlayBusy: ''});
+				if (!response.ok) {
+					var enqueueText = t('kuwo.enqueueFailed', {error: t('errors.httpFailed', {status: response.status})});
+					self.setState({kuwoError: enqueueText});
+					self.logLine(enqueueText);
+					return;
+				}
+				self.logLine(t('kuwo.playOk', {name: item.name, via: t('sources.viaRelay')}));
+				// spec §二.5：播放该条目后自动取歌词（经代流），转 LRC 交 UI-4 面板
+				self.kuwoFetchLyric(item, playUrl);
+			});
+		}, function (err) {
+			var msg = err && err.message ? err.message : String(err);
+			var failText = t('kuwo.playFailed', {error: msg, code: '-'});
+			self.setState({kuwoPlayBusy: '', kuwoError: failText});
+			self.logLine(failText);
+		});
+	}
+
+	/** 取词（经代流）→ kw.js 转 LRC → 交现成歌词面板（事件 lyricResult，形状与 UI-4 逐字相同） */
+	kuwoFetchLyric(item, playUrl) {
+		var self = this;
+		function publish(payload) {
+			if (self.props.events) self.props.events.publish({event: 'lyricResult', data: payload});
+		}
+		this.kuwoFetchJson(lyricTargetUrl(item.rid)).then(function (json) {
+			var parsed = parseLyricResponse(json);
+			if (!parsed.ok) {
+				publish({url: playUrl, source: KUWO_SOURCE, error: parsed.error});
+				self.logLine(t('kuwo.lyricFailed', {error: parsed.error}));
+				return;
+			}
+			if (parsed.empty) {
+				// 取证：不存在的 rid ⇒ data 是空对象 ⇒ 面板走「无歌词」降级形态（不静默）
+				publish({url: playUrl, source: KUWO_SOURCE, lyric: ''});
+				self.logLine(t('kuwo.lyricEmpty', {name: item.name}));
+				return;
+			}
+			publish({url: playUrl, source: KUWO_SOURCE, lyric: parsed.panelLrc});
+			self.logLine(t('kuwo.lyricOk', {count: parsed.count}));
+		}, function (err) {
+			var msg = err && err.message ? err.message : String(err);
+			publish({url: playUrl, source: KUWO_SOURCE, error: msg});
+			self.logLine(t('kuwo.lyricFailed', {error: msg}));
+		});
+	}
+
+	/** 结果区：共 total 条 / 第 pn 页 / 下一页 / 红字 / 空结果「没有搜到」/ 每行 name·artist·album·时长 */
+	renderKuwo() {
+		var self = this;
+		var items = this.state.kuwoItems;
+		var total = this.state.kuwoTotal;
+		var pn = Math.floor(Number(this.state.kuwoPn)) || 1;
+		return (
+			<div className="kuwo-zone">
+				<div className="kuwo-bar">
+					<span className="kuwo-total">{total === null ? t('kuwo.noSearchYet') : t('kuwo.total', {total: total})}</span>
+					{pn > 1 ? <span className="kuwo-page">{t('kuwo.page', {pn: pn})}</span> : null}
+					<button className="ui mini basic button" disabled={this.state.kuwoBusy}
+						onClick={this.kuwoNextPage}>{t('kuwo.next')}</button>
+					<span className="kuwo-base">{t('sources.relayBaseNote', {base: relayBase()})}</span>
+				</div>
+				{this.state.kuwoError ? <div className="lx-error">{this.state.kuwoError}</div> : null}
+				{(!this.state.kuwoBusy && items.length === 0) ?
+					<div className="kuwo-empty">{t('kuwo.empty')}</div> : null}
+				<div className="kuwo-results">
+					{items.map(function (item) {
+						var busy = (self.state.kuwoPlayBusy === String(item.rid));
+						return (
+							<div className={'kuwo-row' + (busy ? ' busy' : '')} key={KUWO_SOURCE + ':' + item.rid}
+								onClick={function () { self.kuwoPlayItem(item); }}>
+								<span className="kuwo-row-name">{item.name}</span>
+								<span className="kuwo-row-artist">{item.artist}</span>
+								<span className="kuwo-row-album">{item.album}</span>
+								<span className="kuwo-row-time">{item.songTimeMinutes}</span>
+								<span className="kuwo-row-act">{busy ? t('sources.busy') : t('kuwo.play')}</span>
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		);
+	}
+
 	/* ---------------- 持久化与恢复 ---------------- */
 
 	hydrate() {
@@ -299,7 +530,7 @@ export default class Sources extends Component {
 				ordered.push(rec);
 			}
 		});
-		this.setState({ records: ordered });
+		this.setState({ records: ordered, playSource: loadPlaySource() });
 		this.logLine(t('sources.restore', {count: ordered.length, max: MAX_SOURCES}));
 		ordered.forEach(function (rec) { self.initRecord(rec); });
 	}
@@ -317,6 +548,8 @@ export default class Sources extends Component {
 			localStorage.setItem(UI_KEY, JSON.stringify(records.map(function (rec) {
 				return { id: rec.id, enabled: rec.enabled !== false, relay: rec.relay !== false };
 			})));
+			// UI-5：只有平台选择（用户偏好）持久化；搜索词与结果列表不落盘
+			localStorage.setItem(PLAY_SOURCE_KEY, String(this.state.playSource || ''));
 		} catch (e) {
 			this.logLine(t('sources.persistFailed', {error: e.message}));
 		}
@@ -569,7 +802,11 @@ export default class Sources extends Component {
 	onPlaySourceSelect(e) {
 		var key = e.target.value;
 		var quality = this.qualityOptions(key)[0] || '';
-		this.setState({playSource: key, playQuality: quality, playError: ''});
+		// UI-5：切平台只清结果与红字（搜索词留在输入框，本来就不落盘；平台选择在 save() 里持久化）
+		this.setState({
+			playSource: key, playQuality: quality, playError: '',
+			kuwoItems: [], kuwoTotal: null, kuwoPn: 1, kuwoBusy: false, kuwoPlayBusy: '', kuwoError: ''
+		});
 	}
 	onPlayQualitySelect(e) { this.setState({playQuality: e.target.value, playError: ''}); }
 
@@ -745,6 +982,7 @@ export default class Sources extends Component {
 		var self = this;
 		var sourceKeys = this.sourceOptions();
 		var qualityKeys = this.qualityOptions(this.state.playSource);
+		var isKuwo = (this.state.playSource === KUWO_SOURCE);
 
 		return (
 			<div className="ui basic segment lx-sources">
@@ -775,22 +1013,34 @@ export default class Sources extends Component {
 				<div className="lx-play-zone">
 					<div className="lx-import-head">{t('sources.playTitle')}</div>
 					<div className="lx-import-row">
-						<input className="lx-play-song" type="text" placeholder={t('sources.songPlaceholder')}
+						<input className="lx-play-song" type="text"
+							placeholder={isKuwo ? t('kuwo.keywordPlaceholder') : t('sources.songPlaceholder')}
 							value={this.state.playSong}
-							onInput={function (e) { self.setState({playSong: e.target.value}); }} />
+							onInput={function (e) { self.setState({playSong: e.target.value}); }}
+							onKeydown={function (e) { if (e.key === 'Enter' && isKuwo) self.kuwoSearch(1); }} />
 						<select className="lx-play-source" value={this.state.playSource} onChange={this.onPlaySourceSelect}>
 							<option value="">{t('common.selectOption')}</option>
+							<option value={KUWO_SOURCE}>{t('kuwo.platform')}</option>
 							{sourceKeys.map(function (key) { return <option value={key}>{key}</option>; })}
 						</select>
-						<select className="lx-play-quality" value={this.state.playQuality} onChange={this.onPlayQualitySelect}>
-							{qualityKeys.length === 0 && this.state.playSource === 'local' ?
-								<option value="">{t('sources.qualityNone')}</option> : null}
-							{qualityKeys.map(function (q) { return <option value={q}>{q}</option>; })}
-						</select>
-						<button className="ui mini primary button" disabled={this.state.playBusy}
-							onClick={this.playOnline}>{this.state.playBusy ? t('sources.busy') : t('sources.play')}</button>
+						{/* UI-5 spec §二.6：实测 bitrate 参数对返回无影响 ⇒ 只有一行说明，不做假可选的音质下拉 */}
+						{isKuwo ?
+							<span className="kuwo-quality-note">{t('kuwo.qualityNote')}</span> :
+							<select className="lx-play-quality" value={this.state.playQuality} onChange={this.onPlayQualitySelect}>
+								{qualityKeys.length === 0 && this.state.playSource === 'local' ?
+									<option value="">{t('sources.qualityNone')}</option> : null}
+								{qualityKeys.map(function (q) { return <option value={q}>{q}</option>; })}
+							</select>}
+						{isKuwo ?
+							<button className="ui mini primary button" disabled={this.state.kuwoBusy}
+								onClick={function () { self.kuwoSearch(1); }}>
+								{this.state.kuwoBusy ? t('kuwo.searching') : t('kuwo.search')}
+							</button> :
+							<button className="ui mini primary button" disabled={this.state.playBusy}
+								onClick={this.playOnline}>{this.state.playBusy ? t('sources.busy') : t('sources.play')}</button>}
 					</div>
 					{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
+					{isKuwo ? this.renderKuwo() : null}
 				</div>
 
 				<div className="lx-cards">
