@@ -3,7 +3,8 @@ import AudioPlayer from '../audioplayer'
 import {SecondsToTime, ArrayShuffle} from '../util'
 import {CoverArt} from './common' 
 import {Messages} from './app'
-import {t} from '../i18n'
+import {t, getLanguage, setLanguage} from '../i18n'
+import {APP_VERSION} from '../version'
 
 
 // socket 与带队列的发送函数统一在 ../mpdws 中管理（连上之前会排队，不会抛异常）
@@ -24,14 +25,16 @@ export default class Player extends Component {
 		mpdstate:null,
 		volume: 1.0,
 		playing:null,
-		album: null
+		album: null,
+		query: '',
+			source: ''
 	}
 
 	constructor(props, context) {
 		super(props, context);
 		props.events.subscribe({
 			subscriber: this,
-			event: ["playerToggle", "playerStop", "playerNext", "playerPrevious", "playerEnqueue", "playerVolume","songchange","playtrack","browserSelected"]
+			event: ["playerToggle", "playerStop", "playerNext", "playerPrevious", "playerEnqueue", "playerVolume","songchange","playtrack","browserSelected","lxOnlineMeta"]
 		});
 
 	}
@@ -108,6 +111,7 @@ export default class Player extends Component {
 			case "songchange":this.setState({playing:event.data});break;
 			case "playtrack":sendCommand('MPD_API_PLAY_TRACK,' + event.data.queue_sid); break;
 			case "browserSelected": this.setState({album: event.data.tracks}); break;
+			case "lxOnlineMeta": this.setState({source: String((event.data && event.data.source) || '')}); break;
 		}
 	}
 
@@ -283,61 +287,116 @@ export default class Player extends Component {
 		}
 	}
 
+	/* ---- UI-6 顶部条（spec §二：一行 56px，站内不得出现进度条/音量条/播放控制按钮） ---- */
+	onMenuClick() { if (this.props.onNav) this.props.onNav('menu'); }
+	onImportClick() { if (this.props.onNav) this.props.onNav('sources'); }
+	onSettingsClick() { if (this.props.onNav) this.props.onNav('settings'); }
+	onLangClick() { setLanguage(getLanguage() === 'zh-CN' ? 'en' : 'zh-CN'); }
+	onQueryInput(e) { this.setState({query: e.target.value}); }
+	onQueryKeydown(e) { if (e.key === 'Enter') this.publishSearch(); }
+	publishSearch() {
+		this.props.events.publish({event: "ui6Search", data: {text: this.state.query}});
+	}
+
 	render() {
-		var nowPlaying = t('player.nothingPlaying');
-		var coverArt = <img src={this.noImage} />;
-
-		if (this.state.playing != null) {
-			coverArt = <CoverArt subsonic={this.props.subsonic} id={this.state.playing.coverArt} size={80} events={this.props.events} />;
-		}
-
+		var placeholder = this.state.source
+			? t('topbar.search.placeholder', {source: this.state.source})
+			: t('topbar.search.placeholderPlain');
 		return (
-			<div className="ui basic segment player">
-				<div className="ui items">
-					<div className="ui item">
-						<div className="ui tiny image">
-							{coverArt}
-						</div>
-						<div className="content">
-							<div className="header">
-								<PlayerPlayingTitle events={this.props.events} playing={this.state.playing} />
-							</div>
-							<div className="meta">
-								<PlayerPlayingInfo events={this.props.events} playing={this.state.playing} />
-							</div>
-							<div className="description">
-								<table><tbody>
-									<tr>
-										<td className="controls">
-											<div className="ui black icon buttons">
-												<PlayerPriorButton key="prior" events={this.props.events} />
-												<PlayerPlayToggleButton key="play" events={this.props.events} />
-												<PlayerStopButton key="stop" events={this.props.events} />
-												<PlayerNextButton key="next" events={this.props.events} />
-												<PlayerShuffleButton key="shuffle" events={this.props.events} />
-												<PlayerModeButton key="repeat" events={this.props.events} command="MPD_API_TOGGLE_REPEAT" param="repeat" icon="repeat" title={t('player.repeatQueue')} />
-												<PlayerModeButton key="single" events={this.props.events} command="MPD_API_TOGGLE_SINGLE" param="single" icon="record" title={t('player.repeatSingle')} />
-												<PlayerModeButton key="consume" events={this.props.events} command="MPD_API_TOGGLE_CONSUME" param="consume" icon="eraser" title={t('player.consume')} />
-												<PlayerPositionDisplay key="time" events={this.props.events} playing={this.state.playing} />
-											</div>
-										</td>
-										<td className="progress">
-											<PlayerProgress key="progress" events={this.props.events} playing={this.state.playing}/>
-										</td>
-										<td className="volume">
-											<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume} />
-										</td>
-									</tr>
-								</tbody></table>
-							</div>
-						</div>
-					</div>
+			<div className="ui6-topbar" data-ui6="topbar" data-version={APP_VERSION}>
+				<button className="ui6-burger" title={t('topbar.menuTitle')} onClick={this.onMenuClick}>
+					<i className="bars icon"></i>
+				</button>
+				<div className="ui6-brand">
+					<span className="ui6-brand-name">{t('app.title')}</span>
+					<span className="ui6-ver">{APP_VERSION}</span>
 				</div>
+				<div className="ui6-search">
+					<input className="ui6-search-input" type="text" placeholder={placeholder} title={t('topbar.searchHint')}
+						value={this.state.query} onInput={this.onQueryInput} onKeydown={this.onQueryKeydown} />
+				</div>
+				<button className="ui6-topbtn ui6-topbtn-import" title={t('panel.sourcesNote')} onClick={this.onImportClick}>
+					{t('topbar.importSources')}
+				</button>
+				<button className="ui6-topbtn ui6-topbtn-lang" onClick={this.onLangClick}>{t('topbar.lang')}</button>
+				<button className="ui6-topbtn ui6-topbtn-settings" onClick={this.onSettingsClick}>{t('panel.settingsTitle')}</button>
 			</div>
 		);
 	}
 }
 
+/**
+* 底部控制条（UI-6）：**整棵渲染树里唯一的播放控制 / 进度 / 音量**（spec §三 硬判据）。
+*
+* 顶栏里那三处渲染分支已删除，这里的三个子组件（PlayerPriorButton / PlayerPlayToggleButton /
+* PlayerNextButton / PlayerProgress / PlayerVolume）与换算逻辑逐字沿用原实现：
+*   - 播放控制只发既成事件 playerToggle / playerPrevious / playerNext（player.js receive 派发）；
+*   - 音量单位仍是 0..1，下发前由 receive("playerVolume") -> volume() 乘 100（不改换算）；
+*   - 进度跳转沿用 MPD_API_SET_SEEK,<songid>,<pos> 与拖动期间只本地预览的策略。
+*/
+export class PlaybackBar extends Component {
+	state = {
+		mpdstate: null,
+		playing: null,
+		volume: 1.0,
+		queueLen: 0
+	}
+
+	constructor(props, context) {
+		super(props, context);
+		props.events.subscribe({
+			subscriber: this,
+			event: ["mpdstatus", "songchange", "playerVolume"]
+		});
+	}
+
+	receive(event) {
+		switch (event.event) {
+			case "mpdstatus":
+				var next = {mpdstate: event.data, queueLen: Number(event.data.queueLength) || 0};
+				// 音量校准：mpd 广播的 volume 是 0..100 整数；本地拖动期间不被广播覆盖
+				if (event.data.volume != null && !this.volDrag) {
+					next.volume = Math.min(1, Math.max(0, Number(event.data.volume) / 100));
+				}
+				this.setState(next);
+				break;
+			case "songchange": this.setState({playing: event.data}); break;
+			case "playerVolume": this.setState({volume: event.data}); break;
+		}
+	}
+
+	/** 音量条几何与换算沿用原 PlayerVolume（单位 0..1，见 volume() 的 *100） */
+	markDrag(on) { this.volDrag = on; }
+
+	render() {
+		var mpds = this.state.mpdstate;
+		var playing = this.state.playing;
+		var stateCode = mpds ? mpds.state : 1;
+		var hasQueue = this.state.queueLen > 0;
+		var meta = null;
+		if (playing != null) {
+			meta = String(playing.title || playing.url || '') + ' — ' + String(playing.artist || '');
+		}
+		return (
+			<div className="ui6-playbar" data-ui6="playbar" data-state={stateCode} data-queue={this.state.queueLen}>
+				<div className="ui6-pb-btns">
+					<PlayerPriorButton key="prior" events={this.props.events} label={t('nowplaying.previous')} />
+					<PlayerPlayToggleButton key="play" events={this.props.events}
+						label={t(stateCode == 2 ? 'nowplaying.pause' : 'nowplaying.play')} />
+					<PlayerNextButton key="next" events={this.props.events} label={t('nowplaying.next')} />
+				</div>
+				<div className="ui6-pb-meta" data-has-track={playing != null ? "1" : "0"}>
+					{meta != null ? meta : t('player.nothingPlaying')}
+				</div>
+				<PlayerProgress key="progress" events={this.props.events} playing={playing} withTime={true} />
+				<div className="ui6-pb-vol">
+					<span className="ui6-pb-vol-cap">{t('nowplaying.volume')}</span>
+					<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume} onDragChange={this.markDrag.bind(this)} />
+				</div>
+			</div>
+		);
+	}
+}
 class PlayerPlayingTitle extends Component {
 	render() {
 		return (
@@ -360,41 +419,6 @@ class PlayerPlayingInfo extends Component {
 			<span>
 				{album}
 			</span>
-		);
-	}
-}
-
-class PlayerPositionDisplay extends Component {
-	state = {
-		duration: 0,
-		position: 0
-	}
-
-	constructor(props, context) {
-		super(props, context);
-		props.events.subscribe({
-			subscriber: this,
-			event: ["mpdstatus"]
-		});
-	}
-
-	componentWillUnmount() {
-	}
-
-	receive(event) {
-		switch (event.event) {
-			case "mpdstatus":this.setState({duration: event.data.elapsedTime, position: event.data.totalTime});break;
-		}
-	}
-
-	render() {
-		//有时候status的totalTime为0，所以优先playing的时间
-		var totalTime = this.props.playing == null ? this.state.position : this.props.playing.duration;
-		return (
-			<div className="ui disabled labeled icon button">
-				<i className="clock icon"></i>
-				{SecondsToTime(totalTime)}/{SecondsToTime(this.state.duration )}
-			</div>
 		);
 	}
 }
@@ -525,7 +549,8 @@ class PlayerProgress extends Component {
 		var percent = (this.state.dragging && this.state.preview != null) ? this.state.preview * 100 : this.state.playerProgress;
 		var playerProgress = {width: percent + "%"};
 		var loadingProgress = {width: this.state.loadingProgress + "%"};
-		var className = "player-progress" + (seekable ? " seekable" : " disabled") + (this.state.dragging ? " dragging" : "");
+		var headStyle = {left: Math.min(100, Math.max(0, percent)) + "%"};
+		var className = "ui6-progress" + (seekable ? " seekable" : " disabled") + (this.state.dragging ? " dragging" : "");
 		return (
 			<div className={className}
 				ref={(r) => { this.rootRef = r; }}
@@ -534,19 +559,24 @@ class PlayerProgress extends Component {
 				data-songid={this.state.songId}
 				data-total={this.state.totalTime}
 				data-elapsed={this.state.elapsed}
+				data-percent={Math.round(percent)}
 				onPointerDown={this.onPointerDown}
 				onPointerMove={this.onPointerMove}
 				onPointerUp={this.onPointerUp}
 				onPointerCancel={this.onPointerCancel}>
-				<div className="ui red progress">
-					<i className="clock icon"></i>
-					<div className="track bar" style={playerProgress}></div>
-					<div className="loading bar" style={loadingProgress}></div>
-				</div>
+				<span className="ui6-pb-track">
+					<span className="ui6-pb-load" style={loadingProgress}></span>
+					<span className="ui6-pb-fill" style={playerProgress}></span>
+					<span className="ui6-pb-head" style={headStyle}></span>
+				</span>
+				{this.props.withTime ? (
+					<span className="ui6-pb-time">
+						{SecondsToTime(this.state.elapsed)}/{SecondsToTime(this.state.totalTime)}
+					</span>
+				) : null}
 			</div>
 		);
-	}
-}
+	}}
 
 
 /**
@@ -569,6 +599,7 @@ class PlayerVolume extends Component {
 
 	onPointerDown(event) {
 		this.drag = true;
+		if (this.props.onDragChange) this.props.onDragChange(true);
 		if (event.currentTarget.setPointerCapture) {
 			try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) {}
 		}
@@ -577,6 +608,7 @@ class PlayerVolume extends Component {
 
 	onPointerUp(event) {
 		this.drag = false;
+		if (this.props.onDragChange) this.props.onDragChange(false);
 	}
 
 	onPointerCancel(event) {
@@ -585,7 +617,7 @@ class PlayerVolume extends Component {
 
 	onPointerMove(event) {
 		if (this.drag) {
-			var el = this.rootRef || document.querySelector(".player-volume");
+			var el = this.rootRef || document.querySelector(".ui6-volume");
 			if (!el) return;
 			var rect = el.getBoundingClientRect();
 			if (rect.width <= 0) return;
@@ -596,20 +628,23 @@ class PlayerVolume extends Component {
 	}
 
 	render() {
-		var playerVolume = {width: (this.props.volume*100) + "%"};
+		var pct = Math.min(100, Math.max(0, this.props.volume * 100));
+		var playerVolume = {width: pct + "%"};
+		var headStyle = {left: pct + "%"};
 		return (
-			<div className="player-volume"
+			<div className="ui6-volume"
 				ref={(r) => { this.rootRef = r; }}
+				data-volume={Math.round(pct)}
 				onPointerDown={this.onPointerDown} onPointerMove={this.onPointerMove}
 				onPointerUp={this.onPointerUp} onPointerCancel={this.onPointerCancel}>
-				<div className="ui blue progress">
-					<i className="volume up icon"></i>
-					<div className="bar" style={playerVolume}></div>
-				</div>
+				<span className="ui6-vol-track">
+					<span className="ui6-vol-fill" style={playerVolume}></span>
+					<span className="ui6-vol-head" style={headStyle}></span>
+				</span>
+				<span className="ui6-vol-pct">{Math.round(pct) + "%"}</span>
 			</div>
 		);
-	}
-}
+	}}
 
 class PlayerPlayToggleButton extends Component {
 	state = {
@@ -671,14 +706,16 @@ class PlayerPlayToggleButton extends Component {
 
 	render() {
 		return (
-			<button className={"ui icon button " + (this.state.enabled ? "" : "disabled")} onClick={this.onClick}>
+			<button className={"ui6-pb-btn " + (this.state.enabled ? "" : "disabled")}
+				title={this.props.label} onClick={this.onClick}>
 				<i className={this.state.paused || !this.state.playing ? "play icon" : "pause icon"} />
+				<span className="ui6-pb-cap">{this.props.label}</span>
 			</button>
 		);
 	}
 }
 
-class PlayerStopButton extends Component {
+export class PlayerStopButton extends Component {
 	state = {
 		enabled: false
 	}
@@ -767,8 +804,10 @@ class PlayerNextButton extends Component {
 
 	render() {
 		return (
-			<button className={"ui icon button " + (this.state.enabled ? "" : "disabled")} onClick={this.onClick}>
+			<button className={"ui6-pb-btn " + (this.state.enabled ? "" : "disabled")}
+				title={this.props.label} onClick={this.onClick}>
 				<i className="fast forward icon" />
+				<span className="ui6-pb-cap">{this.props.label}</span>
 			</button>
 		);
 	}
@@ -812,14 +851,16 @@ class PlayerPriorButton extends Component {
 
 	render() {
 		return (
-			<button className={"ui icon button " + (this.state.enabled ? "" : "disabled")} onClick={this.onClick}>
+			<button className={"ui6-pb-btn " + (this.state.enabled ? "" : "disabled")}
+				title={this.props.label} onClick={this.onClick}>
 				<i className="fast backward icon" />
+				<span className="ui6-pb-cap">{this.props.label}</span>
 			</button>
 		);
 	}
 }
 
-class PlayerShuffleButton extends Component {
+export class PlayerShuffleButton extends Component {
 	state = {
 		shuffle: false
 	}
@@ -871,7 +912,7 @@ class PlayerShuffleButton extends Component {
 * the mpd state message), so several browsers on the same queue stay in sync.
 * The value sent is the opposite of the last known server state.
 */
-class PlayerModeButton extends Component {
+export class PlayerModeButton extends Component {
 	state = {
 		active: false
 	}

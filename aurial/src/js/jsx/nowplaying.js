@@ -1,6 +1,7 @@
 import { h, Component } from 'preact';
 import {SecondsToTime} from '../util'
 import {t} from '../i18n'
+import {CoverArt} from './common'
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
 
 const fetch = require('node-fetch');
@@ -130,6 +131,7 @@ export default class NowPlaying extends Component {
 		volume: 1.0,     // 0..1，与 player.js:25 的 state.volume 同单位
 		lyric: null,     // UI-4 歌词数据（只在内存里）：{key,status,raw,offset,ktvRaw,tlines,ktvUnparsed,message}
 		prefs: loadLyricPrefs(),  // UI-4 校准/字号/显示开关（用户偏好，可持久化）
+		lyricOpen: false,  // UI-6：歌词面板默认折叠，标题行显示当前行文本
 		paste: ''        // 降级形态里的粘贴歌词文本框（内存，切换曲目即清）
 	}
 
@@ -143,10 +145,6 @@ export default class NowPlaying extends Component {
 
 		this.fetchQueue = this.fetchQueue.bind(this);
 		this.mpdstatus = this.mpdstatus.bind(this);
-		this.onVolumeDown = this.onVolumeDown.bind(this);
-		this.onVolumeMove = this.onVolumeMove.bind(this);
-		this.onVolumeUp = this.onVolumeUp.bind(this);
-		this.onRowClick = this.onRowClick.bind(this);
 		this.setPlaying = this.setPlaying.bind(this);
 		this.applyLyricResult = this.applyLyricResult.bind(this);
 		this.onSearchLyric = this.onSearchLyric.bind(this);
@@ -155,6 +153,7 @@ export default class NowPlaying extends Component {
 		this.onFontPick = this.onFontPick.bind(this);
 		this.onToggleTs = this.onToggleTs.bind(this);
 		this.onToggleTrans = this.onToggleTrans.bind(this);
+		this.toggleLyric = this.toggleLyric.bind(this);
 	}
 
 	componentDidMount() {
@@ -369,71 +368,20 @@ export default class NowPlaying extends Component {
 	onToggleTs() { this.setLyricPrefs({ts: !this.state.prefs.ts}); }
 	onToggleTrans() { this.setLyricPrefs({trans: !this.state.prefs.trans}); }
 
-	/* 音量条：与 player.js:556-612 的 PlayerVolume 同一套 Pointer Events 写法，
-	*  但用独立的类名（nowplaying-volume），避免与 .player-volume 的几何互相干扰 */
-	ratioFromEvent(event) {
-		var el = this.rootRef;
-		if (!el) return 0;
-		var rect = el.getBoundingClientRect();
-		if (rect.width <= 0) return 0;
-		return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-	}
-
-	onVolumeDown(event) {
-		event.preventDefault();
-		this.drag = true;
-		if (event.currentTarget.setPointerCapture) {
-			try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) {}
-		}
-		this.onVolumeMove(event);
-	}
-
-	onVolumeMove(event) {
-		if (!this.drag) return;
-		event.preventDefault();
-		var volume = this.ratioFromEvent(event);
-		this.setState({volume: volume});
-		this.props.events.publish({event: "playerVolume", data: volume});
-	}
-
-	onVolumeUp(event) {
-		if (!this.drag) return;
-		this.drag = false;
-	}
-
-	onRowClick(track) {
-		if (!track || track.queue_sid == null) return;
-		// player.js:109 现成分支：MPD_API_PLAY_TRACK,<queue_sid>
-		this.props.events.publish({event: "playtrack", data: {queue_sid: track.queue_sid}});
-	}
-
-	togglePlay() {
-		this.props.events.publish({event: "playerToggle"});
-	}
-
-	stop() {
-		this.props.events.publish({event: "playerStop"});
-	}
-
-	previous() {
-		this.props.events.publish({event: "playerPrevious"});
-	}
-
-	next() {
-		this.props.events.publish({event: "playerNext"});
+	/** 歌词面板折叠开关（默认折叠；偏好形状不变，折叠状态不写本地存储） */
+	toggleLyric() {
+		this.setState({lyricOpen: !this.state.lyricOpen});
 	}
 
 	render() {
 		var mpds = this.state.mpdstate;
 		var playing = this.state.playing;
-		var queue = this.state.queue;
 		var stateCode = mpds ? mpds.state : 1; // 1=stop 2=play 3=pause
 		var elapsed = (mpds && mpds.elapsedTime) ? mpds.elapsedTime : 0;
 		// 与 player.js:446-450 同口径：state 的 totalTime 为 0 时优先曲目自身时长
 		var total = (mpds && mpds.totalTime) ? mpds.totalTime
 			: ((playing && playing.duration) ? playing.duration : 0);
 		var percent = total > 0 ? Math.min(100, (elapsed / total) * 100) : 0;
-		var volume = this.state.volume;
 
 		/* ---- UI-4 歌词行定位：只用现成 elapsed（spec §一.1，不自起计时器），偏移=文件级+校准 ---- */
 		var prefs = this.state.prefs;
@@ -469,6 +417,12 @@ export default class NowPlaying extends Component {
 			else lyricNote = t('lyric.none');
 		}
 
+		/* 折叠态标题行里的「当前行文本」（spec §二：标题行显示当前行文本） */
+		var currentLine = t('panel.lyricIdle');
+		if (lyricOk && lyricIndex >= 0 && lyricLines[lyricIndex] && lyricLines[lyricIndex].text) {
+			currentLine = lyricLines[lyricIndex].text;
+		}
+
 		/* 以当前行为中心的窗口：上一行淡、当前行大字高亮、下一行常规；空文本行不高亮（lrc.js 判 blank） */
 		var lyricRowEls = lyricRows.map((r, i) => {
 			var edge = (lyricRows.length > 3 && (i === 0 || i === lyricRows.length - 1));
@@ -490,76 +444,81 @@ export default class NowPlaying extends Component {
 			);
 		});
 
-		var rows = (queue || []).slice(0, QUEUE_THUMBS).map((track, i) => {
-			var current = !!mpds && track.queue_sid != null && track.queue_sid == mpds.currentsongid;
-			return (
-				<div key={track.queue_sid != null ? track.queue_sid : i}
-					className={"nowplaying-queue-item" + (current ? " current" : "")}
-					data-queue-sid={track.queue_sid}
-					onClick={() => this.onRowClick(track)}>
-					<span className="nowplaying-queue-idx">
-						<i className={current ? "play icon" : "music icon"}></i>
-					</span>
-					<span className="nowplaying-queue-title-text">{track.title || track.url}</span>
-					<span className="nowplaying-queue-artist">{track.artist}</span>
-					<span className={"nowplaying-queue-source " + (isOnline(track) ? "online" : "local")}>
-						{t(sourceKey(track))}
-					</span>
-				</div>
-			);
-		});
-
-		return (
-			<div className="ui basic segment nowplaying">
-				<div className="nowplaying-main">
-					<div className="nowplaying-head">
-						<span className={"nowplaying-state " + (stateCode == 2 ? "playing" : (stateCode == 3 ? "paused" : "stopped"))}>
-							<i className={stateCode == 2 ? "play icon" : (stateCode == 3 ? "pause icon" : "stop icon")}></i>
-							{t(statusKey(stateCode))}
-						</span>
-						{playing != null ? (
-							<span className={"nowplaying-badge " + (isOnline(playing) ? "online" : "local")}>
-								<i className={isOnline(playing) ? "cloud icon" : "hdd icon"}></i>
-								{t(sourceKey(playing))}
-							</span>
-						) : null}
-						{playing != null ? (
-							<span className="nowplaying-badge quality">
-								<i className="certificate icon"></i>
-								{this.badgeQuality(playing)}
-							</span>
-						) : null}
+		/* ---- 现在播放卡（参考面板 1 中列上卡片）----
+		* 封面 220x220 占位 + 歌名 + 歌手·专辑 + 徽标行 + 时间 + 两行说明。
+		* 播放控制 / 进度条 / 音量条 **不在这里**（spec §三 控件唯一化：全站唯一一份在底部条）；
+		* 本卡只给与进度同口径的时间文本（进度条几何随底部条的 CSS，spec §二 的「进度条与时间同基线」
+		* 落到底部条那一条上，见 RESULT-ui6 的冲突处理一节）。 */
+		var cover = null;
+		if (playing != null && playing.coverArt) {
+			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={220} events={this.props.events} />;
+		}
+		var nowPlayingCard = (
+			<div className="ui6-card ui6-nowplaying-card" data-ui6="nowplaying"
+				data-state={stateCode} data-percent={Math.round(percent)}>
+				<div className="ui6-card-head">{t('panel.nowplaying')}</div>
+				<div className="ui6-np-body">
+					<div className="ui6-np-cover" data-cover={playing != null && playing.coverArt ? "1" : "0"}>
+						{cover != null ? cover : <span className="ui6-np-cover-ph">{t('panel.coverPlaceholder')}</span>}
 					</div>
-
-					<div className="nowplaying-lyrics">
-						<div className="nowplaying-title">
-							{lyricTitle}
-						</div>
+					<div className="ui6-np-info">
+						<div className="ui6-np-title">{lyricTitle}</div>
 						{playing != null ? (
-							<div className="nowplaying-artist">
-								{playing.artist}{playing.album ? " — " + playing.album : ""}
+							<div className="ui6-np-artist">
+								{playing.artist}{playing.album ? " · " + playing.album : ""}
 							</div>
 						) : null}
-
-					</div>
-
-					<div className="nowplaying-progress"
-						data-elapsed={elapsed}
-						data-total={total}
-						data-percent={Math.round(percent)}>
-						<div className="ui red progress">
-							<i className="clock icon"></i>
-							<div className="track bar" style={{width: percent + "%"}}></div>
+						<div className="ui6-np-badges">
+							<span className={"ui6-state " + (stateCode == 2 ? "playing" : (stateCode == 3 ? "paused" : "stopped"))}>
+								<i className={stateCode == 2 ? "play icon" : (stateCode == 3 ? "pause icon" : "stop icon")}></i>
+								{t(statusKey(stateCode))}
+							</span>
+							{playing != null ? (
+								<span className={"ui6-badge " + (isOnline(playing) ? "online" : "local")}>
+									<i className={isOnline(playing) ? "cloud icon" : "hdd icon"}></i>
+									{t('panel.badgeSource', {source: t(sourceKey(playing))})}
+								</span>
+							) : null}
+							{playing != null ? (
+								<span className="ui6-badge quality">
+									<i className="certificate icon"></i>
+									{t('panel.badgeQuality', {quality: this.badgeQuality(playing)})}
+								</span>
+							) : null}
+							<span className={"ui6-badge lyric" + (lyricOk ? " on" : "")}>
+								{t('panel.badgeLyric')}{lyricOk ? " ●" : " ○"}
+							</span>
+							{percent > 50 ? (
+								<span className="ui6-badge half">{t('panel.badgeHalf')}</span>
+							) : null}
 						</div>
-						<span className="nowplaying-time">
+						<div className="ui6-np-time" data-elapsed={elapsed} data-total={total} data-percent={Math.round(percent)}>
 							{SecondsToTime(elapsed)} / {SecondsToTime(total)}
-						</span>
+						</div>
+						<div className="ui6-np-note">{t('panel.progressNote')} · {t('panel.output.volumeNote')}</div>
+						<div className="ui6-np-note">{t('panel.playNote')}</div>
 					</div>
+				</div>
+			</div>
+		);
 
-					{/* UI-4 歌词区（class 含 nowplaying-lyric，进度区下方，spec §一.1）：有词 = 以当前行为中心的窗口随进度
-					    滚动（桌面 3 行：最外两行由 CSS 隐藏；竖屏 media query 5 行全显）；无词 = 降级形态
-					    （大字歌名/艺术家 + 搜词 + 粘贴歌词），任何情况下都不留空面板（spec §一.4）。 */}
-					<div className={"nowplaying-lyric-panel " + (lyricOk ? "has-lyric" : "no-lyric")}>
+		/* ---- 歌词折叠卡（spec §二「歌词＝默认折叠面板」+ 面板 4 的校准控件口径）----
+		* 标题行显示当前行文本；展开后才显示歌词与校准控件，**每行最多 4 个控件**；
+		* 粘贴 LRC 只在展开后的抽屉里，textarea 3 行、width:100%，不越卡片边界。 */
+		var open = this.state.lyricOpen;
+		var lyricCard = (
+			<div className={"ui6-card ui6-lyric-card " + (lyricOk ? "has-lyric" : "no-lyric")}
+				data-ui6="lyric" data-open={open ? "1" : "0"} data-lyric-status={lyricOk ? "ok" : (lyric && lyric.key === playingKey ? lyric.status : "none")}
+				data-lyric-offset={prefs.offset} data-lyric-font={prefs.font}>
+				<div className="ui6-card-head ui6-lyr-head">
+					<span className="ui6-lyr-name">{t('panel.lyric')}</span>
+					<span className="ui6-lyr-current">{currentLine}</span>
+					<button className="ui6-lyr-toggle" data-open={open ? "1" : "0"} onClick={this.toggleLyric}>
+						{open ? t('panel.lyricCollapse') : t('panel.lyricExpand')}
+					</button>
+				</div>
+				{open ? (
+					<div className="ui6-lyr-body">
 						{lyricOk ? (
 							<div className={"nowplaying-lyric font-" + LYRIC_FONTS[prefs.font]}
 								data-lyric-status="ok"
@@ -569,114 +528,70 @@ export default class NowPlaying extends Component {
 								data-offset={prefs.offset}>
 								{lyricRowEls}
 							</div>
-						) : null}
-
-						{lyricOk && lyric.ktvUnparsed ? (
-							<div className="nowplaying-lyric-note ktv" data-lyric-ktv="unparsed">{t('lyric.ktvUnparsed')}</div>
-						) : null}
-
-						{lyricOk ? null : (
-							<div className="nowplaying-lyric-fallback"
-								data-lyric-status={(lyric && lyric.key === playingKey) ? lyric.status : 'none'}>
+						) : (
+							<div className="nowplaying-lyric-fallback">
 								<div className="nowplaying-lyric-fb-title">{lyricTitle}</div>
 								{playing != null ? (
 									<div className="nowplaying-lyric-fb-artist">{playing.artist}</div>
 								) : null}
 								<div className="nowplaying-lyric-fb-note">{lyricNote}</div>
-								<div className="nowplaying-lyric-fb-actions">
-									<button className={"ui mini basic button" + (playing != null ? "" : " disabled")}
-										title={t('lyric.searchTitle')} onClick={this.onSearchLyric}>
-										<i className="search icon"></i>{t('lyric.search')}
-									</button>
-									<textarea className="nowplaying-lyric-paste" rows="2"
-										placeholder={t('lyric.pastePlaceholder')} value={this.state.paste}
-										onInput={(e) => this.setState({paste: e.target.value})} />
-									<button className="ui mini basic green button" onClick={this.onApplyPaste}>
-										{t('lyric.apply')}
-									</button>
-								</div>
 							</div>
 						)}
+						{lyricOk && lyric.ktvUnparsed ? (
+							<div className="nowplaying-lyric-note ktv" data-lyric-ktv="unparsed">{t('lyric.ktvUnparsed')}</div>
+						) : null}
 
-						{/* 校准控件（spec §一.6）：偏移 -0.6/0/+0.6 秒三档、字号 3 档、显示时间戳、显示翻译行；
-						    这些是用户偏好（可持久化），歌词正文永不进 localStorage（spec §一.5） */}
-						<div className="nowplaying-lyric-bar" data-lyric-offset={prefs.offset} data-lyric-font={prefs.font}>
-							<span className="nowplaying-lyric-group">
-								<i className="clock icon"></i>{t('lyric.offset')}
+						{/* 校准控件（spec §一.8：一行八个挤成一条 ⇒ 改成分行，每行最多 4 个） */}
+						<div className="ui6-lyr-controls">
+							<span className="ui6-lyr-row" data-controls="3">
+								<span className="ui6-lyr-cap"><i className="clock icon"></i>{t('lyric.offset')}</span>
 								{LYRIC_OFFSETS.map((v) => (
-									<button key={v} className={"ui mini basic button " + (prefs.offset === v ? "red active" : "")}
+									<button key={v} className={"ui6-mini" + (prefs.offset === v ? " active" : "")}
 										data-lyric-offset-value={v} onClick={() => this.onOffsetPick(v)}>
 										{v > 0 ? "+" + v.toFixed(1) : v.toFixed(1)}
 									</button>
 								))}
 							</span>
-							<span className="nowplaying-lyric-group">
-								<i className="text height icon"></i>{t('lyric.font')}
+							<span className="ui6-lyr-row" data-controls="3">
+								<span className="ui6-lyr-cap"><i className="text height icon"></i>{t('lyric.font')}</span>
 								{LYRIC_FONTS.map((f, i) => (
-									<button key={f} className={"ui mini basic button " + (prefs.font === i ? "blue active" : "")}
+									<button key={f} className={"ui6-mini" + (prefs.font === i ? " active" : "")}
 										data-lyric-font-value={i} onClick={() => this.onFontPick(i)}>
 										{t('lyric.font' + f.toUpperCase())}
 									</button>
 								))}
 							</span>
-							<label className="nowplaying-lyric-toggle">
-								<input type="checkbox" checked={prefs.ts} onChange={this.onToggleTs} />
-								{t('lyric.showTs')}
-							</label>
-							<label className="nowplaying-lyric-toggle">
-								<input type="checkbox" checked={prefs.trans} onChange={this.onToggleTrans} />
-								{t('lyric.showTrans')}
-							</label>
+							<span className="ui6-lyr-row" data-controls="2">
+								<label className="ui6-mini ui6-mini-toggle">
+									<input type="checkbox" checked={prefs.ts} onChange={this.onToggleTs} />
+									{t('lyric.showTs')}
+								</label>
+								<label className="ui6-mini ui6-mini-toggle">
+									<input type="checkbox" checked={prefs.trans} onChange={this.onToggleTrans} />
+									{t('lyric.showTrans')}
+								</label>
+							</span>
 						</div>
-					</div>
 
-					<div className="nowplaying-controls">
-						<div className="ui black icon buttons">
-							<button className={"ui icon button " + (queue && queue.length ? "" : "disabled")}
-								title={t('nowplaying.previous')} onClick={this.previous}>
-								<i className="fast backward icon"></i>
+						{/* 粘贴 LRC 抽屉（只在展开后可见；3 行高、100% 宽，不越卡片边界） */}
+						<div className="ui6-lyr-drawer">
+							<button className={"ui6-mini" + (playing != null ? "" : " disabled")}
+								title={t('lyric.searchTitle')} onClick={this.onSearchLyric}>
+								<i className="search icon"></i>{t('lyric.search')}
 							</button>
-							<button className={"ui icon button " + (queue && queue.length ? "" : "disabled")}
-								title={stateCode == 2 ? t('nowplaying.pause') : t('nowplaying.play')} onClick={this.togglePlay}>
-								<i className={stateCode == 2 ? "pause icon" : "play icon"}></i>
-							</button>
-							<button className={"ui icon button " + (stateCode == 1 ? "disabled" : "")}
-								title={t('nowplaying.stop')} onClick={this.stop}>
-								<i className="stop icon"></i>
-							</button>
-							<button className={"ui icon button " + (queue && queue.length ? "" : "disabled")}
-								title={t('nowplaying.next')} onClick={this.next}>
-								<i className="fast forward icon"></i>
+							<textarea className="ui6-lyr-paste" rows="3"
+								placeholder={t('lyric.pastePlaceholder')} value={this.state.paste}
+								onInput={(e) => this.setState({paste: e.target.value})} />
+							<button className="ui6-mini ui6-lyr-apply" onClick={this.onApplyPaste}>
+								{t('lyric.apply')}
 							</button>
 						</div>
 					</div>
-
-					<div className="nowplaying-volume"
-						ref={(r) => { this.rootRef = r; }}
-						title={t('nowplaying.volume')}
-						data-volume={Math.round(volume * 100)}
-						onPointerDown={this.onVolumeDown}
-						onPointerMove={this.onVolumeMove}
-						onPointerUp={this.onVolumeUp}
-						onPointerCancel={this.onVolumeUp}>
-						<div className="ui blue progress">
-							<i className="volume up icon"></i>
-							<div className="bar" style={{width: (volume * 100) + "%"}}></div>
-						</div>
-						<span className="nowplaying-volume-value">{Math.round(volume * 100) + "%"}</span>
-					</div>
-				</div>
-
-				<div className="nowplaying-queue">
-					<div className="nowplaying-queue-head">
-						<i className="list icon"></i>
-						{t('nowplaying.queueTitle', {count: queue ? queue.length : 0})}
-					</div>
-					{rows.length > 0 ? rows : (
-						<div className="nowplaying-queue-empty">{t('nowplaying.queueEmpty')}</div>
-					)}
-				</div>
+				) : null}
 			</div>
 		);
+
+		// 两张卡片直接作为 .ui6-main 的栅格子元素（preact: render 返回数组 = 父节点的直接子节点）
+		return [nowPlayingCard, lyricCard];
 	}
 }

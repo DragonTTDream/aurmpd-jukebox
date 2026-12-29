@@ -1,18 +1,42 @@
 import { h, Component } from 'preact';
-import {UPSTREAM_URL, UPSTREAM_LABEL, UPSTREAM_NAME, REPO_URL, REPO_LABEL, REPO_NAME} from '../version'
+import {UPSTREAM_URL, UPSTREAM_LABEL, UPSTREAM_NAME, REPO_URL, REPO_LABEL, REPO_NAME, APP_VERSION} from '../version'
 import Events from '../events'
 import PlayerExtras from '../playerextra'
-import Player from './player'
+import Player, {PlaybackBar, PlayerStopButton, PlayerShuffleButton, PlayerModeButton} from './player'
 import Selection from './selection'
 import PlaylistManager from './playlist'
 import PlayerQueue from './queue'
 import NowPlaying from './nowplaying'
 import ArtistList from './browser'
-import {TabGroup, ImageViewer} from './common'
+import {ImageViewer} from './common'
 import Settings from './settings'
 import Sources from './sources'
 import {ArrayDeleteElement} from '../util'
 import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
+
+/*
+ * UI-6 布局（spec/ui6.md §二「目标形状」照参考面板 1 钉死）：
+ *
+ *   顶部条（player.js 的 .ui6-topbar，56px 一行）
+ *   主体栅格 .ui6-main：桌面 >=1024px 三列 `240px 1fr 300px`，列/行间距 16px
+ *     左列：音源 (n / 20) 卡片（sources.js）+ 导航卡片（本文件）
+ *     中列：现在播放卡片（nowplaying.js）+ 歌词折叠卡片（nowplaying.js）+ 搜索结果卡片（sources.js）
+ *     右列：播放队列卡片（queue.js）+ 输出与状态卡片（本文件，页脚署名并入此处，spec §一.10）
+ *   底部条 .ui6-playbar（player.js PlaybackBar，64px sticky）——全站唯一的播放控制/进度/音量
+ *
+ * 手机 <768px：单列，卡片顺序由 CSS 的 order 定为 现在播放 → 播放队列 → 搜索结果 → 歌词 → 输出与状态；
+ * 左栏（音源卡片 + 导航卡片）变抽屉，顶部条的汉堡按钮开启（spec §二「栅格（手机）」）。
+ *
+ * 卡片本身由各子组件直接作为 .ui6-main 的栅格子元素返回（preact 允许 render 返回数组，
+ * 数组里的元素就是 .ui6-main 的直接子节点），栅格归属写在 default.css 的 grid-column 上。
+ */
+
+// 输出与状态卡片里的端口口径（参考面板 1 右列下卡片；数字不是文案，文案在 i18n 键里）
+const MPD_PORT = 6600;
+const JUKEBOX_PORT = 8600;
+
+// 导航条目（参考面板 1 左列导航列表，逐字六条）
+const NAV_ITEMS = ['online', 'local', 'playlists', 'charts', 'artists', 'queue'];
 
 export default class App extends Component {
 
@@ -22,7 +46,9 @@ export default class App extends Component {
 		this.state = {
 			subsonic: props.subsonic,
 			trackBuffer: props.trackBuffer,
-			lang: getLanguage()
+			lang: getLanguage(),
+			view: 'nowplaying',
+			drawer: false
 		}
 
 		this.events = new Events();
@@ -35,6 +61,8 @@ export default class App extends Component {
 		// re-render the whole tree (and refresh <title>/lang) on a language switch
 		this.languageChanged = this.languageChanged.bind(this);
 		onLanguageChange(this.languageChanged);
+		this.nav = this.nav.bind(this);
+		this.closeDrawer = this.closeDrawer.bind(this);
 	}
 
 	componentDidMount() {
@@ -65,8 +93,23 @@ export default class App extends Component {
 		}
 	}
 
-	render() {	
-		var player = <Player subsonic={this.state.subsonic} events={this.events} trackBuffer={this.state.trackBuffer} />;
+	/**
+	* 顶部条与导航卡片的跳转入口：'menu' = 开抽屉（手机）；'settings' / 'sources' 打开对应卡片；
+	* 导航条目切换主列里的可选卡片（本地曲库 / 歌单 / 在线曲库…）。
+	*/
+	nav(kind) {
+		if (kind === 'menu') { this.setState({drawer: !this.state.drawer}); return; }
+		if (kind === 'sources') { this.setState({view: 'sources', drawer: true}); return; }
+		this.setState({view: kind, drawer: false});
+	}
+
+	closeDrawer() {
+		if (this.state.drawer) this.setState({drawer: false});
+	}
+
+	render() {
+		var player = <Player subsonic={this.state.subsonic} events={this.events}
+			trackBuffer={this.state.trackBuffer} onNav={this.nav} />;
 
 		var nowplaying = <NowPlaying subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var selection = <Selection subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
@@ -79,40 +122,196 @@ export default class App extends Component {
 		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
 
 		var messages = <Messages events={this.events} />;
+		var playbar = <PlaybackBar events={this.events} />;
+		var output = <OutputStatus events={this.events} />;
 
-		var tabs = [];
-		tabs.push({id:"nowplaying", title: t('app.tab.nowplaying'), active: true, icon: "red music"});
-		tabs.push({id:"selection", title: t('app.tab.selection'), icon: "chevron right"});
-		tabs.push({id:"playlists", title: t('app.tab.playlists'), icon: "teal list"});
-		tabs.push({id:"playing", title: t('app.tab.queue'), icon: "olive play"});
-		tabs.push({id:"sources", title: t('app.tab.sources'), icon: "purple download alternate"});
-		tabs.push({id:"settings", title: t('app.tab.settings'), icon: "setting"});
-
-		var tabGroup = <TabGroup tabs={tabs} iconSize="20" />;
-
-		this.playerExtras = new PlayerExtras(this.state.subsonic, this, this.events);
+		var view = this.state.view;
+		var navCard = <NavCard view={view} onNav={this.nav} />;
+		var extra = null;
+		if (view === 'online' || view === 'charts' || view === 'artists') {
+			extra = <div className="ui6-card ui6-main-card ui6-online-card" data-ui6-view="online">
+				<div className="ui6-card-head">{t('panel.onlineTitle')}</div>
+				{selection}
+			</div>;
+		} else if (view === 'local') {
+			extra = <div className="ui6-card ui6-main-card ui6-lib-card" data-ui6-view="lib">
+				<div className="ui6-card-head">{t('panel.libTitle')}</div>
+				{artistList}
+			</div>;
+		} else if (view === 'playlists') {
+			extra = <div className="ui6-card ui6-main-card ui6-playlists-card" data-ui6-view="playlists">
+				<div className="ui6-card-head">{t('panel.playlistsTitle')}</div>
+				{playlists}
+			</div>;
+		} else if (view === 'settings') {
+			extra = <div className="ui6-card ui6-main-card ui6-settings-card" data-ui6-view="settings">
+				<div className="ui6-card-head">{t('panel.settingsTitle')}</div>
+				{settings}
+			</div>;
+		}
+		// TODO(未取证)：排行榜 / 歌手 两个导航条目对应的数据源未取证（Subsonic 未配置时整块不渲染），
+		// 本批只做「打开在线曲库卡片」，不自创排行榜/歌手界面。
 
 		return (
-			<div>
+			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view}>
 				<ImageViewer title={t('imageViewer.title')} events={this.events} />
-				<div className="browser-frame">
-					<div className="artistList">{artistList}</div>
+				{player}
+				<div className="ui6-main">
+					{nowplaying}
+					{queue}
+					{sources}
+					{output}
+					{navCard}
+					{extra}
 				</div>
-				<div className="background-layer"></div>
-				<div className="player-frame">{player}</div>
-				<div className="playlist-frame">
-					<div className="playlist-menu">{tabGroup}</div>
-					<div className="playlist-content">
-						<div className="playlist-nowplaying ui active tab" data-tab="nowplaying">{nowplaying}</div>
-						<div className="playlist-selection ui tab" data-tab="selection">{selection}</div>
-						<div className="playlist-playlists ui tab" data-tab="playlists">{playlists}</div>
-						<div className="playlist-playing ui tab" data-tab="playing">{queue}</div>
-						<div className="playlist-sources ui tab" data-tab="sources">{sources}</div>
-						<div className="settings ui tab" data-tab="settings">{settings}</div>
-					</div>
-				</div>
-				<Links />
+				<div className="ui6-scrim" onClick={this.closeDrawer}></div>
+				{playbar}
 				{messages}
+			</div>
+		);
+	}
+}
+
+/**
+* 导航卡片（参考面板 1 左列下半的导航列表）。
+*/
+class NavCard extends Component {
+	render() {
+		var items = NAV_ITEMS.map((id) => {
+			var label = t('nav.' + id);
+			return (
+				<button key={id} className={"ui6-nav-item" + (this.props.view === id ? " active" : "")}
+					data-nav={id} onClick={() => this.props.onNav(id)}>
+					{label}
+				</button>
+			);
+		});
+		return (
+			<div className="ui6-card ui6-nav-card" data-ui6="nav">
+				<div className="ui6-card-head">{t('panel.navTitle')}</div>
+				<div className="ui6-nav-list">{items}</div>
+				<div className="ui6-card-note">{t('nav.menu')}: {APP_VERSION}</div>
+			</div>
+		);
+	}
+}
+
+/**
+* 输出与状态卡片（参考面板 1 右列下卡片；页脚署名并入这里，spec §一.10/11）。
+*
+* 数据来源全部现成：
+*   - 音量当前值：mpd status 广播的 volume（0..100 整数）；改音量只发既成事件 "playerVolume"
+*     （换算在 player.js 的 volume()：*100 后 MPD_API_SET_VOLUME，本卡片不碰命令格式）。
+*   - 输出设备：服务端回包 {"type":"audio_devices", data:{current,devices[]}}，经 "mpdMessage" 转发。
+*/
+class OutputStatus extends Component {
+	state = {
+		volume: 1.0,
+		device: null
+	}
+
+	constructor(props, context) {
+		super(props, context);
+		props.events.subscribe({
+			subscriber: this,
+			event: ["mpdstatus", "mpdMessage", "playerVolume"]
+		});
+		this.onVolDown = this.onVolDown.bind(this);
+		this.onVolMove = this.onVolMove.bind(this);
+		this.onVolUp = this.onVolUp.bind(this);
+	}
+
+	receive(event) {
+		switch (event.event) {
+			case "mpdstatus":
+				if (event.data.volume != null && !this.drag) {
+					this.setState({volume: Math.min(1, Math.max(0, Number(event.data.volume) / 100))});
+				}
+				break;
+			case "playerVolume":
+				this.setState({volume: event.data});
+				break;
+			case "mpdMessage":
+				if (event.data && event.data.type === 'audio_devices' && event.data.data) {
+					var d = event.data.data;
+					var list = Array.isArray(d.devices) ? d.devices : [];
+					var cur = null;
+					for (var i = 0; i < list.length; i++) {
+						if (list[i].id === d.current) { cur = list[i].name || list[i].id; break; }
+					}
+					this.setState({device: cur || d.current || (list.length ? (list[0].name || list[0].id) : null)});
+				}
+				break;
+		}
+	}
+
+	ratio(e) {
+		var el = this.volRef;
+		if (!el) return 0;
+		var rect = el.getBoundingClientRect();
+		if (rect.width <= 0) return 0;
+		return Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+	}
+
+	onVolDown(e) {
+		e.preventDefault();
+		this.drag = true;
+		if (e.currentTarget.setPointerCapture) {
+			try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+		}
+		this.onVolMove(e);
+	}
+
+	onVolMove(e) {
+		if (!this.drag) return;
+		e.preventDefault();
+		var v = this.ratio(e);
+		this.setState({volume: v});
+		this.props.events.publish({event: "playerVolume", data: v});
+	}
+
+	onVolUp(e) {
+		this.drag = false;
+	}
+
+	render() {
+		var pct = Math.round(Math.min(1, Math.max(0, this.state.volume)) * 100);
+		return (
+			<div className="ui6-card ui6-output-card" data-ui6="output">
+				<div className="ui6-card-head">{t('panel.output')}</div>
+
+				<div className="ui6-out-row ui6-out-volrow"
+					ref={(r) => { this.volRef = r; }}
+					title={t('panel.output.volumeNote')}
+					data-vol={pct}
+					onPointerDown={this.onVolDown} onPointerMove={this.onVolMove}
+					onPointerUp={this.onVolUp} onPointerCancel={this.onVolUp}>
+					<span className="ui6-out-volcap">{t('nowplaying.volume')}</span>
+					<span className="ui6-out-volbar">
+						<span className="ui6-out-volfill" style={{width: pct + "%"}}></span>
+						<span className="ui6-out-volhead" style={{left: pct + "%"}}></span>
+					</span>
+					<span className="ui6-out-volpct">{pct + "%"}</span>
+				</div>
+
+				<div className="ui6-out-row ui6-out-device" data-device={this.state.device || ''}>
+						{t('panel.output.device')}: {this.state.device || t('panel.output.deviceUnknown')}
+				</div>
+
+				<div className="ui6-out-row">{t('panel.output.mpd', {port: MPD_PORT})}</div>
+				<div className="ui6-out-row">{t('panel.output.http', {port: JUKEBOX_PORT})}</div>
+				<div className="ui6-out-row ui6-out-soft">{t('panel.output.sourcesNote')}</div>
+				<div className="ui6-out-row ui6-out-soft">{t('panel.output.relayNote')}</div>
+
+				<div className="ui6-out-row ui6-out-modes">
+					<PlayerStopButton key="stop" events={this.props.events} />
+					<PlayerShuffleButton key="shuffle" events={this.props.events} />
+					<PlayerModeButton key="repeat" events={this.props.events} command="MPD_API_TOGGLE_REPEAT" param="repeat" icon="repeat" title={t('player.repeatQueue')} />
+					<PlayerModeButton key="single" events={this.props.events} command="MPD_API_TOGGLE_SINGLE" param="single" icon="record" title={t('player.repeatSingle')} />
+					<PlayerModeButton key="consume" events={this.props.events} command="MPD_API_TOGGLE_CONSUME" param="consume" icon="eraser" title={t('player.consume')} />
+				</div>
+
+				<Links />
 			</div>
 		);
 	}
@@ -197,7 +396,7 @@ export class Messages extends Component {
 class Links extends Component {
 	render() {
 		return (
-			<div className="links">
+			<div className="links ui6-out-links">
 				<a className="repo-link upstream" href={UPSTREAM_URL} title={t('app.upstream') + ' · ' + UPSTREAM_LABEL}>
 					<i className="github icon"></i>
 					<span className="repo-name">{UPSTREAM_NAME}</span>

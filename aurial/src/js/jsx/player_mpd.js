@@ -343,10 +343,10 @@ export default class Player extends Component {
 												<PlayerPositionDisplay key="time" events={this.props.events} />
 											</div>
 										</td>
-										<td className="progress">
+										<td className="prog">
 											<PlayerProgress key="progress" events={this.props.events} />
 										</td>
-										<td className="volume">
+										<td className="vol">
 											<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume} />
 										</td>
 									</tr>
@@ -458,8 +458,8 @@ class PlayerProgress extends Component {
 		var playerProgress = {width: this.state.playerProgress + "%"};
 		var loadingProgress = {width: this.state.loadingProgress + "%"};
 		return (
-			<div className="player-progress">
-				<div className="ui red progress">
+			<div className="player-prog">
+				<div className="ui red prog">
 					<i className="clock icon"></i>
 					<div className="track bar" style={playerProgress}></div>
 					<div className="loading bar" style={loadingProgress}></div>
@@ -504,9 +504,9 @@ class PlayerVolume extends Component {
 	render() {
 		var playerVolume = {width: (this.props.volume*100) + "%"};
 		return (
-			<div className="player-volume" onMouseDown={this.mouseDown} onMouseMove={this.mouseMove} onMouseUp={this.mouseUp}>
-				<div className="ui blue progress">
-					<i className="volume up icon"></i>
+			<div className="player-vol" onMouseDown={this.mouseDown} onMouseMove={this.mouseMove} onMouseUp={this.mouseUp}>
+				<div className="ui blue prog">
+					<i className="vol up icon"></i>
 					<div className="bar" style={playerVolume}></div>
 				</div>
 			</div>

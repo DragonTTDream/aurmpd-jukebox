@@ -981,3 +981,1032 @@
 	.kuwo-base { margin-left: 0; }
 	.kuwo-bar .ui.button { padding: .28em .5em; margin: 0; }
 }
+
+/* =====================================================================
+ * UI-6 版面（spec/ui6.md §二 参考面板 1 / 面板 4 / 面板 5，§三 断点，§五 硬约束）
+ *
+ * 逐字常量（spec/ui6.md:37-50）：
+ *   网格 240px 1fr 300px，卡片间距 16px，顶栏 56px，底部粘性播放条 64px + position: sticky; bottom: 0
+ *   断点 min-width: 1024px（三列）/ max-width: 767px（单列 + overflow-x: hidden），正文字号 >=14px
+ *   色板 #1b1f24 页面底 / #232830 卡片 / #2f3640 轨道·表头·分隔
+ *        #e8eaed 主文字 / #9aa4ae 次要文字 / #4a9eff 强调（进度·选中）/ #7fd07f 当前播放行
+ *
+ * 控件唯一化（spec §五）：播放控制、进度条、音量条只出现在 .ui6-playbar 里
+ * （playbar 之外只有 .ui6-out-volbar —— 输出与状态卡里的音量**读数/指示**，
+ *  它不是 className="volume"，见 app.js:283-294 的 ui6-out-vol* 命名）。
+ * ===================================================================== */
+
+body {
+	font-size: 14px;
+	background: #1b1f24;
+	color: #e8eaed;
+}
+
+.ui6-app {
+	position: relative;
+	min-height: 100vh;
+	font-size: 14px;
+	color: #e8eaed;
+	background: #1b1f24;
+}
+
+/* ---------------- 顶栏 56px（spec:37）：标题 / 搜索 / 三按钮，不含进度·音量·播放控制 ---------------- */
+.ui6-topbar {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	height: 56px;
+	min-height: 56px;
+	padding: 0 12px;
+	background: #232830;
+	border-bottom: 1px solid #2f3640;
+	box-sizing: border-box;
+}
+.ui6-burger {
+	flex: 0 0 auto;
+	width: 34px;
+	height: 34px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	cursor: pointer;
+}
+.ui6-brand {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	white-space: nowrap;
+}
+.ui6-brand-name {
+	font-weight: 700;
+	font-size: 15px;
+}
+.ui6-ver {
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-search {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.ui6-search-input {
+	width: 100%;
+	height: 32px;
+	padding: 0 10px;
+	box-sizing: border-box;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 14px;
+}
+.ui6-search-input:focus {
+	outline: none;
+	border-color: #4a9eff;
+}
+.ui6-topbtn {
+	flex: 0 0 auto;
+	padding: 7px 10px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	font-size: 13px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.ui6-topbtn:hover {
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+
+/* ---------------- 主区：基础=单列堆叠（768~1023px 亦堆叠，>=1024px 才三列） ---------------- */
+.ui6-main {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 16px;
+	box-sizing: border-box;
+}
+
+/* ---------------- 卡片外壳 ---------------- */
+.ui6-card {
+	background: #232830;
+	border: 1px solid #2f3640;
+	border-radius: 8px;
+	padding: 12px;
+	min-width: 0;
+	box-sizing: border-box;
+}
+.ui6-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	font-weight: 700;
+	font-size: 14px;
+	color: #e8eaed;
+	padding-bottom: 8px;
+	margin-bottom: 8px;
+	border-bottom: 1px solid #2f3640;
+}
+.ui6-card-head .icon {
+	color: #4a9eff;
+}
+.ui6-card-note {
+	color: #9aa4ae;
+	font-size: 12px;
+	line-height: 1.45;
+	margin-top: 8px;
+}
+
+/* ---------------- 现在播放卡（spec:40，中列上卡片） ---------------- */
+.ui6-np-body {
+	display: flex;
+	gap: 12px;
+	min-width: 0;
+}
+.ui6-np-cover {
+	flex: 0 0 220px;
+	width: 220px;
+	height: 220px;
+	background: #2f3640;
+	border-radius: 6px;
+	overflow: hidden;
+}
+.ui6-np-cover img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.ui6-np-cover-ph {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	color: #9aa4ae;
+	font-size: 12px;
+	border: 1px dashed #2f3640;
+	border-radius: 6px;
+	box-sizing: border-box;
+}
+.ui6-np-info {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.ui6-np-title {
+	font-size: 18px;
+	font-weight: 700;
+	line-height: 1.3;
+	word-break: break-word;
+}
+.ui6-np-artist {
+	color: #9aa4ae;
+	font-size: 13px;
+	word-break: break-word;
+}
+.ui6-np-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.ui6-badge {
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: #2f3640;
+	color: #9aa4ae;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.ui6-badge.online {
+	color: #4a9eff;
+}
+.ui6-badge.on {
+	color: #7fd07f;
+}
+.ui6-np-time {
+	font-family: monospace;
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-np-note {
+	color: #9aa4ae;
+	font-size: 12px;
+	line-height: 1.45;
+}
+
+/* ---------------- 歌词折叠卡（spec:50 顺序里的「歌词(折叠)」） ---------------- */
+.ui6-lyr-head {
+	flex-wrap: nowrap;
+}
+.ui6-lyr-name {
+	flex: 0 0 auto;
+}
+.ui6-lyr-current {
+	flex: 1 1 auto;
+	min-width: 0;
+	color: #9aa4ae;
+	font-weight: 400;
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-lyr-toggle {
+	flex: 0 0 auto;
+	padding: 4px 8px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	font-size: 12px;
+	cursor: pointer;
+}
+.ui6-lyr-body {
+	max-height: 280px;
+	overflow: auto;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	padding: 8px;
+	box-sizing: border-box;
+}
+.ui6-lyr-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 8px;
+}
+.ui6-lyr-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.ui6-lyr-cap {
+	color: #9aa4ae;
+	font-size: 12px;
+	min-width: 62px;
+}
+.ui6-mini {
+	padding: 3px 8px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	font-size: 12px;
+	cursor: pointer;
+}
+.ui6-mini.active {
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+.ui6-mini.disabled {
+	opacity: .5;
+	cursor: default;
+}
+.ui6-mini-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.ui6-lyr-drawer {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 8px;
+}
+.ui6-lyr-paste {
+	width: 100%;
+	box-sizing: border-box;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 12px;
+	font-family: monospace;
+}
+
+/* ---------------- 播放队列卡（spec:42 右列上卡片） ---------------- */
+.ui6-q-list {
+	max-height: 420px;
+	overflow: auto;
+}
+.ui6-q-row {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 6px 8px;
+	font-size: 13px;
+	border-bottom: 1px solid rgba(47, 54, 64, .8);
+	cursor: pointer;
+}
+.ui6-q-row:last-child {
+	border-bottom: 0;
+}
+.ui6-q-row:hover {
+	background: rgba(74, 158, 255, .10);
+}
+.ui6-q-row.current {
+	background: rgba(127, 208, 127, .14);
+	box-shadow: inset 3px 0 0 0 #7fd07f;
+	color: #7fd07f;
+}
+.ui6-q-idx {
+	flex: 0 0 18px;
+}
+.ui6-q-main {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.ui6-q-title {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-q-artist {
+	color: #9aa4ae;
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-q-tags {
+	flex: 0 0 auto;
+	display: flex;
+	gap: 6px;
+	font-size: 11px;
+}
+.ui6-q-src.online {
+	color: #4a9eff;
+}
+.ui6-q-src.local {
+	color: #9aa4ae;
+}
+.ui6-q-quality {
+	color: #9aa4ae;
+}
+.ui6-q-empty {
+	color: #9aa4ae;
+	font-size: 12px;
+	padding: 8px 0;
+}
+.ui6-q-actions {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-top: 8px;
+}
+
+/* ---------------- 音源卡（spec:39 左列上卡片） ---------------- */
+.ui6-src-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 300px;
+	overflow: auto;
+}
+.ui6-src-row {
+	display: grid;
+	grid-template-columns: 22px 1fr;
+	column-gap: 6px;
+	align-items: center;
+	font-size: 13px;
+	padding: 3px 0;
+}
+.ui6-src-row.off {
+	opacity: .55;
+}
+.ui6-src-switch {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.ui6-src-name {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-src-meta {
+	grid-column: 2;
+	color: #9aa4ae;
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-src-import {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 10px;
+	padding-top: 8px;
+	border-top: 1px solid #2f3640;
+}
+.ui6-src-import .lx-online-input {
+	width: 100%;
+	box-sizing: border-box;
+	min-width: 0;
+}
+.ui6-src-import .lx-import-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+}
+.ui6-src-log {
+	max-height: 92px;
+	overflow: auto;
+	margin-top: 8px;
+	padding: 6px;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #9aa4ae;
+	font-size: 11px;
+	line-height: 1.4;
+}
+.ui6-src-log .lx-log-time {
+	font-family: monospace;
+	opacity: .8;
+}
+
+/* ---------------- 搜索结果卡（spec:41 中列下卡片：四列表格 + 分页） ---------------- */
+.ui6-res-zone {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.ui6-res-zone .lx-import-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+}
+.ui6-res-zone .lx-play-song {
+	flex: 1 1 12em;
+	min-width: 6em;
+}
+.ui6-res-head,
+.ui6-res-row {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) 82px 54px;
+	gap: 8px;
+	align-items: baseline;
+	padding: 6px 8px;
+	font-size: 13px;
+}
+.ui6-res-head {
+	margin-top: 8px;
+	background: #2f3640;
+	border-radius: 6px;
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-res-rows {
+	max-height: 340px;
+	overflow: auto;
+}
+.ui6-res-row {
+	border-bottom: 1px solid rgba(47, 54, 64, .8);
+	cursor: pointer;
+}
+.ui6-res-row:last-child {
+	border-bottom: 0;
+}
+.ui6-res-row:hover {
+	background: rgba(74, 158, 255, .10);
+}
+.ui6-res-row.busy {
+	opacity: .6;
+	cursor: progress;
+}
+.ui6-res-name,
+.ui6-res-artist {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-res-src,
+.ui6-res-act {
+	color: #4a9eff;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.ui6-res-pager {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-top: 8px;
+}
+.ui6-res-page {
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.kuwo-empty {
+	padding: 10px 4px;
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-res-zone .kuwo-quality-note,
+.kuwo-quality-note {
+	color: #9aa4ae;
+	font-size: 11px;
+}
+.ui6-res-zone .lx-play-song,
+.ui6-res-zone .lx-play-source,
+.ui6-res-zone .lx-play-quality {
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 13px;
+	padding: 6px 8px;
+	box-sizing: border-box;
+}
+/* 音源管理明细卡：只在 view=sources 时出现（默认隐藏） */
+.ui6-manage-card {
+	display: none;
+}
+.ui6-app[data-view="sources"] .ui6-manage-card {
+	display: block;
+}
+.ui6-manage-card .lx-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 560px;
+	overflow: auto;
+}
+.ui6-manage-card .lx-card {
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	padding: 8px;
+}
+
+/* ---------------- 输出与状态卡（spec:43 右列下卡片） ---------------- */
+.ui6-out-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 4px 0;
+	font-size: 12px;
+	border-bottom: 1px solid rgba(47, 54, 64, .6);
+}
+.ui6-out-row:last-child {
+	border-bottom: 0;
+}
+.ui6-out-soft {
+	color: #9aa4ae;
+	line-height: 1.45;
+}
+.ui6-out-volrow {
+	gap: 8px;
+}
+.ui6-out-volcap {
+	flex: 0 0 auto;
+	color: #9aa4ae;
+}
+.ui6-out-volbar {
+	position: relative;
+	flex: 1 1 auto;
+	min-width: 60px;
+	height: 6px;
+	background: #2f3640;
+	border-radius: 3px;
+	cursor: pointer;
+	touch-action: none;
+}
+.ui6-out-volfill {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	background: #7fd07f;
+	border-radius: 3px;
+}
+.ui6-out-volhead {
+	position: absolute;
+	top: 50%;
+	width: 3px;
+	height: 18px;
+	margin-top: -9px;
+	margin-left: -1px;
+	background: #e8eaed;
+	border-radius: 2px;
+}
+.ui6-out-volpct {
+	flex: 0 0 auto;
+	width: 3.4em;
+	text-align: right;
+	font-family: monospace;
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-out-modes {
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+}
+.ui6-out-links {
+	margin-top: 8px;
+	color: #9aa4ae;
+	font-size: 11px;
+	line-height: 1.6;
+	opacity: .85;
+}
+
+/* ---------------- 导航卡（spec:39 左列下卡片）与视图卡 ---------------- */
+.ui6-nav-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.ui6-nav-item {
+	text-align: left;
+	padding: 8px 10px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	font-size: 13px;
+	cursor: pointer;
+}
+.ui6-nav-item:hover {
+	border-color: #4a9eff;
+}
+.ui6-nav-item.active {
+	background: #4a9eff;
+	border-color: #4a9eff;
+	color: #ffffff;
+}
+.ui6-main-card {
+	min-height: 220px;
+}
+
+/* ---------------- 底部粘性播放条 64px（spec:38 + §五 控件唯一化） ---------------- */
+.ui6-playbar {
+	position: sticky;
+	bottom: 0;
+	z-index: 30;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	height: 64px;
+	min-height: 64px;
+	padding: 0 12px;
+	background: #232830;
+	border-top: 1px solid #2f3640;
+	box-sizing: border-box;
+}
+.ui6-pb-btns {
+	display: flex;
+	gap: 6px;
+	flex: 0 0 auto;
+}
+.ui6-pb-btn {
+	width: 40px;
+	height: 40px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #2f3640;
+	color: #e8eaed;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.ui6-pb-btn:hover {
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+.ui6-pb-btn.disabled {
+	opacity: .45;
+	cursor: default;
+}
+.ui6-pb-cap {
+	display: none;
+}
+.ui6-pb-meta {
+	flex: 0 1 240px;
+	min-width: 0;
+	color: #9aa4ae;
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* 进度条：整条在播放条里，播放头是细滑块（原 UI-4 的 25px 红方块已撤，spec §五「细滑块」） */
+.ui6-progress {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
+	touch-action: none;
+}
+.ui6-progress[data-seekable="0"] {
+	cursor: default;
+	opacity: .75;
+}
+.ui6-pb-track {
+	position: relative;
+	flex: 1 1 auto;
+	height: 6px;
+	border-radius: 3px;
+	background: #2f3640;
+}
+.ui6-pb-load {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	background: #3a4250;
+	border-radius: 3px;
+}
+.ui6-pb-fill {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	background: #4a9eff;
+	border-radius: 3px;
+}
+.ui6-pb-head {
+	position: absolute;
+	top: 50%;
+	width: 3px;
+	height: 18px;
+	margin-top: -9px;
+	margin-left: -1px;
+	background: #e8eaed;
+	border-radius: 2px;
+}
+.ui6-pb-time {
+	flex: 0 0 auto;
+	font-family: monospace;
+	font-size: 12px;
+	color: #9aa4ae;
+	white-space: nowrap;
+}
+.ui6-pb-vol {
+	flex: 0 0 160px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.ui6-pb-vol-cap {
+	flex: 0 0 auto;
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-volume {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	touch-action: none;
+}
+.ui6-vol-track {
+	position: relative;
+	flex: 1 1 auto;
+	height: 6px;
+	border-radius: 3px;
+	background: #2f3640;
+}
+.ui6-vol-fill {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	background: #7fd07f;
+	border-radius: 3px;
+}
+.ui6-vol-head {
+	position: absolute;
+	top: 50%;
+	width: 3px;
+	height: 18px;
+	margin-top: -9px;
+	margin-left: -1px;
+	background: #e8eaed;
+	border-radius: 2px;
+}
+.ui6-vol-pct {
+	flex: 0 0 auto;
+	width: 3.4em;
+	text-align: right;
+	font-family: monospace;
+	font-size: 12px;
+	color: #9aa4ae;
+}
+
+/* ---------------- 抽屉遮罩（窄屏可见） ---------------- */
+.ui6-scrim {
+	display: none;
+}
+
+/* ---------------- 三列网格（spec:38 断点 min-width: 1024px） ---------------- */
+@media screen and (min-width: 1024px) {
+	.ui6-main {
+		display: grid;
+		grid-template-columns: 240px 1fr 300px;
+		grid-auto-rows: min-content;
+		grid-auto-flow: row dense;
+		gap: 16px;
+		padding: 16px;
+		align-items: stretch;
+	}
+	/* 左列：音源 (n / 20) + 导航列表 */
+	.ui6-sources-card,
+	.ui6-nav-card {
+		grid-column: 1;
+	}
+	/* 中列：现在播放 → 歌词(折叠) → 搜索结果 → 视图卡/音源管理 */
+	.ui6-nowplaying-card,
+	.ui6-lyric-card,
+	.ui6-results-card,
+	.ui6-manage-card,
+	.ui6-main-card {
+		grid-column: 2;
+	}
+	/* 右列：播放队列 + 输出与状态 */
+	.ui6-queue-card,
+	.ui6-output-card {
+		grid-column: 3;
+	}
+	.ui6-np-cover {
+		width: 168px;
+		height: 168px;
+		flex-basis: 168px;
+	}
+	.ui6-q-list {
+		max-height: 340px;
+	}
+	.ui6-res-rows {
+		max-height: 300px;
+	}
+}
+
+/* ---------------- 窄屏（spec:49 断点 max-width: 767px）：单列 + 横向不滚动，音源/导航进抽屉 ---------------- */
+@media screen and (max-width: 767px) {
+	body {
+		overflow-x: hidden;
+	}
+	.ui6-main {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 12px;
+	}
+	/* 卡片顺序（spec:50）：现在播放 → 播放队列 → 搜索结果 → 歌词(折叠) → 输出与状态 */
+	.ui6-main > .ui6-nowplaying-card {
+		order: 1;
+	}
+	.ui6-main > .ui6-queue-card {
+		order: 2;
+	}
+	.ui6-main > .ui6-results-card {
+		order: 3;
+	}
+	.ui6-main > .ui6-lyric-card {
+		order: 4;
+	}
+	.ui6-main > .ui6-output-card {
+		order: 5;
+	}
+	.ui6-main > .ui6-main-card {
+		order: 7;
+	}
+	/* 顶栏抽屉：导航列在上、音源列在下，滑入滑出 */
+	.ui6-main > .ui6-nav-card,
+	.ui6-main > .ui6-sources-card {
+		position: fixed;
+		left: 0;
+		width: 264px;
+		max-width: 84vw;
+		background: #232830;
+		overflow: auto;
+		transform: translateX(-110%);
+		transition: transform .18s ease;
+		z-index: 43;
+		border-radius: 0;
+	}
+	.ui6-main > .ui6-nav-card {
+		top: 0;
+		height: 40%;
+	}
+	.ui6-main > .ui6-sources-card {
+		top: 40%;
+		bottom: 0;
+	}
+	.ui6-app[data-drawer="open"] > .ui6-main > .ui6-nav-card,
+	.ui6-app[data-drawer="open"] > .ui6-main > .ui6-sources-card {
+		transform: translateX(0);
+		box-shadow: 0 0 24px rgba(0, 0, 0, .55);
+	}
+	.ui6-app[data-drawer="open"] .ui6-scrim {
+		display: block;
+		position: fixed;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		background: rgba(0, 0, 0, .45);
+		z-index: 42;
+	}
+	.ui6-np-body {
+		flex-direction: column;
+	}
+	.ui6-np-cover {
+		flex: 0 0 132px;
+		width: 132px;
+		height: 132px;
+	}
+	.ui6-np-title {
+		font-size: 16px;
+	}
+	.ui6-topbar {
+		gap: 8px;
+		padding: 0 8px;
+	}
+	.ui6-brand-name {
+		display: none;
+	}
+	.ui6-pb-meta,
+	.ui6-pb-vol-cap {
+		display: none;
+	}
+	.ui6-pb-vol {
+		flex: 0 0 92px;
+	}
+	.ui6-pb-time {
+		font-size: 10px;
+	}
+	.ui6-pb-btn {
+		width: 34px;
+		height: 34px;
+	}
+	.ui6-res-head,
+	.ui6-res-row {
+		grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) 54px 44px;
+		font-size: 12px;
+		gap: 6px;
+	}
+	.ui6-playbar {
+		gap: 8px;
+		padding: 0 8px;
+	}
+}
+
+/* 768~1023px：单列堆叠里音源/导航照常出现在流内（抽屉样式只属 <=767px） */
+@media screen and (min-width: 768px) and (max-width: 1023px) {
+	.ui6-main > .ui6-sources-card {
+		order: 6;
+	}
+	.ui6-main > .ui6-nav-card {
+		order: 7;
+	}
+	.ui6-main > .ui6-nowplaying-card {
+		order: 1;
+	}
+	.ui6-main > .ui6-queue-card {
+		order: 2;
+	}
+	.ui6-main > .ui6-results-card {
+		order: 3;
+	}
+	.ui6-main > .ui6-lyric-card {
+		order: 4;
+	}
+	.ui6-main > .ui6-output-card {
+		order: 5;
+	}
+	.ui6-main > .ui6-main-card {
+		order: 8;
+	}
+}
+
+/* ---------------- 旧版面骨架（UI-4 之前的 frame 布局）：UI-6 已不再渲染这些包裹层 ----------------
+ * 保留规则本体（未取证删除其外部用途），只保证 UI-6 根节点自身不被它们影响。
+ */
+.ui6-app > .ui.basic.segment:not(.ui6-topbar):not(.ui6-playbar) {
+	background: transparent;
+	padding: 0;
+}
+.ui6-app .background-layer {
+	display: none;
+}

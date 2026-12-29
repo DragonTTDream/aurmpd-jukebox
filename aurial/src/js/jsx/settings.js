@@ -220,9 +220,9 @@ export default class Settings extends Component {
 		localStorage.setItem('notifications', this.state.notifications);
 		localStorage.setItem('backgroundArt', this.state.backgroundArt);
 		localStorage.setItem('trackBuffer', this.state.trackBuffer);
-		// G3 代流基址：以 http(s):// 开头才收，非法就当页内红字提示，不改旧值
+		// G3 代流基址：以 http(s):// 或以 / 开头（同源相对，G7-S3）才收，非法就当页内红字提示，不改旧值
 		var relayBase = String(this.state.relayBase || '').trim();
-		if (/^https?:\/\//.test(relayBase)) {
+		if (/^(\/|https?:\/\/)/.test(relayBase)) {
 			localStorage.setItem(RELAY_KEY, relayBase);
 			this.setState({relayBase: relayBase, relayBaseBad: false});
 		} else {

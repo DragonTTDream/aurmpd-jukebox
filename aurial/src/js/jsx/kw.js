@@ -84,7 +84,8 @@ function relayWrappedUrl(target, base, headersB64) {
 	if (!TARGET_URL_RX.test(t)) return t;               // 非 http(s) 目标不包装
 	var endpoint = String(base == null ? '' : base).trim().replace(/\?+$/, '').replace(/\/+$/, '');
 	if (endpoint === '') return '';                      // 没基址 ⇒ 交调用方判失败（不猜地址）
-	var link = (/\/stream$/.test(endpoint) ? endpoint : endpoint + '/stream');
+	// G7-S3：以 / 开头的同源相对基址不补 /stream（本体的端点就叫 /api/proxy）
+	var link = (/\/stream$/.test(endpoint) || endpoint.charAt(0) === '/' ? endpoint : endpoint + '/stream');
 	return link + '?u=' + encodeURIComponent(t) + '&h=' + String(headersB64 == null ? '' : headersB64);
 }
 

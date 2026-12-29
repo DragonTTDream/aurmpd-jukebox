@@ -33,7 +33,7 @@ const UI_KEY = 'lxSourcesUi';      // 启用状态与顺序（与记录分离，
    lxSources/lxSourcesUi、notifications/backgroundArt/trackBuffer/lang 都不撞名）。
    逻辑只读这个键；RELAY_DEFAULT_BASE 是设置页默认值字符串，不参与任何判断。 */
 export const RELAY_KEY = 'lxRelayBase';
-export const RELAY_DEFAULT_BASE = 'http://192.168.1.9:8090/stream';
+export const RELAY_DEFAULT_BASE = '/api/proxy';   // G7-S3：代流做进点歌机本体，同源相对基址
 // 代流缺 h 时注入的固定 UA（与 work/g3/relay/jukebox-relay.py 里的常量逐字一致）
 export const RELAY_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 
@@ -45,7 +45,7 @@ const MAX_SOURCES = 20;            // 产品约定：最多 20 个已导入源�
 const LOG_LIMIT = 50;
 
 const ONLINE_URL_RX = /^https?:\/\//;
-const RELAY_BASE_RX = /^https?:\/\//;
+const RELAY_BASE_RX = /^(\/|https?:\/\/)/;   // G7-S3：允许以 / 开头的同源相对基址
 const TARGET_URL_RX = /^https?:\/\//;
 
 /* ---------------- G3 代流：基址、头 JSON、URL 改写 ---------------- */
@@ -92,15 +92,26 @@ export function headersToB64(headersJson, homepage, url) {
 	return b64Json(obj);
 }
 
+// 同源相对基址要交给 mpd 去取流：mpd 的 curl 插件不认相对路径（规格 §一.12）⇒ 拼成绝对地址
+function absoluteOrigin() {
+	try {
+		if (typeof window !== 'undefined' && window.location && window.location.origin) return String(window.location.origin);
+	} catch (e) { return ''; }
+	return '';
+}
+
 // 改写形状：<基址>?u=<encodeURIComponent(目标URL)>&h=<base64(JSON 头)>
-// 基址允许只写到 scheme://host:port（补 /stream），也允许带尾斜杠或尾部的 ?
+// 基址允许只写到 scheme://host:port（补 /stream）、带尾斜杠/尾 ?，也允许同源相对基址
+// （G7-S3：以 / 开头的基址就是本体的 /api/proxy，不补 /stream，交 mpd 的那一支绝对化）
 export function relayTargetUrl(url, homepage, headersJson) {
 	var target = String(url || '');
 	if (!TARGET_URL_RX.test(target)) return target;   // 非 http(s) 直链不改写
-	var endpoint = String(relayBase()).trim().replace(/\?+$/, '').replace(/\/+$/, '');
+	var base = String(relayBase()).trim();
+	var relative = base.charAt(0) === '/';
+	var endpoint = base.replace(/\?+$/, '').replace(/\/+$/, '');
 	var query = encodeURIComponent(target) + '&h=' + headersToB64(headersJson, homepage, target);
-	var link = (/\/stream$/.test(endpoint) ? endpoint + '?u=' : endpoint + '/stream?u=');
-	return link + query;
+	var link = (relative || /\/stream$/.test(endpoint) ? endpoint + '?u=' : endpoint + '/stream?u=');
+	return relative ? absoluteOrigin() + link + query : link + query;
 }
 
 function loadRecords() {
@@ -470,37 +481,33 @@ export default class Sources extends Component {
 	renderKuwo() {
 		var self = this;
 		var items = this.state.kuwoItems;
-		var total = this.state.kuwoTotal;
-		var pn = Math.floor(Number(this.state.kuwoPn)) || 1;
-		return (
-			<div className="kuwo-zone">
-				<div className="kuwo-bar">
-					<span className="kuwo-total">{total === null ? t('kuwo.noSearchYet') : t('kuwo.total', {total: total})}</span>
-					{pn > 1 ? <span className="kuwo-page">{t('kuwo.page', {pn: pn})}</span> : null}
-					<button className="ui mini basic button" disabled={this.state.kuwoBusy}
-						onClick={this.kuwoNextPage}>{t('kuwo.next')}</button>
-					<span className="kuwo-base">{t('sources.relayBaseNote', {base: relayBase()})}</span>
-				</div>
-				{this.state.kuwoError ? <div className="lx-error">{this.state.kuwoError}</div> : null}
-				{(!this.state.kuwoBusy && items.length === 0) ?
-					<div className="kuwo-empty">{t('kuwo.empty')}</div> : null}
-				<div className="kuwo-results">
-					{items.map(function (item) {
-						var busy = (self.state.kuwoPlayBusy === String(item.rid));
-						return (
-							<div className={'kuwo-row' + (busy ? ' busy' : '')} key={KUWO_SOURCE + ':' + item.rid}
-								onClick={function () { self.kuwoPlayItem(item); }}>
-								<span className="kuwo-row-name">{item.name}</span>
-								<span className="kuwo-row-artist">{item.artist}</span>
-								<span className="kuwo-row-album">{item.album}</span>
-								<span className="kuwo-row-time">{item.songTimeMinutes}</span>
-								<span className="kuwo-row-act">{busy ? t('sources.busy') : t('kuwo.play')}</span>
-							</div>
-						);
-					})}
-				</div>
+		// UI-6 spec §二 行 41：表格四列（曲名 / 歌手 / 来源 / 操作）；分页在卡片脚，由 render() 出。
+		return ([
+			<div className="ui6-res-head" key="ui6-res-head">
+				<span className="ui6-res-h-name">{t('panel.col.name')}</span>
+				<span className="ui6-res-h-artist">{t('panel.col.artist')}</span>
+				<span className="ui6-res-h-src">{t('panel.col.source')}</span>
+				<span className="ui6-res-h-act">{t('panel.col.action')}</span>
+			</div>,
+			this.state.kuwoError ? <div className="lx-error" key="ui6-res-err">{this.state.kuwoError}</div> : null,
+			(!this.state.kuwoBusy && items.length === 0) ?
+				<div className="kuwo-empty" key="ui6-res-empty">{t('kuwo.empty')}</div> : null,
+			<div className="ui6-res-rows" key="ui6-res-rows" data-items={items.length}>
+				{items.map(function (item) {
+					var busy = (self.state.kuwoPlayBusy === String(item.rid));
+					return (
+						<div className={'ui6-res-row' + (busy ? ' busy' : '')} key={KUWO_SOURCE + ':' + item.rid}
+							data-rid={item.rid}
+							onClick={function () { self.kuwoPlayItem(item); }}>
+							<span className="ui6-res-name">{item.name}</span>
+							<span className="ui6-res-artist">{item.artist}</span>
+							<span className="ui6-res-src">{t('kuwo.platform')}</span>
+							<span className="ui6-res-act">{busy ? t('sources.busy') : t('panel.pick')}</span>
+						</div>
+					);
+				})}
 			</div>
-		);
+		]);
 	}
 
 	/* ---------------- 持久化与恢复 ---------------- */
@@ -989,14 +996,42 @@ export default class Sources extends Component {
 		var qualityKeys = this.qualityOptions(this.state.playSource);
 		var isKuwo = (this.state.playSource === KUWO_SOURCE);
 
-		return (
-			<div className="ui basic segment lx-sources">
-				<div className="lx-safety">
-					<i className="shield icon"></i>
-					{t('sources.safetyNote')}
-				</div>
+		var records = this.state.records;
+		var total = this.state.kuwoTotal;
+		var pn = Math.floor(Number(this.state.kuwoPn)) || 1;
+		// kw.js:18 —— 本批搜索 rn 固定 20 条/页；此处只做页数显示，翻页仍走现成 kuwoSearch(pn)
+		var pages = total == null ? 1 : Math.max(1, Math.ceil(total / KUWO_PAGE_SIZE));
 
-				<div className="lx-import-zone">
+		var srcRows = records.map(function (rec) {
+			var info = rec.info || {};
+			var platforms = rec.sources ? Object.keys(rec.sources).join(' / ') : '';
+			var enabled = rec.enabled !== false;
+			return (
+				<div key={rec.id} className={'ui6-src-row' + (enabled ? '' : ' off')} data-source-id={rec.id}
+					data-enabled={enabled ? '1' : '0'}>
+					<label className="ui6-src-switch" title={t('sources.enabledLabel')}>
+						<input type="checkbox" checked={enabled}
+							onClick={function () { self.toggleEnabled(rec); }} />
+					</label>
+					<span className="ui6-src-name">{self.displayName(rec)}</span>
+					<span className="ui6-src-meta">
+						{info.version ? 'v' + info.version : '—'}{platforms ? ' · ' + platforms : ''}
+					</span>
+				</div>
+			);
+		});
+
+		/* 左列卡片（spec:39）：音源 (n / 20) = 名称 + 版本/平台 + 启用开关；在线导入与日志同卡 */
+		var sourcesCard = (
+			<div className="ui6-card ui6-sources-card" data-ui6="sources" key="ui6-sources">
+				<div className="ui6-card-head">
+					<i className="plug icon"></i>
+					<span>{t('panel.sources', {count: records.length, max: MAX_SOURCES})}</span>
+				</div>
+				<div className="ui6-src-list" data-count={records.length} data-max={MAX_SOURCES}>
+					{records.length === 0 ? <div className="lx-empty">{t('sources.noSources')}</div> : srcRows}
+				</div>
+				<div className="ui6-src-import">
 					<div className="lx-import-head">
 						{t('sources.title')}
 						<span className="lx-count">{t('sources.count', {count: this.state.records.length, max: MAX_SOURCES})}</span>
@@ -1014,8 +1049,26 @@ export default class Sources extends Component {
 						</label>
 					</div>
 				</div>
+				<div className="ui6-card-note">{t('panel.sourcesNote')}</div>
+				<div className="ui6-src-log">
+					{this.state.log.map(function (line) {
+						return <div className="lx-log-line"><span className="lx-log-time">{line.time}</span> {line.text}</div>;
+					})}
+				</div>
+			</div>
+		);
 
-				<div className="lx-play-zone">
+		/* 中列下卡片（spec:41）：搜索结果表格 + 分页；取链播放输入区在同卡顶部 */
+		var resultsCard = (
+			<div className="ui6-card ui6-results-card" data-ui6="results" key="ui6-results"
+				data-total={total == null ? '' : total} data-pn={pn} data-pages={pages}>
+				<div className="ui6-card-head">
+					<i className="search icon"></i>
+					<span>{total === null ?
+						t('panel.resultsEmpty') :
+						t('panel.results', {keyword: this.state.playSong, count: total})}</span>
+				</div>
+				<div className="ui6-res-zone">
 					<div className="lx-import-head">{t('sources.playTitle')}</div>
 					<div className="lx-import-row">
 						<input className="lx-play-song" type="text"
@@ -1045,21 +1098,46 @@ export default class Sources extends Component {
 								onClick={this.playOnline}>{this.state.playBusy ? t('sources.busy') : t('sources.play')}</button>}
 					</div>
 					{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
-					{isKuwo ? this.renderKuwo() : null}
 				</div>
+				{isKuwo ? this.renderKuwo() :
+					<div className="kuwo-empty">{t('sources.songPlaceholder')}</div>}
+				{isKuwo ? (
+					<div className="ui6-res-pager">
+						<button className="ui mini basic button" disabled={this.state.kuwoBusy || pn <= 1}
+							onClick={function () { self.kuwoSearch(pn - 1); }}>{t('panel.prev')}</button>
+						<span className="ui6-res-page">{total === null ?
+							t('kuwo.noSearchYet') :
+							t('panel.page', {pn: pn, pages: pages}) + ' · ' + t('kuwo.total', {total: total})}</span>
+						<button className="ui mini basic button" disabled={this.state.kuwoBusy}
+							onClick={this.kuwoNextPage}>{t('kuwo.next')}</button>
+					</div>
+				) : null}
+				<div className="ui6-card-note">{t('sources.relayBaseNote', {base: relayBase()})}</div>
+			</div>
+		);
 
+		/* 音源管理明细卡（逐字沿用 renderCard 全套：走代流 / 主页 / 注入头 / 取链测试 / 删除 + 安全提示）
+		*  只在顶栏「在线导入音源」或导航进入 view=sources 时由 CSS 显示（.ui6-app[data-view="sources"]） */
+		var manageCard = (
+			<div className="ui6-card ui6-manage-card" data-ui6="manage" key="ui6-manage">
+				<div className="ui6-card-head">
+					<i className="sliders icon"></i>
+					<span>{t('sources.title')}</span>
+					<span className="lx-count">{t('sources.count', {count: records.length, max: MAX_SOURCES})}</span>
+				</div>
+				<div className="lx-safety">
+					<i className="shield icon"></i>
+					{t('sources.safetyNote')}
+				</div>
 				<div className="lx-cards">
-					{this.state.records.length === 0 ?
+					{records.length === 0 ?
 						<div className="lx-empty">{t('sources.noSources')}</div> :
-						this.state.records.map(function (rec) { return self.renderCard(rec); })}
-				</div>
-
-				<div className="lx-log">
-					{this.state.log.map(function (line) {
-						return <div className="lx-log-line"><span className="lx-log-time">{line.time}</span> {line.text}</div>;
-					})}
+						records.map(function (rec) { return self.renderCard(rec); })}
 				</div>
 			</div>
 		);
+
+		// Preact 10：render 返回数组 ⇒ 三张卡成为 .ui6-main 网格的直接子元素（CSS 排格）
+		return ([sourcesCard, resultsCard, manageCard]);
 	}
 }
