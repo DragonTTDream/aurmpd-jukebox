@@ -166,7 +166,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
         bool is_get_route  = mg_match(hm->uri, mg_str("/api/hello"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/library"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/proxy"), NULL);  // G7-S3：登记进 GET 集
+                             mg_match(hm->uri, mg_str("/api/proxy"), NULL) ||
+                             mg_match(hm->uri, mg_str("/stream"), NULL);  // G7-S3b：/stream 为同源转发的兼容别名（同语义）
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
                          (is_get_route  && mg_match(hm->method, mg_str("GET"), NULL));
         if ((is_post_route || is_get_route) && !method_ok) {
@@ -244,7 +245,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", albumJson.c_str());
         }
-    }else if(mg_match(hm->uri, mg_str("/api/proxy"), NULL)) { // G7-S3 同源转发（GET）
+    }else if(mg_match(hm->uri, mg_str("/api/proxy"), NULL)
+             || mg_match(hm->uri, mg_str("/stream"), NULL)) { // G7-S3b 同源转发（GET）；/stream 为兼容别名，同一调用点
         if(mg_match(hm->method, mg_str("GET"),NULL)){
             proxy_handle(c, hm);   // 全部回包（含 400/403/502/504 拒绝）在 proxy.cpp 里做
         }
