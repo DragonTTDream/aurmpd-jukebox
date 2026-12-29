@@ -798,6 +798,11 @@ export default class Sources extends Component {
 
 	/* ---------------- 在线取链播放最小闭环 ---------------- */
 
+	/* G6（spec/g6.md §二.1）：构造函数第 163 行绑定 `this.onOnlineUrlInput`，class 顶层此前缺定义
+	 * ⇒ `new Sources` 在绑定处抛 "Cannot read property 'bind' of undefined" ⇒ preact 挂载失败 ⇒ 整页全白。
+	 * 这里按现网实际用法定义它：在线脚本 URL 输入框只需把值写进 state，与 onPlaySongInput 同类
+	 * （只写 state：不发网络、不读写浏览器本地存储；网络只在 importOnline / kuwoFetchJson 里经 relayWrappedUrl）。 */
+	onOnlineUrlInput(e) { this.setState({onlineUrl: e.target.value}); }
 	onPlaySongInput(e) { this.setState({playSong: e.target.value}); }
 	onPlaySourceSelect(e) {
 		var key = e.target.value;
@@ -997,9 +1002,9 @@ export default class Sources extends Component {
 						<span className="lx-count">{t('sources.count', {count: this.state.records.length, max: MAX_SOURCES})}</span>
 					</div>
 					<div className="lx-import-row">
-						<input className="lx-online-input" type="text" placeholder={t('sources.onlinePlaceholder')}
+						<input className="lx-online-input" type="text" placeholder={t('sources.onlineUrl.placeholder')}
 							value={this.state.onlineUrl}
-							onInput={function (e) { self.setState({onlineUrl: e.target.value}); }}
+							onInput={this.onOnlineUrlInput}
 							onKeydown={function (e) { if (e.key === 'Enter') self.importOnline(); }} />
 						<button className="ui mini primary button" disabled={this.state.importing}
 							onClick={this.importOnline}>{this.state.importing ? t('sources.importing') : t('sources.import')}</button>

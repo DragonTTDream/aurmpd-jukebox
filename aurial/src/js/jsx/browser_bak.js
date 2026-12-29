@@ -184,10 +184,10 @@ class Library extends Component {
 		this.handleClick = this.handleClick.bind(this);
 	}
 
-    handleClick(){
-        console.log('下拉标题被点击了');
+	handleClick() {
+		console.log('下拉标题被点击了');
 		this.props.events.publish({event: "librarySelected"});
-    };	
+	}
 	render() {
 		return (
 			<div className="dropdown-container">
