@@ -886,3 +886,12 @@
 .lx-log { border-top: 1px dashed rgba(140,140,140,.3); padding-top: .4em; max-height: 12em; overflow-y: auto; font-size: .8em; }
 .lx-log-line { line-height: 1.5; word-break: break-all; }
 .lx-log-time { opacity: .55; margin-right: .4em; font-family: monospace; }
+
+/* G3 同源代流：音源卡片里的「走代流」开关 / 站点主页 / 注入头 JSON，与设置页的代流基址 */
+.lx-card-relay { margin-top: .45em; display: flex; flex-direction: column; gap: 4px; }
+.lx-card-relay-toggle { font-size: .82em; display: inline-flex; align-items: center; gap: .35em; }
+.lx-card-homepage { font-size: .82em; }
+.lx-card-headers { font-size: .78em; font-family: monospace; width: 100%; min-height: 3.2em; }
+.lx-card-relay-base { font-size: .74em; opacity: .7; word-break: break-all; }
+.relay-field .relay-hint { font-size: .78em; opacity: .75; margin-top: .35em; line-height: 1.45; }
+.relay-field .relay-base-bad { margin-top: .45em; }

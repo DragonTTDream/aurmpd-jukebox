@@ -15,14 +15,84 @@ import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH} from './lxhost'
  *   字段）→ 启用源的 musicUrl → 校验通过的 URL 按现成 /api/queue/add/play 形状
  *   （player.js:238，端点与请求体形状逐字保留）交给点歌链路。
  * - 取链失败/超时：一行红字写明原因，不静默；取链成功但播放失败：写明“需代流（G3）”。
+ * - G3 同源代流：每个源一份“站点主页 + 注入头 JSON + 走代流开关”，播放前把取到的
+ *   直链改写成 `<代流基址>?u=<encodeURIComponent(直链)>&h=<base64(头 JSON)>` 再交给
+ *   上面的点歌链路（基址存 localStorage，键 lxRelayBase，由设置页编辑；代码逻辑里
+ *   不写死地址，只有设置页默认值字符串）。关掉走代流就是把裸 URL 直接交给点歌链路。
+ *   依据：mpd 该 build 的 curl 插件没有任何 header 项，防盗链直链直连必挂。
  */
 
 const STORAGE_KEY = 'lxSources';   // 逐条音源记录（含脚本正文，仅存浏览器本地）
 const UI_KEY = 'lxSourcesUi';      // 启用状态与顺序（与记录分离，便于按 id 匹配）
+/* G3：代流基址存 localStorage 的键（与 Subsonic 的 url/username/token/salt、
+   lxSources/lxSourcesUi、notifications/backgroundArt/trackBuffer/lang 都不撞名）。
+   逻辑只读这个键；RELAY_DEFAULT_BASE 是设置页默认值字符串，不参与任何判断。 */
+export const RELAY_KEY = 'lxRelayBase';
+export const RELAY_DEFAULT_BASE = 'http://192.168.1.9:8090/stream';
+// 代流缺 h 时注入的固定 UA（与 work/g3/relay/jukebox-relay.py 里的常量逐字一致）
+export const RELAY_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
+
 const MAX_SOURCES = 20;            // 产品约定：最多 20 个已导入源（界面层拦截）
 const LOG_LIMIT = 50;
 
 const ONLINE_URL_RX = /^https?:\/\//;
+const RELAY_BASE_RX = /^https?:\/\//;
+const TARGET_URL_RX = /^https?:\/\//;
+
+/* ---------------- G3 代流：基址、头 JSON、URL 改写 ---------------- */
+
+// 代流基址：运行时读 localStorage；没设过就用设置页默认值字符串
+export function relayBase() {
+	var stored = '';
+	try { stored = localStorage.getItem(RELAY_KEY) || ''; } catch (e) { stored = ''; }
+	var base = String(stored).trim();
+	return RELAY_BASE_RX.test(base) ? base : RELAY_DEFAULT_BASE;
+}
+
+// 头 JSON 里有中文：先 encodeURIComponent 再 unescape 展开成 latin1 字节，btoa 才不炸
+export function b64Json(obj) {
+	var json = JSON.stringify(obj);
+	return btoa(unescape(encodeURIComponent(json)));
+}
+
+// 目标直链的主页（取 scheme://host[:port]），站点主页为空时的兜底
+function originOf(url) {
+	var match = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/?#]+)/.exec(String(url || ''));
+	return match ? match[1] : '';
+}
+
+// 注入头 JSON 的默认值：{"Referer":"<站点主页>/","User-Agent":"<固定 UA>"}
+export function defaultHeadersJson(homepage, url) {
+	var site = String(homepage || '').trim().replace(/\/+$/, '');
+	if (site === '') site = originOf(url).replace(/\/+$/, '');
+	if (site === '') site = '/';
+	return JSON.stringify({ 'Referer': site + '/', 'User-Agent': RELAY_DEFAULT_UA });
+}
+
+// 头 JSON 编辑框里的文本 → 代流用的 base64；文本不是合法 JSON 时回退默认头
+export function headersToB64(headersJson, homepage, url) {
+	var text = String(headersJson || '').trim();
+	var obj = null;
+	if (text !== '') {
+		try { obj = JSON.parse(text); } catch (e) { obj = null; }
+	}
+	if (obj === null || typeof obj !== 'object' || obj instanceof Array) {
+		try { obj = JSON.parse(defaultHeadersJson(homepage, url)); } catch (e) { obj = null; }
+	}
+	if (obj === null) obj = { 'Referer': '/', 'User-Agent': RELAY_DEFAULT_UA };
+	return b64Json(obj);
+}
+
+// 改写形状：<基址>?u=<encodeURIComponent(目标URL)>&h=<base64(JSON 头)>
+// 基址允许只写到 scheme://host:port（补 /stream），也允许带尾斜杠或尾部的 ?
+export function relayTargetUrl(url, homepage, headersJson) {
+	var target = String(url || '');
+	if (!TARGET_URL_RX.test(target)) return target;   // 非 http(s) 直链不改写
+	var endpoint = String(relayBase()).trim().replace(/\?+$/, '').replace(/\/+$/, '');
+	var query = encodeURIComponent(target) + '&h=' + headersToB64(headersJson, homepage, target);
+	var link = (/\/stream$/.test(endpoint) ? endpoint + '?u=' : endpoint + '/stream?u=');
+	return link + query;
+}
 
 function loadRecords() {
 	try {
@@ -74,6 +144,9 @@ export default class Sources extends Component {
 		this.toggleEnabled = this.toggleEnabled.bind(this);
 		this.removeRecord = this.removeRecord.bind(this);
 		this.testRecord = this.testRecord.bind(this);
+		this.toggleRelay = this.toggleRelay.bind(this);
+		this.setHomepage = this.setHomepage.bind(this);
+		this.setHeadersJson = this.setHeadersJson.bind(this);
 
 		this.hydrate();
 	}
@@ -92,12 +165,16 @@ export default class Sources extends Component {
 			var rec = known[entry.id];
 			if (!rec) return;
 			rec.enabled = entry.enabled !== false;
+			rec.relay = entry.relay !== false;   // G3 走代流：默认开
+			self.normalizeRelayFields(rec);
 			ordered.push(rec);
 		});
 		records.forEach(function (rec) {
 			var inUi = ui.some(function (entry) { return entry.id === rec.id; });
 			if (!inUi) {
 				rec.enabled = true;
+				rec.relay = true;
+				self.normalizeRelayFields(rec);
 				ordered.push(rec);
 			}
 		});
@@ -112,15 +189,26 @@ export default class Sources extends Component {
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(records.map(function (rec) {
 				return {
 					id: rec.id, script: rec.script, info: rec.info, sources: rec.sources,
-					status: rec.status, lastError: rec.lastError
+					status: rec.status, lastError: rec.lastError,
+					homepage: rec.homepage, headersJson: rec.headersJson
 				};
 			})));
 			localStorage.setItem(UI_KEY, JSON.stringify(records.map(function (rec) {
-				return { id: rec.id, enabled: rec.enabled !== false };
+				return { id: rec.id, enabled: rec.enabled !== false, relay: rec.relay !== false };
 			})));
 		} catch (e) {
 			this.logLine(t('sources.persistFailed', {error: e.message}));
 		}
+	}
+
+	/* G3：老记录升级 —— 站点主页缺省取脚本头 @homepage，注入头缺省按主页生成，走代流默认开 */
+	normalizeRelayFields(rec) {
+		var info = rec.info || {};
+		if (typeof rec.homepage != 'string') rec.homepage = info.homepage || '';
+		if (typeof rec.headersJson != 'string' || String(rec.headersJson).trim() === '') {
+			rec.headersJson = defaultHeadersJson(rec.homepage, '');
+		}
+		if (typeof rec.relay == 'undefined') rec.relay = true;
 	}
 
 	/* ---------------- 导入日志 ---------------- */
@@ -162,7 +250,9 @@ export default class Sources extends Component {
 		}
 		var rec = {
 			id: UniqueID(), script: text, info: info, sources: null,
-			enabled: true, status: 'pending', lastError: ''
+			enabled: true, status: 'pending', lastError: '',
+			homepage: info.homepage || '', relay: true,
+			headersJson: defaultHeadersJson(info.homepage, '')
 		};
 		this.setState({ records: this.state.records.concat([rec]) });
 		this.save();
@@ -269,6 +359,35 @@ export default class Sources extends Component {
 		rec.enabled = rec.enabled === false;
 		this.save();
 		this.setState({records: this.state.records});
+	}
+
+	/* G3：走代流开关 / 站点主页 / 注入头 JSON（都随源记录一起持久化在 localStorage） */
+	toggleRelay(rec) {
+		rec.relay = rec.relay === false;
+		this.save();
+		this.setState({records: this.state.records});
+	}
+
+	setHomepage(rec, value) {
+		rec.homepage = String(value);
+		this.save();
+		this.setState({records: this.state.records});
+	}
+
+	setHeadersJson(rec, value) {
+		rec.headersJson = String(value);
+		this.save();
+		this.setState({records: this.state.records});
+	}
+
+	// 注入头编辑框里的文本是否是合法 JSON 对象（不合法时卡片给红字，播放时回退默认头）
+	headersJsonBroken(rec) {
+		var text = String(rec.headersJson || '').trim();
+		if (text === '') return false;
+		try {
+			var parsed = JSON.parse(text);
+			return parsed === null || typeof parsed != 'object' || parsed instanceof Array;
+		} catch (e) { return true; }
 	}
 
 	removeRecord(rec) {
@@ -394,10 +513,13 @@ export default class Sources extends Component {
 			musicInfo: { name: song, title: song, singer: '', source: sourceKey }
 		}).then(function (r) {
 			var url = String(r.data.url);
+			// G3 走代流：开启时先把直链改写成代流地址（关着就是裸 URL 直接进点歌链路）
+			var viaRelay = record.relay !== false;
+			var playUrl = viaRelay ? relayTargetUrl(url, record.homepage, record.headersJson) : url;
 			// 现成点歌链路：/api/queue/add/play 端点与请求体形状逐字保留（player.js:238）
-			var tracks = [{ artist: '', album: '', title: song, url: url }];
+			var tracks = [{ artist: '', album: '', title: song, url: playUrl }];
 			if (self.props.events) self.props.events.publish({
-				event: 'lxOnlineMeta', data: {url: url, source: sourceKey, quality: quality}
+				event: 'lxOnlineMeta', data: {url: playUrl, target: url, source: sourceKey, quality: quality}
 			});
 			return fetch('/api/queue/add/play', {
 				method: 'POST',
@@ -410,16 +532,20 @@ export default class Sources extends Component {
 				self.setState({playBusy: false});
 				if (!response.ok) {
 					var err = new Error(t('errors.httpFailed', {status: response.status}));
-					self.setState({playError: t('sources.playEnqueueFailed', {error: err.message})});
-					self.logLine(t('sources.playEnqueueFailed', {error: err.message}));
+					var enqueueText = t('sources.playEnqueueFailed', {error: err.message}) + ' ' + t('sources.relayHint');
+					self.setState({playError: enqueueText});
+					self.logLine(enqueueText);
 					return;
 				}
-				self.logLine(t('sources.playOk', {url: url.substring(0, 80)}));
+				var via = viaRelay ? t('sources.viaRelay') : t('sources.viaDirect');
+				self.logLine(t('sources.playOk', {url: url.substring(0, 80), via: via}));
 			});
 		}, function (err) {
 			var msg = err && err.message ? err.message : String(err);
-			self.setState({playBusy: false, playError: t('sources.playFailed', {error: msg})});
-			self.logLine(t('sources.playFailed', {error: msg}));
+			// 取链失败/超时/校验不过：写明原因 + 「可尝试开启走代流」
+			var failText = t('sources.playFailed', {error: msg}) + ' ' + t('sources.relayHint');
+			self.setState({playBusy: false, playError: failText});
+			self.logLine(failText);
 		});
 	}
 
@@ -434,6 +560,7 @@ export default class Sources extends Component {
 	renderCard(rec) {
 		var self = this;
 		var info = rec.info || {};
+		var headersBroken = this.headersJsonBroken(rec);
 		var chips = rec.sources ? Object.keys(rec.sources).map(function (key) {
 			var s = rec.sources[key];
 			return (
@@ -453,6 +580,25 @@ export default class Sources extends Component {
 				{info.description ? <div className="lx-card-meta">{t('sources.description')}: {info.description}</div> : null}
 				<div className="lx-card-sources">{chips}</div>
 				{rec.status === 'failed' && rec.lastError ? <div className="lx-card-error">{rec.lastError}</div> : null}
+				{/* G3：站点主页 + 注入头 JSON + 走代流开关（缺省 @homepage / 默认头 / 开） */}
+				<div className="lx-card-relay">
+					<label className="lx-card-relay-toggle">
+						<input type="checkbox" checked={rec.relay !== false}
+							onClick={function () { self.toggleRelay(rec); }} />
+						{t('sources.relayLabel')}
+					</label>
+					<input className="lx-card-homepage" type="text" placeholder={t('sources.homepagePlaceholder')}
+						value={rec.homepage || ''}
+						onInput={function (e) { self.setHomepage(rec, e.target.value); }} />
+					<textarea className="lx-card-headers" rows="2" spellcheck="false"
+						placeholder={t('sources.headersPlaceholder')}
+						value={rec.headersJson || ''}
+						onInput={function (e) { self.setHeadersJson(rec, e.target.value); }} />
+					{headersBroken ? <div className="lx-card-error">{t('sources.headersInvalid')}</div> : null}
+					{rec.relay !== false ?
+						<div className="lx-card-relay-base">{t('sources.relayBaseNote', {base: relayBase()})}</div> :
+						<div className="lx-card-relay-base">{t('sources.relayOffNote')}</div>}
+				</div>
 				<div className="lx-card-actions">
 					<label className="lx-card-toggle">
 						<input type="checkbox" checked={rec.enabled !== false} onClick={function () { self.toggleEnabled(rec); }} />

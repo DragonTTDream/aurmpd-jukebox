@@ -647,3 +647,15 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 - **持久化**：脚本与启用状态/顺序只存浏览器 localStorage（键 `lxSources`/`lxSourcesUi`，与 Subsonic 的 `url/username/token/salt` 等现成键不冲突）；刷新后源仍在。
 - **许可红线**：本功能为 clean-room 自写（本项目 GPL-2，洛雪音源上游 Apache-2.0，二者不兼容，一行上游代码都未复制）；**音源脚本正文不入库**（只存运行时浏览器 localStorage，仓库里只出现"导入 URL"这类字符串）；单测里的脚本全部标注"示意"，不含任何真实第三方音源逻辑。
 - **实现位置**：`aurial/src/js/jsx/lxhost.js`（宿主，CommonJS 导出，node 可直接跑单测）、`aurial/src/js/jsx/lxhost.test.js`（零依赖 node 单测）、`aurial/src/js/jsx/sources.js`（管理界面）、`app.js`（标签页装配）、`i18n.js`（中英全部新文案）、`default.css` 末尾、`nowplaying.js`（在线+音质徽标增强）。
+
+### 7.8 同源代流（G3，header 注入转发）
+
+- **为什么要代流**：本项目的 mpd build 里 curl 插件**没有任何 header 项**（不能给单条 URI 附带 `Referer`/`User-Agent`），防盗链站点的签名直链**直连必挂**（`state: stop`）；同一条链经"注入 Referer + User-Agent 的代理"就播通（`state: play`，`time: 18:212 → 28:212 → 38:212`）。实测依据与闸门口参考件在本仓库工作台的实测目录：`调研/G1闸口实测-2026-12-29/G1闸口实测-2026-12-29.md` 与同目录 `proxy.py`（本次产品化，未复制其代码）。
+- **代流服务**（`部署包/relay/jukebox-relay.py`，工作台落点 `work/g3/relay/jukebox-relay.py`）：Python 3 标准库、无第三方依赖，监听 `0.0.0.0:8090`（`--port` 可覆盖）。路径 `/stream`，查询参数 `u`（目标绝对 URL）与 `h`（可选，base64 的 JSON 头对象）。
+  - **目标校验**：只接受 `http`/`https`；主机名解析后落进 `127.0.0.0/8`、`0.0.0.0/8`、`10.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`::1`、`fe80::/10`、`fc00::/7`（含 `localhost` 名字）一律 `403`（日志 `deny=internal-target`），协议不合法 `400`。`https` 目标直连透传，不做 TLS 中间人。
+  - **注入头**：`h` 里的每个键值注入上游请求；`h` 缺失时默认注入 `Referer: https://<目标 host>/` 与固定 UA（`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36`）。注入**不覆盖**客户端带来的 `Range`；头值里的中文按 UTF-8 字节上线（与 curl 直发中文 Referer 的线上形状一致），非法头名字（非 token）丢弃，`Host`/`Content-Length`/`Transfer-Encoding` 等逐跳头拒绝注入。
+  - **透传**：客户端 `Range` 原样带上游；回传上游状态码与 `Content-Type`/`Content-Length`/`Content-Range`/`Accept-Ranges`；上游 4xx/5xx 原样透传，不伪装成功。流式块 64 KiB，客户端断开即终止上游（日志 `aborted=client`），上游超时 30 秒。
+  - **日志**：每个请求一行写 stderr（时间、状态码、目标 host、是否有 Range、是否注入、拒绝原因），交 systemd 收走。
+- **前端接入**（`aurial/src/js/jsx/sources.js` + `settings.js`）：音源卡片新增**站点主页**（默认取脚本头 `@homepage`）与**注入头 JSON**（默认 `{"Referer":"<站点主页>/","User-Agent":"<固定 UA>"}`），连同每源的**走代流**开关（默认开）一起随源记录存 localStorage；设置页新增**代流基址**输入框（默认 `http://192.168.1.9:8090/stream`，存键 `lxRelayBase`，与 Subsonic 的 `url/username/token/salt` 不撞名；代码逻辑只读 localStorage，不把地址写进判断）。播放时：开启 ⇒ 取链得到的直链改写成 `<基址>?u=<encodeURIComponent(直链)>&h=<btoa(unescape(encodeURIComponent(头JSON)))>` 再交给现成的 `/api/queue/add/play` 点歌链路（端点与请求体形状逐字保留）；关闭 ⇒ 裸 URL 直接进点歌链路（G1 实证裸 http 流可播）。取链失败/超时/校验不过的红字写明原因并提示"可尝试开启走代流"。
+- **自测**：`work/g3/relay/selftest.py`（零第三方依赖、自带 mock 上游、全离线）末行 `RELAY-SELFTEST passed=27 failed=0`，覆盖注入头、`Range` 透传与 `206`+`Content-Range`、内网目标 `403`、非法协议 `400`、上游 404 透传、64 KiB 流式完整性、客户端断开、日志字段。
+- **实现位置**：`work/g3/relay/jukebox-relay.py`、`work/g3/relay/selftest.py`、`aurial/src/js/jsx/sources.js`（改写与卡片配置）、`aurial/src/js/jsx/settings.js`（基址输入框）、`aurial/src/js/i18n.js`（中英新词条）、`aurial/src/css/default.css` 末尾。

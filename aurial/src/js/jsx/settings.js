@@ -5,6 +5,8 @@ import {UniqueID} from '../util'
 import {Messages} from './app'
 import {Prompt} from './common'
 import {t, getLanguage, setLanguage, languages} from '../i18n'
+// G3 代流基址：键与默认值字符串由 sources.js 定义（基址只存 localStorage，代码逻辑不写死地址）
+import {RELAY_KEY, RELAY_DEFAULT_BASE} from './sources'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
 // 自动启停开关通过它接收 {"type":"autostart", ...} 回包
 import {sendCommand} from '../mpdws'
@@ -23,6 +25,8 @@ export default class Settings extends Component {
 		notifications: localStorage.getItem('notifications') === 'true',
 		backgroundArt: localStorage.getItem('backgroundArt') === 'true',
 		trackBuffer: localStorage.getItem('trackBuffer') || '0',
+		relayBase: localStorage.getItem(RELAY_KEY) || RELAY_DEFAULT_BASE,
+		relayBaseBad: false,
 		testState: TEST_UNTESTED,
 		lang: getLanguage(),
 		// 开机自启由服务端说了算：supported=null 表示还没问到（先不渲染）
@@ -216,6 +220,15 @@ export default class Settings extends Component {
 		localStorage.setItem('notifications', this.state.notifications);
 		localStorage.setItem('backgroundArt', this.state.backgroundArt);
 		localStorage.setItem('trackBuffer', this.state.trackBuffer);
+		// G3 代流基址：以 http(s):// 开头才收，非法就当页内红字提示，不改旧值
+		var relayBase = String(this.state.relayBase || '').trim();
+		if (/^https?:\/\//.test(relayBase)) {
+			localStorage.setItem(RELAY_KEY, relayBase);
+			this.setState({relayBase: relayBase, relayBaseBad: false});
+		} else {
+			this.setState({relayBaseBad: true});
+			Messages.message(this.props.events, t('settings.relayBadBase'), "error", "warning sign");
+		}
 
 		Messages.message(this.props.events, t('settings.saved'), "success", "Save");
 
@@ -294,6 +307,7 @@ export default class Settings extends Component {
 			case "notifications": this.setState({notifications: e.target.checked}); break;
 			case "backgroundArt": this.setState({backgroundArt: e.target.checked}); break;
 			case "trackBuffer": this.setState({trackBuffer: e.target.value}); break;
+			case "relayBase": this.setState({relayBase: e.target.value}); break;
 		}
 
 		this.setState({testState: TEST_UNTESTED});
@@ -392,6 +406,19 @@ export default class Settings extends Component {
 							)}
 						</div>
 					) : null}
+
+					{/* G3 代流基址：输入框形状与上面的 Subsonic 地址逐字一致；
+					    在线直链播放前会被改写成 `<基址>?u=<编码后的直链>&h=<base64 头>`，
+					    由代流替 mpd 注入 Referer/User-Agent（mpd 该 build 的 curl 插件无 header 项） */}
+					<h3 className="ui dividing header">{t('settings.relaySection')}</h3>
+					<div className="field relay-field">
+						<label>{t('settings.relayBase')}</label>
+						<input name="relayBase" placeholder={t('settings.relayBasePlaceholder')} type="text" onChange={this.change} value={this.state.relayBase} />
+						<div className="relay-hint">{t('settings.relayHint')}</div>
+						{this.state.relayBaseBad ? (
+							<div className="ui pointing label relay-base-bad">{t('settings.relayBadBase')}</div>
+						) : null}
+					</div>
 
 					<div className="ui section divider"></div>
 
