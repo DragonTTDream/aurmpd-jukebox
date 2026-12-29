@@ -395,7 +395,7 @@ export default class Sources extends Component {
 	}
 
 	/** 点一条 = 点歌：取链（即时，不缓存直链）→ 代流改写 → 现成 /api/queue/add/play 形状 */
-	kuwoPlayItem(item) {
+	kuwoPlayItem(item, enqueueOnly) {
 		var self = this;
 		if (!item || !(Number(item.rid) > 0)) {
 			this.setState({kuwoError: t('kuwo.noRid')});
@@ -422,6 +422,14 @@ export default class Sources extends Component {
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
 			});
+			// D2（spec/ui6b.md §一 D2，每行〔播放｜加入队列〕）：只入队不播放，沿用现成事件与端点
+			// （player.js:109 playerEnqueue -> enqueue('ADD') -> POST /api/queue/add/，本文件不新增 fetch 调用点）
+			if (enqueueOnly) {
+				if (self.props.events) self.props.events.publish({event: 'playerEnqueue', data: {action: 'ADD', tracks: tracks}});
+				self.setState({kuwoPlayBusy: '', kuwoError: ''});
+				self.logLine(t('kuwo.enqueueOk', {name: item.name}));
+				return;
+			}
 			return fetch('/api/queue/add/play', {
 				method: 'POST',
 				headers: {
@@ -502,7 +510,17 @@ export default class Sources extends Component {
 							<span className="ui6-res-name">{item.name}</span>
 							<span className="ui6-res-artist">{item.artist}</span>
 							<span className="ui6-res-src">{t('kuwo.platform')}</span>
-							<span className="ui6-res-act">{busy ? t('sources.busy') : t('panel.pick')}</span>
+							<span className="ui6-res-act">
+								{/* D2（spec/ui6b.md §一 D2）：每行两个操作〔播放｜加入队列〕，沿用现成事件，不新增网络调用点 */}
+								<button className="ui mini primary button" disabled={busy}
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.kuwoPlayItem(item); }}>
+									{busy ? t('sources.busy') : t('nowplaying.play')}
+								</button>
+								<button className="ui mini basic button" disabled={busy}
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.kuwoPlayItem(item, true); }}>
+									{t('panel.enqueue')}
+								</button>
+							</span>
 						</div>
 					);
 				})}
@@ -855,7 +873,7 @@ export default class Sources extends Component {
 		var self = this;
 		var song = String(this.state.playSong || '').trim();
 		if (!song) {
-			this.setState({playError: t('sources.songPlaceholder')});
+			this.setState({playError: t('sources.emptyKeyword')});
 			return;
 		}
 		var sourceKey = this.state.playSource;
@@ -1049,7 +1067,8 @@ export default class Sources extends Component {
 						</label>
 					</div>
 				</div>
-				<div className="ui6-card-note">{t('panel.sourcesNote')}</div>
+				{/* D7（spec/ui6b.md §一 D7，证据 i18n 键 panel.sourcesNote）：导入区只留「导入 / 数量 / 日志」，
+				*  「本浏览器运行·非服务端」这类小字删除 */}
 				<div className="ui6-src-log">
 					{this.state.log.map(function (line) {
 						return <div className="lx-log-line"><span className="lx-log-time">{line.time}</span> {line.text}</div>;
@@ -1068,39 +1087,24 @@ export default class Sources extends Component {
 						t('panel.resultsEmpty') :
 						t('panel.results', {keyword: this.state.playSong, count: total})}</span>
 				</div>
-				<div className="ui6-res-zone">
-					<div className="lx-import-head">{t('sources.playTitle')}</div>
-					<div className="lx-import-row">
-						<input className="lx-play-song" type="text"
-							placeholder={isKuwo ? t('kuwo.keywordPlaceholder') : t('sources.songPlaceholder')}
+				{/* D2（spec/ui6b.md §一 D2）：旧调试表单整块删除（标题、空 select、无 label 的音质下拉、
+				*  Fetch & play 按钮、重复标签）⇒ 本卡只留「关键词搜索 + 结果表 + 分页 + 每行〔播放｜加入队列〕」。
+				*  D3（spec/ui6b.md §一 D3）：代流基址这类调试行不在主界面出现，只在设置页（settings.js）看。 */}
+				{isKuwo ? (
+					<div className="ui6-res-search">
+						<input className="ui6-res-keyword" type="text" placeholder={t('kuwo.keywordPlaceholder')}
 							value={this.state.playSong}
 							onInput={function (e) { self.setState({playSong: e.target.value}); }}
-							onKeydown={function (e) { if (e.key === 'Enter' && isKuwo) self.kuwoSearch(1); }} />
-						<select className="lx-play-source" value={this.state.playSource} onChange={this.onPlaySourceSelect}>
-							<option value="">{t('common.selectOption')}</option>
-							<option value={KUWO_SOURCE}>{t('kuwo.platform')}</option>
-							{sourceKeys.map(function (key) { return <option value={key}>{key}</option>; })}
-						</select>
-						{/* UI-5 spec §二.6：实测 bitrate 参数对返回无影响 ⇒ 只有一行说明，不做假可选的音质下拉 */}
-						{isKuwo ?
-							<span className="kuwo-quality-note">{t('kuwo.qualityNote')}</span> :
-							<select className="lx-play-quality" value={this.state.playQuality} onChange={this.onPlayQualitySelect}>
-								{qualityKeys.length === 0 && this.state.playSource === 'local' ?
-									<option value="">{t('sources.qualityNone')}</option> : null}
-								{qualityKeys.map(function (q) { return <option value={q}>{q}</option>; })}
-							</select>}
-						{isKuwo ?
-							<button className="ui mini primary button" disabled={this.state.kuwoBusy}
-								onClick={function () { self.kuwoSearch(1); }}>
-								{this.state.kuwoBusy ? t('kuwo.searching') : t('kuwo.search')}
-							</button> :
-							<button className="ui mini primary button" disabled={this.state.playBusy}
-								onClick={this.playOnline}>{this.state.playBusy ? t('sources.busy') : t('sources.play')}</button>}
+							onKeydown={function (e) { if (e.key === 'Enter') self.kuwoSearch(1); }} />
+						<button className="ui mini primary button" disabled={this.state.kuwoBusy}
+							onClick={function () { self.kuwoSearch(1); }}>
+							{this.state.kuwoBusy ? t('kuwo.searching') : t('kuwo.search')}
+						</button>
 					</div>
-					{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
-				</div>
+				) : null}
+				{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
 				{isKuwo ? this.renderKuwo() :
-					<div className="kuwo-empty">{t('sources.songPlaceholder')}</div>}
+					<div className="kuwo-empty">{t('panel.resultsEmpty')}</div>}
 				{isKuwo ? (
 					<div className="ui6-res-pager">
 						<button className="ui mini basic button" disabled={this.state.kuwoBusy || pn <= 1}
@@ -1112,7 +1116,6 @@ export default class Sources extends Component {
 							onClick={this.kuwoNextPage}>{t('kuwo.next')}</button>
 					</div>
 				) : null}
-				<div className="ui6-card-note">{t('sources.relayBaseNote', {base: relayBase()})}</div>
 			</div>
 		);
 

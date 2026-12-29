@@ -190,7 +190,7 @@ class NavCard extends Component {
 			<div className="ui6-card ui6-nav-card" data-ui6="nav">
 				<div className="ui6-card-head">{t('panel.navTitle')}</div>
 				<div className="ui6-nav-list">{items}</div>
-				<div className="ui6-card-note">{t('nav.menu')}: {APP_VERSION}</div>
+				{/* D6（spec/ui6b.md §一 D6，证据 app.js:193）：左栏不再出现版本号；全站版本号只留底部条右侧一处 */}
 			</div>
 		);
 	}
@@ -280,19 +280,9 @@ class OutputStatus extends Component {
 			<div className="ui6-card ui6-output-card" data-ui6="output">
 				<div className="ui6-card-head">{t('panel.output')}</div>
 
-				<div className="ui6-out-row ui6-out-volrow"
-					ref={(r) => { this.volRef = r; }}
-					title={t('panel.output.volumeNote')}
-					data-vol={pct}
-					onPointerDown={this.onVolDown} onPointerMove={this.onVolMove}
-					onPointerUp={this.onVolUp} onPointerCancel={this.onVolUp}>
-					<span className="ui6-out-volcap">{t('nowplaying.volume')}</span>
-					<span className="ui6-out-volbar">
-						<span className="ui6-out-volfill" style={{width: pct + "%"}}></span>
-						<span className="ui6-out-volhead" style={{left: pct + "%"}}></span>
-					</span>
-					<span className="ui6-out-volpct">{pct + "%"}</span>
-				</div>
+				{/* D1（spec/ui6b.md §一 D1，证据 app.js:289）：音量控件全站唯一 ⇒ 右栏只出纯文本读数，
+				*  唯一的控件在底部控制条（player.js 的 .ui6-volume）。此行 className 内不得出现 volume。 */}
+				<div className="ui6-out-row ui6-out-level" data-level={pct}>{t('panel.output.level', {pct: pct})}</div>
 
 				<div className="ui6-out-row ui6-out-device" data-device={this.state.device || ''}>
 						{t('panel.output.device')}: {this.state.device || t('panel.output.deviceUnknown')}

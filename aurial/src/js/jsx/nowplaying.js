@@ -459,7 +459,7 @@ export default class NowPlaying extends Component {
 				<div className="ui6-card-head">{t('panel.nowplaying')}</div>
 				<div className="ui6-np-body">
 					<div className="ui6-np-cover" data-cover={playing != null && playing.coverArt ? "1" : "0"}>
-						{cover != null ? cover : <span className="ui6-np-cover-ph">{t('panel.coverPlaceholder')}</span>}
+						{cover != null ? cover : null}
 					</div>
 					<div className="ui6-np-info">
 						<div className="ui6-np-title">{lyricTitle}</div>
@@ -495,8 +495,7 @@ export default class NowPlaying extends Component {
 						<div className="ui6-np-time" data-elapsed={elapsed} data-total={total} data-percent={Math.round(percent)}>
 							{SecondsToTime(elapsed)} / {SecondsToTime(total)}
 						</div>
-						<div className="ui6-np-note">{t('panel.progressNote')} · {t('panel.output.volumeNote')}</div>
-						<div className="ui6-np-note">{t('panel.playNote')}</div>
+						{/* D5（spec/ui6b.md §一 D5，证据 nowplaying.js:498-499）：三条帮助文案从界面删除（i18n 键一并删） */}
 					</div>
 				</div>
 			</div>

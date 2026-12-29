@@ -851,12 +851,10 @@
 	border-left: 3px solid #f2a11d;
 }
 
-.lx-import-zone, .lx-play-zone { border: 1px solid rgba(140,140,140,.25); border-radius: 5px; padding: .6em .8em; }
 .lx-import-head { display: flex; justify-content: space-between; font-weight: 700; font-size: .9em; margin-bottom: .4em; }
 .lx-count { font-weight: 400; opacity: .75; }
 .lx-import-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.lx-online-input, .lx-play-song { flex: 1 1 14em; min-width: 8em; }
-.lx-play-source, .lx-play-quality { flex: 0 0 auto; }
+.lx-online-input { flex: 1 1 14em; min-width: 8em; }
 .lx-local-import { display: inline-flex; align-items: center; cursor: pointer; }
 .lx-local-import input[type="file"] { display: none; }
 
@@ -947,7 +945,6 @@
 }
 
 /* ---------------- UI-5 / G2b 酷我在线搜索播放（结果区在 G2a 输入区下方） ---------------- */
-.kuwo-quality-note { font-size: .8em; opacity: .75; padding: 0 .2em; }
 .kuwo-zone { margin-top: .5em; }
 .kuwo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; font-size: .82em; }
 .kuwo-bar .ui.button { padding: .3em .6em; }
@@ -992,8 +989,8 @@
  *        #e8eaed 主文字 / #9aa4ae 次要文字 / #4a9eff 强调（进度·选中）/ #7fd07f 当前播放行
  *
  * 控件唯一化（spec §五）：播放控制、进度条、音量条只出现在 .ui6-playbar 里
- * （playbar 之外只有 .ui6-out-volbar —— 输出与状态卡里的音量**读数/指示**，
- *  它不是 className="volume"，见 app.js:283-294 的 ui6-out-vol* 命名）。
+ * （UI-6b D1：右栏「输出与状态」卡的音量条改成纯文本读数 .ui6-out-level —— 见 app.js 的 OutputStatus；
+ *  全站唯一的音量控件是 playbar 里 PlayerVolume 的那一条）。
  * ===================================================================== */
 
 body {
@@ -1041,10 +1038,6 @@ body {
 .ui6-brand-name {
 	font-weight: 700;
 	font-size: 15px;
-}
-.ui6-ver {
-	color: #9aa4ae;
-	font-size: 12px;
 }
 .ui6-search {
 	flex: 1 1 auto;
@@ -1140,18 +1133,6 @@ body {
 	height: 100%;
 	object-fit: cover;
 }
-.ui6-np-cover-ph {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 100%;
-	height: 100%;
-	color: #9aa4ae;
-	font-size: 12px;
-	border: 1px dashed #2f3640;
-	border-radius: 6px;
-	box-sizing: border-box;
-}
 .ui6-np-info {
 	flex: 1 1 auto;
 	min-width: 0;
@@ -1193,11 +1174,6 @@ body {
 	font-family: monospace;
 	color: #9aa4ae;
 	font-size: 12px;
-}
-.ui6-np-note {
-	color: #9aa4ae;
-	font-size: 12px;
-	line-height: 1.45;
 }
 
 /* ---------------- 歌词折叠卡（spec:50 顺序里的「歌词(折叠)」） ---------------- */
@@ -1439,25 +1415,28 @@ body {
 }
 
 /* ---------------- 搜索结果卡（spec:41 中列下卡片：四列表格 + 分页） ---------------- */
-.ui6-res-zone {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.ui6-res-zone .lx-import-row {
+.ui6-res-search {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 6px;
 	align-items: center;
+	margin-top: 8px;
 }
-.ui6-res-zone .lx-play-song {
+.ui6-res-keyword {
 	flex: 1 1 12em;
 	min-width: 6em;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 14px;
+	padding: 6px 8px;
+	box-sizing: border-box;
 }
 .ui6-res-head,
 .ui6-res-row {
 	display: grid;
-	grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) 82px 54px;
+	grid-template-columns: minmax(0, 1.8fr) minmax(0, 1.2fr) 74px 150px;
 	gap: 8px;
 	align-items: baseline;
 	padding: 6px 8px;
@@ -1500,6 +1479,17 @@ body {
 	font-size: 12px;
 	white-space: nowrap;
 }
+.ui6-res-act {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+}
+.ui6-res-act button.ui.mini.button {
+	padding: 4px 8px;
+	font-size: 12px;
+	line-height: 1.25;
+	margin: 0;
+}
 .ui6-res-pager {
 	display: flex;
 	align-items: center;
@@ -1515,22 +1505,6 @@ body {
 	padding: 10px 4px;
 	color: #9aa4ae;
 	font-size: 12px;
-}
-.ui6-res-zone .kuwo-quality-note,
-.kuwo-quality-note {
-	color: #9aa4ae;
-	font-size: 11px;
-}
-.ui6-res-zone .lx-play-song,
-.ui6-res-zone .lx-play-source,
-.ui6-res-zone .lx-play-quality {
-	background: #1b1f24;
-	border: 1px solid #2f3640;
-	border-radius: 6px;
-	color: #e8eaed;
-	font-size: 13px;
-	padding: 6px 8px;
-	box-sizing: border-box;
 }
 /* 音源管理明细卡：只在 view=sources 时出现（默认隐藏） */
 .ui6-manage-card {
@@ -1570,48 +1544,9 @@ body {
 	color: #9aa4ae;
 	line-height: 1.45;
 }
-.ui6-out-volrow {
-	gap: 8px;
-}
-.ui6-out-volcap {
-	flex: 0 0 auto;
-	color: #9aa4ae;
-}
-.ui6-out-volbar {
-	position: relative;
-	flex: 1 1 auto;
-	min-width: 60px;
-	height: 6px;
-	background: #2f3640;
-	border-radius: 3px;
-	cursor: pointer;
-	touch-action: none;
-}
-.ui6-out-volfill {
-	position: absolute;
-	left: 0;
-	top: 0;
-	bottom: 0;
-	background: #7fd07f;
-	border-radius: 3px;
-}
-.ui6-out-volhead {
-	position: absolute;
-	top: 50%;
-	width: 3px;
-	height: 18px;
-	margin-top: -9px;
-	margin-left: -1px;
-	background: #e8eaed;
-	border-radius: 2px;
-}
-.ui6-out-volpct {
-	flex: 0 0 auto;
-	width: 3.4em;
-	text-align: right;
+.ui6-out-level {
 	font-family: monospace;
-	color: #9aa4ae;
-	font-size: 12px;
+	color: #e8eaed;
 }
 .ui6-out-modes {
 	flex-wrap: wrap;
@@ -1766,10 +1701,11 @@ body {
 	align-items: center;
 	gap: 6px;
 }
-.ui6-pb-vol-cap {
+.ui6-pb-sign {
 	flex: 0 0 auto;
 	color: #9aa4ae;
 	font-size: 12px;
+	white-space: nowrap;
 }
 .ui6-volume {
 	flex: 1 1 auto;
@@ -1947,7 +1883,7 @@ body {
 		display: none;
 	}
 	.ui6-pb-meta,
-	.ui6-pb-vol-cap {
+	.ui6-pb-sign {
 		display: none;
 	}
 	.ui6-pb-vol {
@@ -1962,7 +1898,7 @@ body {
 	}
 	.ui6-res-head,
 	.ui6-res-row {
-		grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) 54px 44px;
+		grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 50px 118px;
 		font-size: 12px;
 		gap: 6px;
 	}

@@ -4,7 +4,7 @@ import {SecondsToTime, ArrayShuffle} from '../util'
 import {CoverArt} from './common' 
 import {Messages} from './app'
 import {t, getLanguage, setLanguage} from '../i18n'
-import {APP_VERSION} from '../version'
+import {APP_VERSION, UPSTREAM_NAME} from '../version'
 
 
 // socket 与带队列的发送函数统一在 ../mpdws 中管理（连上之前会排队，不会抛异常）
@@ -307,15 +307,16 @@ export default class Player extends Component {
 				<button className="ui6-burger" title={t('topbar.menuTitle')} onClick={this.onMenuClick}>
 					<i className="bars icon"></i>
 				</button>
+				{/* D6（spec/ui6b.md §一 D6，证据 player.js:312）：顶栏不再显示版本号；顶栏也不得出现播放控制/进度/音量 */}
 				<div className="ui6-brand">
 					<span className="ui6-brand-name">{t('app.title')}</span>
-					<span className="ui6-ver">{APP_VERSION}</span>
 				</div>
 				<div className="ui6-search">
 					<input className="ui6-search-input" type="text" placeholder={placeholder} title={t('topbar.searchHint')}
 						value={this.state.query} onInput={this.onQueryInput} onKeydown={this.onQueryKeydown} />
 				</div>
-				<button className="ui6-topbtn ui6-topbtn-import" title={t('panel.sourcesNote')} onClick={this.onImportClick}>
+				{/* D7（spec/ui6b.md §一 D7，证据 i18n panel.sourcesNote）：顶栏按钮不再挂「浏览器/服务端」口径的 title */}
+				<button className="ui6-topbtn ui6-topbtn-import" title={t('topbar.importSources')} onClick={this.onImportClick}>
 					{t('topbar.importSources')}
 				</button>
 				<button className="ui6-topbtn ui6-topbtn-lang" onClick={this.onLangClick}>{t('topbar.lang')}</button>
@@ -389,10 +390,15 @@ export class PlaybackBar extends Component {
 					{meta != null ? meta : t('player.nothingPlaying')}
 				</div>
 				<PlayerProgress key="progress" events={this.props.events} playing={playing} withTime={true} />
+				{/* D1（spec/ui6b.md §一 D1，证据 player.js:393）：控制条上的音量题字删除，
+				*  整站 .ui6-volume 控件唯一（见下方 PlayerVolume 的渲染根） */}
 				<div className="ui6-pb-vol">
-					<span className="ui6-pb-vol-cap">{t('nowplaying.volume')}</span>
 					<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume} onDragChange={this.markDrag.bind(this)} />
 				</div>
+				{/* D6（spec/ui6b.md §一 D6）：全站版本号唯一出现处 = 底部控制条右侧署名 */}
+				<span className="ui6-pb-sign" data-version={APP_VERSION}>
+					{UPSTREAM_NAME} · {t('app.title')} {APP_VERSION}
+				</span>
 			</div>
 		);
 	}

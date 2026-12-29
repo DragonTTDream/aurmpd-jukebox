@@ -45,7 +45,8 @@ export default class PlayerQueue extends Component {
 					return response.json();//注意：返回的是JavaScript 对象
 				})
 				.then((data) => {
-					this.setState({queue: data});
+					// D9（spec/ui6b.md §一 D9）：入口兜底，非数组一律当空队列
+					this.setState({queue: Array.isArray(data) ? data : []});
 				})
 				.catch(error => {
 					console.error('request error:', error.message);
@@ -70,13 +71,16 @@ export default class PlayerQueue extends Component {
 	}
 
 	render() {
-		var queue = this.state.queue;
-		var count = queue ? queue.length : 0;
-		var length = queue ? queue.reduce(function(total, track) {
-			return total + track.duration;
-		}, 0) : 0;
+		/* D9（spec/ui6b.md §一 D9，证据：主会话 DOM 冒烟 UNHANDLED-REJECT: queue.reduce is not a function）
+		*  队列数据入口兜底：非数组（服务端回包形状变化 / /api/queue 返回对象）一律按空队列处理，
+		*  渲染树里不再有 .reduce/.map 直接落在非数组上 ⇒ 不产生未捕获拒绝。 */
+		var queue = Array.isArray(this.state.queue) ? this.state.queue : [];
+		var count = queue.length;
+		var length = queue.reduce(function(total, track) {
+			return total + (Number(track.duration) || 0);
+		}, 0);
 
-		var rows = (queue || []).map((track, i) => {
+		var rows = queue.map((track, i) => {
 			var current = this.state.sid != null && this.state.sid >= 0 && track.queue_sid != null && track.queue_sid == this.state.sid;
 			return (
 				<div key={track.queue_sid != null ? track.queue_sid : i}
@@ -110,17 +114,19 @@ export default class PlayerQueue extends Component {
 				{rows.length > 0 ? (
 					<div className="ui6-q-list" data-duration={SecondsToTime(length)}>{rows}</div>
 				) : (
-					<div className="ui6-q-empty">{t('nowplaying.queueEmpty')}</div>
+					/* D8（spec/ui6b.md §一 D8，截图实测空队列卡）：只留一行用户文案；无队列项时不渲染按钮 */
+					<div className="ui6-q-empty">{t('panel.queueEmptyHint')}</div>
 				)}
-				<div className="ui6-q-actions">
-					<button className="ui mini basic button" onClick={this.playlist}>
-						<i className="list icon"></i> {t('selection.addToPlaylist')}
-					</button>
-					<button className="ui mini basic red button" onClick={this.clear}>
-						<i className="trash icon"></i> {t('queue.clear')}
-					</button>
-				</div>
-				<div className="ui6-card-note">{t('panel.queueNote')}</div>
+				{rows.length > 0 ? (
+					<div className="ui6-q-actions">
+						<button className="ui mini basic button" onClick={this.playlist}>
+							<i className="list icon"></i> {t('selection.addToPlaylist')}
+						</button>
+						<button className="ui mini basic red button" onClick={this.clear}>
+							<i className="trash icon"></i> {t('queue.clear')}
+						</button>
+					</div>
+				) : null}
 			</div>
 		);
 	}
