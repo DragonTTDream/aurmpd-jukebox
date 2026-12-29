@@ -74,6 +74,7 @@ export default class NowPlaying extends Component {
 		mpdstate: null,  // 最近一次 mpd status（player.js 从 WS 转发）
 		playing: null,   // 当前播放曲目（队列条目）
 		queue: null,
+		lxmeta: null,    // G2a: 在线取链时音源侧附带的 {url, source, quality}
 		volume: 1.0      // 0..1，与 player.js:25 的 state.volume 同单位
 	}
 
@@ -82,7 +83,7 @@ export default class NowPlaying extends Component {
 
 		props.events.subscribe({
 			subscriber: this,
-			event: ["mpdstatus", "songchange", "playerEnqueued", "playerVolume"]
+			event: ["mpdstatus", "songchange", "playerEnqueued", "playerVolume", "lxOnlineMeta"]
 		});
 
 		this.fetchQueue = this.fetchQueue.bind(this);
@@ -105,6 +106,8 @@ export default class NowPlaying extends Component {
 			case "playerEnqueued": this.fetchQueue(); break;
 			// 音量是本地拖动的即时值：先按事件更新显示，服务端 volume 到了再校准
 			case "playerVolume": this.setState({volume: event.data}); break;
+			// G2a: 音源取链成功后附带在线元数据（url -> 平台键 + 音质），徽标据此显示
+			case "lxOnlineMeta": this.setState({lxmeta: event.data}); break;
 		}
 	}
 
@@ -125,6 +128,14 @@ export default class NowPlaying extends Component {
 	}
 
 	/** 当前播放条目 = 队列里 queue_sid 等于 state.currentsongid 的那一条 */
+	badgeQuality(track) {
+		var meta = this.state.lxmeta;
+		if (isOnline(track) && meta && String(meta.url) === uriOf(track)) {
+			return t('nowplaying.sourceOnline') + ' · ' + String(meta.source) + ' · ' + String(meta.quality || t('nowplaying.qualityUnknown'));
+		}
+		return t(qualityKey(track));
+	}
+
 	currentTrack(queue, mpds) {
 		if (!queue || !queue.length || !mpds) return null;
 		for (var i = 0; i < queue.length; i++) {
@@ -252,7 +263,7 @@ export default class NowPlaying extends Component {
 						{playing != null ? (
 							<span className="nowplaying-badge quality">
 								<i className="certificate icon"></i>
-								{t(qualityKey(playing))}
+								{this.badgeQuality(playing)}
 							</span>
 						) : null}
 					</div>

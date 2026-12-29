@@ -839,3 +839,50 @@
 	.nowplaying-title { font-size: 1.3em; }
 	.nowplaying-queue-artist { display: none; }
 }
+
+/* ---- G2a 音源管理（sources.js） ---- */
+.lx-sources { display: flex; flex-direction: column; gap: 10px; }
+
+.lx-safety {
+	display: flex; align-items: baseline; gap: .5em;
+	font-size: .85em; line-height: 1.45;
+	padding: .5em .7em; border-radius: 4px;
+	background: rgba(240, 160, 20, .12);
+	border-left: 3px solid #f2a11d;
+}
+
+.lx-import-zone, .lx-play-zone { border: 1px solid rgba(140,140,140,.25); border-radius: 5px; padding: .6em .8em; }
+.lx-import-head { display: flex; justify-content: space-between; font-weight: 700; font-size: .9em; margin-bottom: .4em; }
+.lx-count { font-weight: 400; opacity: .75; }
+.lx-import-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lx-online-input, .lx-play-song { flex: 1 1 14em; min-width: 8em; }
+.lx-play-source, .lx-play-quality { flex: 0 0 auto; }
+.lx-local-import { display: inline-flex; align-items: center; cursor: pointer; }
+.lx-local-import input[type="file"] { display: none; }
+
+.lx-error {
+	margin-top: .4em; padding: .35em .6em;
+	color: #db2828; background: rgba(219, 40, 40, .08);
+	border-left: 3px solid #db2828; border-radius: 3px;
+	font-size: .85em;
+}
+
+.lx-cards { display: flex; flex-direction: column; gap: 8px; }
+.lx-card { border: 1px solid rgba(140,140,140,.25); border-radius: 5px; padding: .55em .8em; }
+.lx-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6em; }
+.lx-card-name { font-weight: 700; }
+.lx-card-version { font-size: .8em; opacity: .7; }
+.lx-card-status { font-size: .75em; padding: 0 .5em; border-radius: 8px; background: rgba(120,120,120,.15); }
+.lx-card-status.ok { background: rgba(33,133,208,.15); color: #2185d0; }
+.lx-card-status.failed { background: rgba(219,40,40,.15); color: #db2828; }
+.lx-card-meta { font-size: .8em; opacity: .8; margin-top: .15em; }
+.lx-card-sources { margin-top: .3em; display: flex; flex-wrap: wrap; gap: 4px; }
+.lx-chip { font-size: .75em; padding: 0 .5em; border-radius: 8px; background: rgba(90,150,90,.14); color: #2c662c; }
+.lx-card-error { margin-top: .3em; font-size: .78em; color: #db2828; word-break: break-all; }
+.lx-card-actions { margin-top: .45em; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lx-card-toggle { font-size: .82em; display: inline-flex; align-items: center; gap: .35em; }
+.lx-empty { opacity: .65; font-size: .85em; padding: .4em 0; }
+
+.lx-log { border-top: 1px dashed rgba(140,140,140,.3); padding-top: .4em; max-height: 12em; overflow-y: auto; font-size: .8em; }
+.lx-log-line { line-height: 1.5; word-break: break-all; }
+.lx-log-time { opacity: .55; margin-right: .4em; font-family: monospace; }

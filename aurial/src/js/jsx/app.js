@@ -10,6 +10,7 @@ import NowPlaying from './nowplaying'
 import ArtistList from './browser'
 import {TabGroup, ImageViewer} from './common'
 import Settings from './settings'
+import Sources from './sources'
 import {ArrayDeleteElement} from '../util'
 import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
 
@@ -74,6 +75,7 @@ export default class App extends Component {
 
 		var artistList = <ArtistList subsonic={this.state.subsonic} events={this.events} iconSize="30" />;
 
+		var sources = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
 
 		var messages = <Messages events={this.events} />;
@@ -83,6 +85,7 @@ export default class App extends Component {
 		tabs.push({id:"selection", title: t('app.tab.selection'), icon: "chevron right"});
 		tabs.push({id:"playlists", title: t('app.tab.playlists'), icon: "teal list"});
 		tabs.push({id:"playing", title: t('app.tab.queue'), icon: "olive play"});
+		tabs.push({id:"sources", title: t('app.tab.sources'), icon: "purple download alternate"});
 		tabs.push({id:"settings", title: t('app.tab.settings'), icon: "setting"});
 
 		var tabGroup = <TabGroup tabs={tabs} iconSize="20" />;
@@ -104,6 +107,7 @@ export default class App extends Component {
 						<div className="playlist-selection ui tab" data-tab="selection">{selection}</div>
 						<div className="playlist-playlists ui tab" data-tab="playlists">{playlists}</div>
 						<div className="playlist-playing ui tab" data-tab="playing">{queue}</div>
+						<div className="playlist-sources ui tab" data-tab="sources">{sources}</div>
 						<div className="settings ui tab" data-tab="settings">{settings}</div>
 					</div>
 				</div>

@@ -640,3 +640,10 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 - **歌词位**：取词属后续批次；本批没有歌词数据时该区域渲染歌名/艺术家大字，不出现空面板。
 - **词条**：`app.tab.nowplaying` 与 `nowplaying.*`（状态/来源/音质/队列/音量/控制）中英各一份，缺一条也不会渲染空白（`i18n.js` 回退链）。
 - **实现位置**：`aurial/src/js/jsx/nowplaying.js`（新组件）、`aurial/src/js/jsx/app.js`（装配 + tab + 面板 div）、`aurial/src/js/i18n.js`、`aurial/src/css/default.css` 末尾。
+
+### 7.7 音源导入（G2a）
+- **是什么**：新增 `音源` 标签页（在「设置」之前），支持导入 lx 自定义源规范的 JS 脚本（头部注释块 5 键：`@name/@description/@version/@author/@homepage`），宿主注入规范约定的 `lx` 全局对象（`EVENT_NAMES/on/send/request/utils/currentScriptInfo/version='2.0.0'/env='browser'`），并逐字执行规范的返回值校验：`musicUrl`/`pic` 必须是 `string`、`<=2048` 字符、`/^https?:/`；`lyric` 的 `lyric<=51200`、`tlyric/rlyric<5120`、`lxlyric<8192`（不合格子项置 null）；源声明按白名单交集过滤（`kw/kg/tx/wy/mg/xm` 只允许 `musicUrl`，`local` 允许 `musicUrl/lyric/pic`，音质只认 `128k/320k/flac/flac24bit`）；单次取链超时 20000 ms 判失败并取消；`inited` 之前脚本抛错判初始化失败；重复 `inited` 拒绝。
+- **界面**：在线导入（`/^https?:\/\//` 校验、脚本上限 9000000 字符）+ 本地导入（.js 文件）；已导入 n/20 上限拦截；逐字节去重（提示与哪个源相同）；安全提示常驻（「脚本可能发起网络请求，请仅导入可信来源的脚本」）；源卡片（名称/版本/作者/描述/平台键/音质/启用开关/删除/取链测试）；导入日志区一行一条含失败原因；「在线取链播放」最小闭环：给定 musicInfo（name/title/singer/source）→ 启用源 `musicUrl` → 校验通过的 URL 按现成 `/api/queue/add/play` 形状（端点与请求体形状逐字保留）入队播放；取链失败/超时一行红字写明原因；取链成功但播放失败写明「需代流（G3）」。播放视图的音质徽标在有音源元数据时显示「在线 · 平台键 · 音质」。
+- **持久化**：脚本与启用状态/顺序只存浏览器 localStorage（键 `lxSources`/`lxSourcesUi`，与 Subsonic 的 `url/username/token/salt` 等现成键不冲突）；刷新后源仍在。
+- **许可红线**：本功能为 clean-room 自写（本项目 GPL-2，洛雪音源上游 Apache-2.0，二者不兼容，一行上游代码都未复制）；**音源脚本正文不入库**（只存运行时浏览器 localStorage，仓库里只出现"导入 URL"这类字符串）；单测里的脚本全部标注"示意"，不含任何真实第三方音源逻辑。
+- **实现位置**：`aurial/src/js/jsx/lxhost.js`（宿主，CommonJS 导出，node 可直接跑单测）、`aurial/src/js/jsx/lxhost.test.js`（零依赖 node 单测）、`aurial/src/js/jsx/sources.js`（管理界面）、`app.js`（标签页装配）、`i18n.js`（中英全部新文案）、`default.css` 末尾、`nowplaying.js`（在线+音质徽标增强）。
