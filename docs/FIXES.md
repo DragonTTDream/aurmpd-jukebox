@@ -15,6 +15,7 @@
 | 扫描含异常标签的曲库时崩溃 | 标签为空或非数字时 `std::stoi` 抛异常 | 改为安全解析（空值/非法值取默认值） |
 | 艺术家区显示「加载失败，请检查设置」 | 默认配置指向一个演示用的在线服务器，导致「未配置」判断不成立 | 移除该默认值；未配置时整个区域不渲染，配置了但连不上时折叠显示一行提示 |
 | 页面顶部的仓库署名抢眼、遮挡播放器、手机端占一整行 | 署名条在桌面端绝对定位在右上角（压在播放器上），窄屏无定位规则则掉入正常流占满一行 | 移入页脚并整体弱化（`.78em` + 55% 透明度）；桌面端贴底右对齐细条，窄屏正常流最末居中。滚动容器补 32px 让位避免遮住最后一行；右下角消息提示上移 36px 避免重叠 |
+| 打开页面要等好几秒才出界面；设备没有外网时样式与图标全塌 | 界面框架 semantic-ui 的 JS/CSS 挂在境外 `cdnjs.cloudflare.com`（协议相对 URL），且在 `head` 内属于挡首屏的资源；样式表再 `@import` Google Fonts，图标字体与 flags 图片也全在境外。实测一次整页 1.88 MB 里 807 KB 来自境外，跨境段耗时占 92% | 框架随源码入库：`src/css/semantic.min.css`（已删去 Google Fonts `@import`）、`src/css/themes/default/assets/{fonts/icons.{woff2,woff,ttf},images/flags.png}`、`src/js/semantic.min.js`；首页改成本地相对路径 `js/semantic.min.js` + `css/semantic.min.css`；`webpack.dist/dev.config.js` 的 CopyWebpackPlugin 补上 `src/js/semantic.min.js → js`（dev 侧一并补 jquery）。取料版本 2.2.10（cdnjs），去引入的可复算命令：`sed 's|@import url(https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic&subset=latin);||'` |
 
 ---
 

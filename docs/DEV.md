@@ -34,12 +34,12 @@ cd aurial && NODE_OPTIONS=--openssl-legacy-provider npm run dist
 - **WS 探针**（不占端口）：`node /tmp/ws.js "MPD_API_GET_QUEUE,0"`；服务状态用 `/tmp/wsstate.js`
 - **REST**：`curl -s http://127.0.0.1:8600/api/queue | python3 -m json.tool | head`
 - **真浏览器**：puppeteer（`/tmp/pptr/probe2.js`）。启动参数 `{args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']}`；
-  **不要用 `waitUntil:'networkidle2'`**（页面从 cdnjs 加载 semantic-ui，永不 idle），用 `'domcontentloaded'` + 等待
+  **`waitUntil:'networkidle2'` 现在可用**（框架已入库、页面零境外请求）；若测的是旧版 `htdocs`（首页仍指向 cdnjs），才需要退回 `'domcontentloaded'` + 显式等待
 - **看不了图片**：模型无图像输入，排版结论必须来自 `getBoundingClientRect()` 几何量测；截图只给用户看
 - **不抢 8600**：需要独立实例时用 `unshare -rn sh -c 'ip link set lo up; cd build && ./aurmpd &'`
   （真 mpd 集成检查：同一个 `unshare -rn` 里先 `mpd --no-daemon /home/loong/projects/aurmpd-testenv/mpd.conf &`）
 - **离线单测**（不需要 mpd / 声卡 / CMake）：`cd /tmp && gcc -I <repo>/src <repo>/test/audio_devices_test.c <repo>/src/audio_devices.c <repo>/src/json_encode.c -o t && ./t`；同一份用例可用 `x86_64-w64-mingw32-gcc ... -lwinmm` 编译后 `wine t.exe` 验证 Windows 代码路径
-- **前端断言（真浏览器 + 桩后端）**：`/tmp/pptr/wsstub.py`（静态站点 + 最小 WS，按 `SCENARIO` 回答新命令）+ `/tmp/pptr/check-audio.js`（用 harness 拦 CDN）
+- **前端断言（真浏览器 + 桩后端）**：`/tmp/pptr/wsstub.py`（静态站点 + 最小 WS，按 `SCENARIO` 回答新命令）+ `/tmp/pptr/check-audio.js`（旧版页面需拦 CDN 并补本地框架；框架入库后无需拦）
 - 有 Subsonic 相关改动时：`/tmp/fake-subsonic.py`（本地假服务器，8897，已带 CORS 与 `.view` 兼容）
 
 ## 发布流程（vX.Y.Z）

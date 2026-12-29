@@ -77,7 +77,7 @@ mpd  (127.0.0.1:6600)  ── 真实的播放引擎、本地曲库 DB、原生�
 ### 1.5 前端构建产物如何被服务
 
 - 前端源码在 `aurial/src/`，用 webpack 2 + babel 6 构建（`aurial/package.json:23-31`）。
-- 构建输出目录硬编码为 `../../build/htdocs`（`aurial/src/webpack.dist.config.js:9-12`），产物是单文件 `index.js` + `index.html` + `css/` + `js/jquery-2.2.1.min.js`。
+- 构建输出目录硬编码为 `../../build/htdocs`（`aurial/src/webpack.dist.config.js:9-12`），产物是单文件 `index.js` + `index.html` + `css/`（含 `css/semantic.min.css` 与 `css/themes/…`）+ `js/jquery-2.2.1.min.js` + `js/semantic.min.js`。
 - 构建命令：`cd aurial && NODE_OPTIONS=--openssl-legacy-provider npm run dist`。
 - 后端**不做任何内嵌**，只是 `mg_http_serve_dir(root_dir="./htdocs")` 把该目录当静态站点（`src/http_server.cpp:192-195`）——所以改了前端必须重新 `npm run dist`，并让进程的工作目录能找到 `htdocs`。
 - ⚠️ `index.html` 通过 **CDN** 加载 semantic-ui 的 JS/CSS（`aurial/src/index.html:8-9`），离线局域网下 UI 会失效。
@@ -570,7 +570,7 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 7. **专辑分组依赖 album tag**：tag 缺失时整库塌成一个 `unknown` 专辑（`library.cpp:75`；本机实测即如此）。`ANALYSIS.md`/`FIX-PLAN.md` 建议改为 `album_artist+album` 或回退目录名，**尚未落地**。
 8. **搜索的曲目名匹配依赖缓存**：只对"已点开过"的专辑生效（`browser.js:397-414` 读 `albumCache`），因为 `GET /api/library` 列表不含 `song[]`。
 9. **移动端不兼容**：无 `viewport` meta（`aurial/src/index.html`），布局为固定像素 + `min-width:1000px` 断点；音量条只用 mouse 事件（`player.js` 音量组件）。`README.md`「问题 5」也承认"手机浏览器端不兼容"。
-10. **UI 依赖 CDN**：semantic-ui 从 `cdnjs.cloudflare.com` 加载（`src/index.html:8-9`），离线/无外网局域网下样式与组件失效。
+10. ~~**UI 依赖 CDN**：semantic-ui 从 `cdnjs.cloudflare.com` 加载，离线/无外网局域网下样式与组件失效。~~ **已修**：框架与图标字体已入库并改本地路径（见 §2 与 `docs/FIXES.md` 末行）；断外网时界面完整，实测首页与样式表的境外引用计数为 0。
 11. **前端产物未压缩**：uglify 被注释（`webpack.dist.config.js:19-26`），`index.js` ~0.9 MB。
 12. **前端仓库含死代码**：`jsx/player_mpd.js`、`jsx/player_audio.js`、`jsx/browser_bak.js` 未被现役入口引用（`app.js:4` 只引 `./player`），且 `player_mpd.js` 引用了不存在的 `../soaprequest.js`——一旦被引入即构建失败。
 13. **`diagnose.cmd` 不存在**：全仓无 `*.cmd`/`diagnose*` 文件；`test/` 仅有一个 `README.TXT`。**未验证**。
