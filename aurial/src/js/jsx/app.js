@@ -6,6 +6,7 @@ import Player from './player'
 import Selection from './selection'
 import PlaylistManager from './playlist'
 import PlayerQueue from './queue'
+import NowPlaying from './nowplaying'
 import ArtistList from './browser'
 import {TabGroup, ImageViewer} from './common'
 import Settings from './settings'
@@ -66,6 +67,7 @@ export default class App extends Component {
 	render() {	
 		var player = <Player subsonic={this.state.subsonic} events={this.events} trackBuffer={this.state.trackBuffer} />;
 
+		var nowplaying = <NowPlaying subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var selection = <Selection subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var playlists = <PlaylistManager subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var queue = <PlayerQueue subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
@@ -77,7 +79,8 @@ export default class App extends Component {
 		var messages = <Messages events={this.events} />;
 
 		var tabs = [];
-		tabs.push({id:"selection", title: t('app.tab.selection'), active: true, icon: "chevron right"});
+		tabs.push({id:"nowplaying", title: t('app.tab.nowplaying'), active: true, icon: "red music"});
+		tabs.push({id:"selection", title: t('app.tab.selection'), icon: "chevron right"});
 		tabs.push({id:"playlists", title: t('app.tab.playlists'), icon: "teal list"});
 		tabs.push({id:"playing", title: t('app.tab.queue'), icon: "olive play"});
 		tabs.push({id:"settings", title: t('app.tab.settings'), icon: "setting"});
@@ -97,7 +100,8 @@ export default class App extends Component {
 				<div className="playlist-frame">
 					<div className="playlist-menu">{tabGroup}</div>
 					<div className="playlist-content">
-						<div className="playlist-selection ui active tab" data-tab="selection">{selection}</div>
+						<div className="playlist-nowplaying ui active tab" data-tab="nowplaying">{nowplaying}</div>
+						<div className="playlist-selection ui tab" data-tab="selection">{selection}</div>
 						<div className="playlist-playlists ui tab" data-tab="playlists">{playlists}</div>
 						<div className="playlist-playing ui tab" data-tab="playing">{queue}</div>
 						<div className="settings ui tab" data-tab="settings">{settings}</div>

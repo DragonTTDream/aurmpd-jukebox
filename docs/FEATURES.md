@@ -631,3 +631,12 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 3. 期望现象：播放中的音乐短暂中断（约 1-3 秒）后从新设备出声；队列内容与播放位置保持不变（对照操作前的队列页）。
 4. 反向验证：任务管理器里应只有一个 `mpd.exe`；托盘 Exit 后 `mpd.exe`/`aurmpd.exe` 都不残留（Job 对象生效）。
 5. 失败路径：把设备换成硬件已拔掉的那个（或直接改 `mpd.conf` 写个越界序号）→ 期望前端弹错误、mpd 不被写坏、`mpd.conf` 仍是可启动的配置。
+
+### 7.6 主播放视图（UI-1）
+- **第一屏就是"正在播放"**：新标签页 `播放` 插在第一顺位并默认激活，原 selection / playlists / playing / settings 四个标签页全部保留可用（selection 顺延为第二位）。
+- **主体**：播放状态徽标（播放中/已暂停/已停止）、来源徽标（`http(s)://` 开头的 URI 标「在线」，其它标「本地」）、音质徽标（按 URI 后缀分无损/有损/未知 —— mpd 侧曲目 JSON 不带码率字段）、大字歌名 + 艺术家—专辑、进度条与 `已用/总长`、播放控制、音量条。
+- **音量**：当前值读自 mpd state 广播的 `volume`（0..100 整数，`src/mpd_client.c:1181`），拖动只发现成事件 `playerVolume`，由 `player.js:165-173` 换算并下发 `MPD_API_SET_VOLUME`。
+- **右侧队列缩略列表**：`fetch("/api/queue")`（URL 与请求形状逐字不变）取前 6 条，`queue_sid == state.currentsongid` 的条目高亮，每条带来源标记；点一行 = 现成 `playtrack` 事件（`MPD_API_PLAY_TRACK`）。
+- **歌词位**：取词属后续批次；本批没有歌词数据时该区域渲染歌名/艺术家大字，不出现空面板。
+- **词条**：`app.tab.nowplaying` 与 `nowplaying.*`（状态/来源/音质/队列/音量/控制）中英各一份，缺一条也不会渲染空白（`i18n.js` 回退链）。
+- **实现位置**：`aurial/src/js/jsx/nowplaying.js`（新组件）、`aurial/src/js/jsx/app.js`（装配 + tab + 面板 div）、`aurial/src/js/i18n.js`、`aurial/src/css/default.css` 末尾。
