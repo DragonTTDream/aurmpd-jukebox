@@ -26,7 +26,14 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)
 # 后端（Windows 交叉编译）
 cmake --build build-win -j2          # 产物 build-win/{aurmpd.exe,winaurmpd.exe}
 # 前端（产物直出 build/htdocs，服务从磁盘读，无需重启）
-cd aurial && NODE_OPTIONS=--openssl-legacy-provider npm run dist
+cd aurial && npm ci && npm run dist          # node 12 / npm 6（lockfileVersion 1）
+# node 17+ 走这条：NODE_OPTIONS=--openssl-legacy-provider npm run dist
+#   （--openssl-legacy-provider 是 node 17+ 的开关，node 12 传了会直接 bad option）
+# 无 node 12 时用容器：
+#   docker run --rm -u $(id -u):$(id -g) -e HOME=/npmhome -v "$PWD":/w:Z -v /tmp/npmhome:/npmhome:Z \
+#     node:12 sh -c 'cd /w/aurial && npm ci && npm run dist'
+# 复现基准（v1.0.4，2026-12-29 实测）：npm ci rc=0 → npm run dist rc=0 →
+#   build/htdocs/index.js = 975,179 B，sha256 前缀 3d3e76b460bc1848（与 GitHub release 资产逐字节相同）
 ```
 
 ## 测试
