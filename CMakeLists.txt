@@ -66,6 +66,7 @@ set(SOURCES
     src/library.cpp
     src/album.cpp
     src/mpdqueue.cpp
+    src/proxy.cpp
 )
 
 if(WIN32)
@@ -78,4 +79,13 @@ if(WIN32)
 elseif(UNIX)
     add_executable(aurmpd ${SOURCES})
     target_link_libraries(aurmpd ${LIBMPDCLIENT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES}) 
+    # 闸门在宿主上直接跑构建目录里的产物（宿主没有系统级 libmpdclient.so.2）⇒
+    # 运行时按「产物同目录」找依赖；不给 -rpath 时产物在容器外跑不起来。
+  set_target_properties(aurmpd PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN")
 endif()
+
+# G7-S3：/api/proxy 要能出 https 站（酷我接口全是 https）。用 mongoose 内置 TLS：
+# 不引 OpenSSL、不引需外部运行的 DLL，Windows 与 Linux 两侧同一份定义。
+# 取值表见 src/mongoose.h:2321-2330（MG_TLS_BUILTIN=3），实现 src/mongoose.c:11233 起。
+target_compile_definitions(aurmpd PRIVATE MG_TLS=MG_TLS_BUILTIN)

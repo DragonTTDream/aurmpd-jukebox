@@ -146,12 +146,30 @@ static void server_callback(struct mg_connection *c, int ev, void *ev_data) {
     }
 }
 
+static char s_listen_arg[64];   // -p 解析后的监听串（默认值 main.cpp:22 逐字不动）
+
 int main(int argc, char **argv)
 {
     #ifdef _WIN32
         // 修改控制台代码页为 UTF-8
         system("chcp 65001");
     #endif
+
+    // G7-S3：闸门用 `aurmpd -p 18600` 起临时实例（规格 §五.5「不许碰生产 8600」），
+    // 原来 argv 完全没解析 ⇒ -p 被无视、直接占 8600。这里只补 -p 的端口解析，
+    // 监听地址（main.cpp:22 的 "0.0.0.0:8600"）与默认行为逐字不变：不给 -p 就照旧。
+    for (int i = 1; i + 1 < argc; i++) {
+        if (argv[i][0] == '-' && argv[i][1] == 'p' && argv[i][2] == '\0') {
+            const char *p = argv[i + 1];
+            bool digits = (p[0] != '\0');
+            for (const char *q = p; *q != '\0'; q++)
+                if (*q < '0' || *q > '9') digits = false;
+            if (digits) {
+                snprintf(s_listen_arg, sizeof(s_listen_arg), "0.0.0.0:%s", p);
+                s_listen_on = s_listen_arg;
+            }
+        }
+    }
     struct mg_mgr mgr;  // Mongoose 事件管理器
     struct mg_connection *c;  
 

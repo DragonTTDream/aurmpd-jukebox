@@ -6,6 +6,7 @@
 //#include "queue.hpp"
 #include "mpdqueue.hpp"
 #include "library.hpp"
+#include "proxy.hpp"   // G7-S3 同源转发
 
 
 using json = nlohmann::json;
@@ -164,7 +165,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str("/api/library"), NULL);
         bool is_get_route  = mg_match(hm->uri, mg_str("/api/hello"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/library"), NULL);
+                             mg_match(hm->uri, mg_str("/api/library"), NULL) ||
+                             mg_match(hm->uri, mg_str("/api/proxy"), NULL);  // G7-S3：登记进 GET 集
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
                          (is_get_route  && mg_match(hm->method, mg_str("GET"), NULL));
         if ((is_post_route || is_get_route) && !method_ok) {
@@ -241,6 +243,10 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 return;
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", albumJson.c_str());
+        }
+    }else if(mg_match(hm->uri, mg_str("/api/proxy"), NULL)) { // G7-S3 同源转发（GET）
+        if(mg_match(hm->method, mg_str("GET"),NULL)){
+            proxy_handle(c, hm);   // 全部回包（含 400/403/502/504 拒绝）在 proxy.cpp 里做
         }
     }else{
         struct mg_http_serve_opts opts = {.root_dir = s_root_dir};  // For all other URLs,
