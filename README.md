@@ -42,8 +42,9 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64** | `aurmpd-1.0.0-win64.zip` | **推荐**：解压即用，自带 mpd 与托盘启动器 |
-| **Linux x86_64** | `aurmpd-1.0.0-linux-x86_64.tar.gz` | 需自行安装并运行 mpd |
+| **Windows x64** | `jukebox-1.0.4-win64.zip` | **推荐**：解压即用，自带 mpd 与托盘启动器 |
+| **Linux x86_64** | `jukebox-1.0.4-linux-x86_64.tar.gz` | 需自行安装并运行 mpd |
+| 只换前端（1.0.3 起） | `aurmpd-frontend-update.zip` | 只含 `htdocs/`：覆盖到程序目录即生效，不必重启（v1.0.4 = 界面框架去联网依赖） |
 
 发布页：<https://github.com/DragonTTDream/aurmpd-jukebox/releases/latest>
 
