@@ -48,6 +48,7 @@ export default class App extends Component {
 			trackBuffer: props.trackBuffer,
 			lang: getLanguage(),
 			view: 'nowplaying',
+			panelTab: 'queue',
 			drawer: false
 		}
 
@@ -63,6 +64,7 @@ export default class App extends Component {
 		onLanguageChange(this.languageChanged);
 		this.nav = this.nav.bind(this);
 		this.closeDrawer = this.closeDrawer.bind(this);
+		this.setPanelTab = this.setPanelTab.bind(this);
 	}
 
 	componentDidMount() {
@@ -107,6 +109,11 @@ export default class App extends Component {
 		if (this.state.drawer) this.setState({drawer: false});
 	}
 
+	/* 方案 B：播放队列与搜索结果合并到同一位置，由居中的双标题切换（queue / results） */
+	setPanelTab(tab) {
+		if (tab === 'queue' || tab === 'results') this.setState({panelTab: tab});
+	}
+
 	render() {
 		var player = <Player subsonic={this.state.subsonic} events={this.events}
 			trackBuffer={this.state.trackBuffer} onNav={this.nav} />;
@@ -119,6 +126,9 @@ export default class App extends Component {
 		var artistList = <ArtistList subsonic={this.state.subsonic} events={this.events} iconSize="30" />;
 
 		var sources = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
+		// 方案 B：同一个 Sources 组件按 section 分两处渲染 —— 主区右列只要搜索结果卡，设置子页只要音源管理卡
+		var sourcesResults = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="results" />;
+		var sourcesManage = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="manage" />;
 		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
 
 		var messages = <Messages events={this.events} />;
@@ -145,7 +155,10 @@ export default class App extends Component {
 			</div>;
 		} else if (view === 'settings') {
 			extra = <div className="ui6-card ui6-main-card ui6-settings-card" data-ui6-view="settings">
-				<div className="ui6-card-head">{t('panel.settingsTitle')}</div>
+				<div className="ui6-card-head">
+					<button className="ui6-settings-back" onClick={() => this.nav('nowplaying')}>{t('panel.backToPlaying')}</button>
+					<span>{t('panel.settingsTitle')}</span>
+				</div>
 				{settings}
 			</div>;
 		}
@@ -153,15 +166,23 @@ export default class App extends Component {
 		// 本批只做「打开在线曲库卡片」，不自创排行榜/歌手界面。
 
 		return (
-			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view}>
+			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view} data-panel={this.state.panelTab}>
 				<ImageViewer title={t('imageViewer.title')} events={this.events} />
 				{player}
 				<div className="ui6-main">
 					{nowplaying}
-					{queue}
-					{sources}
+					<div className="ui6-panel" data-ui6="panel">
+						<div className="ui6-panel-tabs" data-ui6="panel-tabs">
+							<button className={"ui6-panel-tab" + (this.state.panelTab === 'queue' ? ' active' : '')}
+								data-panel-tab="queue" onClick={() => this.setPanelTab('queue')}>{t('panel.tabQueue')}</button>
+							<button className={"ui6-panel-tab" + (this.state.panelTab === 'results' ? ' active' : '')}
+								data-panel-tab="results" onClick={() => this.setPanelTab('results')}>{t('panel.tabResults')}</button>
+						</div>
+						{this.state.panelTab === 'results' ? sourcesResults : queue}
+					</div>
 					{output}
 					{navCard}
+					{view === 'settings' ? sourcesManage : null}
 					{extra}
 				</div>
 				<div className="ui6-scrim" onClick={this.closeDrawer}></div>

@@ -323,11 +323,11 @@ export default class Player extends Component {
 					<input className="ui6-search-input" type="text" placeholder={placeholder} title={t('topbar.searchHint')}
 						value={this.state.query} onInput={this.onQueryInput} onKeydown={this.onQueryKeydown} />
 				</div>
-				{/* D7（spec/ui6b.md §一 D7，证据 i18n panel.sourcesNote）：顶栏按钮不再挂「浏览器/服务端」口径的 title */}
-				<button className="ui6-topbtn ui6-topbtn-import" title={t('topbar.importSources')} onClick={this.onImportClick}>
-					{t('topbar.importSources')}
-				</button>
+				{/* 方案 B：顶栏去掉「在线导入音源」（导入已搬进设置）；「中/EN」与「设置」之间加「● 状态」，进设置子页看输出与状态 */}
 				<button className="ui6-topbtn ui6-topbtn-lang" onClick={this.onLangClick}>{t('topbar.lang')}</button>
+				<button className="ui6-topbtn ui6-topbtn-status" onClick={this.onSettingsClick}>
+					<span className="ui6-stdot"></span>{t('topbar.status')}
+				</button>
 				<button className="ui6-topbtn ui6-topbtn-settings" onClick={this.onSettingsClick}>{t('panel.settingsTitle')}</button>
 			</div>
 		);

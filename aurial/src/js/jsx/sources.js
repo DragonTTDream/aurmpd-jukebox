@@ -152,7 +152,7 @@ export default class Sources extends Component {
 		onlineUrl: '',
 		importing: false,
 		playSong: '',
-		playSource: '',
+		playSource: KUWO_SOURCE,
 		playQuality: '',
 		playBusy: false,
 		playError: '',     // 红字（取链失败/需代流）
@@ -569,7 +569,7 @@ export default class Sources extends Component {
 				ordered.push(rec);
 			}
 		});
-		this.setState({ records: ordered, playSource: loadPlaySource() });
+		this.setState({ records: ordered, playSource: loadPlaySource() || KUWO_SOURCE });
 		this.logLine(t('sources.restore', {count: ordered.length, max: MAX_SOURCES}));
 		ordered.forEach(function (rec) { self.initRecord(rec); });
 	}
@@ -1030,6 +1030,7 @@ export default class Sources extends Component {
 	render() {
 		var self = this;
 		var sourceKeys = this.sourceOptions();
+		var platformKeys = sourceKeys.filter(function (key) { return key !== KUWO_SOURCE; });
 		var qualityKeys = this.qualityOptions(this.state.playSource);
 		// 2026-12-30：内置酷我搜索走 kw.js（wapi/playUrl/lyric 直连经代流），不依赖 playSource；
 		// lx 源只有 musicUrl/lyric/pic 没有 search，原来 isKuwo 要 playSource==='kuwo' 才显示搜索框，
@@ -1067,6 +1068,16 @@ export default class Sources extends Component {
 				<div className="ui6-card-head">
 					<i className="plug icon"></i>
 					<span>{t('panel.sources', {count: records.length, max: MAX_SOURCES})}</span>
+				</div>
+				{/* 方案 B：点歌来源选择器（onPlaySourceSelect 原来绑定了却没有渲染节点）：内置酷我 + 可用源的平台键 */}
+				<div className="ui6-src-playsource">
+					<span className="ui6-src-playsource-label">{t('sources.playSourceLabel')}</span>
+					<select className="ui6-src-playsource-select" onChange={this.onPlaySourceSelect} value={this.state.playSource}>
+						<option value={KUWO_SOURCE}>{t('kuwo.platform')}</option>
+						{platformKeys.map(function (key) {
+							return <option key={key} value={key}>{key}</option>;
+						})}
+					</select>
 				</div>
 				<div className="ui6-src-list" data-count={records.length} data-max={MAX_SOURCES}>
 					{records.length === 0 ? <div className="lx-empty">{t('sources.noSources')}</div> : srcRows}
@@ -1168,6 +1179,11 @@ export default class Sources extends Component {
 		);
 
 		// Preact 10：render 返回数组 ⇒ 三张卡成为 .ui6-main 网格的直接子元素（CSS 排格）
+		// 方案 B：按 section 分开渲染 —— 主区只要搜索结果卡（和播放队列同一张卡的两个页签），
+		// 设置子页要音源管理（sourcesCard + manageCard）。
+		var section = this.props && this.props.section ? this.props.section : '';
+		if (section === 'results') return [resultsCard];
+		if (section === 'manage') return [sourcesCard, manageCard];
 		return ([sourcesCard, resultsCard, manageCard]);
 	}
 }

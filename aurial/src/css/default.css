@@ -1000,6 +1000,8 @@ body {
 .ui6-app {
 	position: relative;
 	min-height: 100vh;
+	display: flex;          /* 方案B：内容变短后把播放条压到视口底部（sticky 需要撑满的容器） */
+	flex-direction: column;
 	font-size: 14px;
 	color: #e8eaed;
 	background: #1b1f24;
@@ -1071,6 +1073,16 @@ body {
 	border-color: #4a9eff;
 	color: #4a9eff;
 }
+/* 方案 B：顶栏「● 状态」按钮里的绿点 */
+.ui6-stdot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: #7fd07f;
+	margin-right: 6px;
+	vertical-align: middle;
+}
 
 /* ---------------- 主区：基础=单列堆叠（768~1023px 亦堆叠，>=1024px 才三列） ---------------- */
 .ui6-main {
@@ -1079,6 +1091,74 @@ body {
 	gap: 16px;
 	padding: 16px;
 	box-sizing: border-box;
+
+	flex: 1 0 auto;}
+
+/* ---------------- 方案 B：播放队列与搜索结果共处一张卡，居中双标题切换 ---------------- */
+.ui6-panel-tabs {
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	gap: 0;
+	padding: 0 12px;
+	background: #232830;
+	border: 1px solid #2f3640;
+	border-radius: 8px;
+	box-sizing: border-box;
+}
+.ui6-panel {
+	display: flex;
+	flex-direction: column;
+}
+.ui6-panel > .ui6-panel-tabs {
+	/* 方案B：页签条与下方内容卡接成一张卡（上沿圆角留给页签条，下沿圆角留给内容卡） */
+	border-radius: 8px 8px 0 0;
+	border-bottom: 0;
+}
+.ui6-panel > .ui6-queue-card,
+.ui6-panel > .ui6-results-card {
+	border-top: 0;
+	border-radius: 0 0 8px 8px;
+}
+.ui6-panel-tab {
+	flex: 0 0 auto;
+	padding: 10px 22px;
+	font-size: 14px;
+	font-weight: 600;
+	color: #9aa4ae;
+	background: transparent;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	cursor: pointer;
+}
+.ui6-panel-tab.active {
+	color: #e8eaed;
+	border-bottom-color: #4a9eff;
+}
+.ui6-app[data-panel="queue"] .ui6-results-card {
+	display: none;
+}
+.ui6-app[data-panel="results"] .ui6-queue-card {
+	display: none;
+}
+/* 设置子页（方案 B）：进入设置后主页其余卡全部隐藏，设置是整页子页 */
+.ui6-app[data-view="settings"] .ui6-nowplaying-card,
+.ui6-app[data-view="settings"] .ui6-lyric-card,
+.ui6-app[data-view="settings"] .ui6-queue-card,
+.ui6-app[data-view="settings"] .ui6-results-card,
+.ui6-app[data-view="settings"] .ui6-nav-card,
+.ui6-app[data-view="settings"] .ui6-panel-tabs,
+.ui6-app[data-view="settings"] .ui6-panel {
+	display: none;
+}
+.ui6-settings-back {
+	padding: 5px 12px;
+	border: 1px solid #4a9eff;
+	border-radius: 6px;
+	background: rgba(74, 158, 255, .10);
+	color: #4a9eff;
+	font-size: 13px;
+	cursor: pointer;
 }
 
 /* ---------------- 卡片外壳 ---------------- */
@@ -1376,6 +1456,25 @@ body {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+/* 方案 B：设置页里的「点歌来源」选择器（内置酷我 + 可用源的平台键） */
+.ui6-src-playsource {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+	font-size: 12px;
+	color: #9aa4ae;
+}
+.ui6-src-playsource-select {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 28px;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 12px;
+}
 .ui6-src-import {
 	display: flex;
 	flex-direction: column;
@@ -1525,11 +1624,15 @@ body {
 	color: #9aa4ae;
 	font-size: 12px;
 }
-/* 音源管理明细卡：只在 view=sources 时出现（默认隐藏） */
+/* 方案 B：输出与状态卡、导入音源卡、音源管理明细卡只在设置子页出现（主页默认隐藏） */
+.ui6-output-card,
+.ui6-sources-card,
 .ui6-manage-card {
 	display: none;
 }
-.ui6-app[data-view="sources"] .ui6-manage-card {
+.ui6-app[data-view="settings"] .ui6-output-card,
+.ui6-app[data-view="settings"] .ui6-sources-card,
+.ui6-app[data-view="settings"] .ui6-manage-card {
 	display: block;
 }
 .ui6-manage-card .lx-cards {
@@ -1799,22 +1902,24 @@ body {
 		padding: 16px;
 		align-items: stretch;
 	}
-	/* 左列：音源 (n / 20) + 导航列表 */
-	.ui6-sources-card,
+	/* 方案 B：左列只留导航（导入音源已移进设置） */
 	.ui6-nav-card {
 		grid-column: 1;
 	}
-	/* 中列：现在播放 → 歌词(折叠) → 搜索结果 → 视图卡/音源管理 */
+	/* 中列：现在播放 → 歌词(折叠) → 视图卡/音源管理 */
 	.ui6-nowplaying-card,
 	.ui6-lyric-card,
-	.ui6-results-card,
 	.ui6-manage-card,
 	.ui6-main-card {
 		grid-column: 2;
 	}
-	/* 右列：播放队列 + 输出与状态 */
-	.ui6-queue-card,
+	/* 右列：方案B 的 ui6-panel（页签条 + 播放队列/搜索结果）+ 设置页的输出与状态 */
+	.ui6-panel,
 	.ui6-output-card {
+		grid-column: 3;
+	}
+	.ui6-app[data-view="settings"] .ui6-sources-card,
+	.ui6-app[data-view="settings"] .ui6-manage-card {
 		grid-column: 3;
 	}
 	.ui6-np-cover {
@@ -1860,12 +1965,13 @@ body {
 	.ui6-main > .ui6-main-card {
 		order: 7;
 	}
-	/* 顶栏抽屉：导航列在上、音源列在下，滑入滑出 */
-	.ui6-main > .ui6-nav-card,
-	.ui6-main > .ui6-sources-card {
+	/* 方案 B：顶栏抽屉只留导航列（导入音源已移进设置），滑入滑出 */
+	.ui6-main > .ui6-nav-card {
 		position: fixed;
 		left: 0;
-		width: 264px;
+		top: 0;
+		bottom: 0;
+		width: 70vw;
 		max-width: 84vw;
 		background: #232830;
 		overflow: auto;
@@ -1874,18 +1980,13 @@ body {
 		z-index: 43;
 		border-radius: 0;
 	}
-	.ui6-main > .ui6-nav-card {
-		top: 0;
-		height: 40%;
-	}
-	.ui6-main > .ui6-sources-card {
-		top: 40%;
-		bottom: 0;
-	}
-	.ui6-app[data-drawer="open"] > .ui6-main > .ui6-nav-card,
-	.ui6-app[data-drawer="open"] > .ui6-main > .ui6-sources-card {
+	.ui6-app[data-drawer="open"] > .ui6-main > .ui6-nav-card {
 		transform: translateX(0);
 		box-shadow: 0 0 24px rgba(0, 0, 0, .55);
+	}
+	/* 方案 B：ui6-panel（页签条+队列/搜索结果）排在现在播放之后 */
+	.ui6-main > .ui6-panel {
+		order: 2;
 	}
 	.ui6-app[data-drawer="open"] .ui6-scrim {
 		display: block;
@@ -1914,6 +2015,10 @@ body {
 		min-height: 56px;
 		gap: 8px;
 		padding: 6px 8px;
+	}
+	.ui6-topbtn-lang,
+	.ui6-topbtn-status {
+		display: none;        /* 方案B：手机顶栏只留 ☰ + 搜索框 + ⚙ */
 	}
 	.ui6-search {
 		order: 5;             /* 紧接在其它控件之后、独占第二行 */
@@ -1950,6 +2055,9 @@ body {
 
 /* 768~1023px：单列堆叠里音源/导航照常出现在流内（抽屉样式只属 <=767px） */
 @media screen and (min-width: 768px) and (max-width: 1023px) {
+	.ui6-main > .ui6-panel-tabs {
+		order: 1;
+	}
 	.ui6-main > .ui6-sources-card {
 		order: 6;
 	}
