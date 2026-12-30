@@ -67,6 +67,9 @@ struct ProxyCtx {
   bool chunk_trailer, bad_framing;
   bool need_crlf;                 // G7-S4：一块正文吃完后，块尾 CRLF 必须先消费，不得进长度行解析
   bool terminator_written;        // G7-S4：分块输出的终止块只写一次
+  bool draining;                  // 上游已结束：忽略高水位背压，把所有已收正文搬完再收尾
+  int resume_count;               // 2026-12-30：上游提前结束（少于 Content-Length）时的自动续传次数
+  long long base_off;             // 客户端 Range 起始偏移（续传 Range 用；-1 = 不续传）
   long long content_len;          // 上游 Content-Length，-1 = 未知
   size_t in_chunk, forwarded;
   char url[PROXY_URL_MAX];
@@ -321,7 +324,10 @@ static void proxy_send_request(struct mg_connection *uc, struct ProxyCtx *ctx) {
   }
   if (!have_ua) mg_printf(uc, "User-Agent: %s\r\n", PROXY_UA);
   if (!have_referer) mg_printf(uc, "Referer: %s\r\n", PROXY_REFERER);
-  if (ctx->range[0] != '\0') mg_printf(uc, "Range: %s\r\n", ctx->range);  // 透传客户端 Range
+  if (ctx->resume_count > 0 && ctx->base_off >= 0)
+    mg_printf(uc, "Range: bytes=%llu-\r\n",
+              (unsigned long long) (ctx->base_off + (long long) ctx->forwarded));
+  else if (ctx->range[0] != '\0') mg_printf(uc, "Range: %s\r\n", ctx->range);  // 透传客户端 Range
   mg_printf(uc, "Accept-Encoding: identity\r\n");
   mg_printf(uc, "Connection: close\r\n\r\n");
 }
@@ -331,7 +337,7 @@ static size_t proxy_forward(struct mg_connection *uc, struct ProxyCtx *ctx, cons
                             size_t n) {
   struct mg_connection *c = live_client(uc, ctx);
   if (c == NULL) return 0;
-  if (c->send.len > PROXY_SEND_HI) {
+  if (!ctx->draining && c->send.len > PROXY_SEND_HI) {
     uc->is_full = 1;  // 浏览器没消化掉：暂停读上游（c->is_full ⇒ can_read() false）
     return 0;
   }
@@ -445,6 +451,28 @@ static void proxy_pump(struct mg_connection *uc, struct ProxyCtx *ctx) {
 
 /* ---------------- 上游事件 ---------------- */
 
+static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data);
+
+// 2026-12-30：上游在 forwarded < content_len 就断开（实测 mongoose 内置 TLS 走 https 时
+// 会丢尾部一个 record；http 明文不丢）⇒ 用 Range: bytes=<base+forwarded>- 开新上游续传，
+// 客户端连接与原响应头/Content-Length 不变，正文继续接上。失败返回 false（按原样收尾）。
+static bool proxy_resume_upstream(struct mg_connection *uc, struct ProxyCtx *ctx) {
+  struct mg_connection *nuc;
+  if (ctx->state != PROXY_ST_STREAM) return false;
+  if (ctx->content_len < 0) return false;
+  if ((long long) ctx->forwarded >= ctx->content_len) return false;
+  if (ctx->base_off < 0) return false;
+  if (ctx->resume_count >= 8) return false;
+  ctx->resume_count++;
+  uc->fn_data = NULL;  // 旧连接不再触发本 ctx 的回调
+  nuc = mg_http_connect(uc->mgr, ctx->url, proxy_up_cb, ctx);
+  if (nuc == NULL) {
+    ctx->resume_count--;
+    return false;
+  }
+  return true;
+}
+
 static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
   struct ProxyCtx *ctx = (struct ProxyCtx *) uc->fn_data;
   if (ctx == NULL) return;
@@ -475,6 +503,18 @@ static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
       uc->is_draining = 1;
       return;
     }
+    if (ctx->resume_count > 0) {  // 续传连接：不重发响应头、不覆盖原 content_len
+      int st = mg_http_status(hm);
+      if (st == 206) {
+        mg_iobuf_del(&uc->recv, 0, hm->head.len);
+        proxy_pump(uc, ctx);
+        return;
+      }
+      ctx->state = PROXY_ST_DONE;  // 上游不按 Range 续传 ⇒ 只能按已发长度收尾
+      proxy_finish_client(c, ctx);
+      uc->is_draining = 1;
+      return;
+    }
     proxy_send_head(c, ctx, hm);
     mg_iobuf_del(&uc->recv, 0, hm->head.len);  // 动过 recv ⇒ 库 detach HTTP 处理器，之后正文归我们
     proxy_pump(uc, ctx);
@@ -488,6 +528,7 @@ static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
       return;
     }
     if (uc->is_full && c->send.len < PROXY_SEND_LO) uc->is_full = 0;  // 反压解除
+    if (ctx->state == PROXY_ST_STREAM) proxy_pump(uc, ctx);  // 反压解除后把 uc->recv 里剩下的搬走
     if (ctx->state == PROXY_ST_AWAIT && mg_millis() - ctx->start > PROXY_TIMEOUT_MS) {
       proxy_reject(c, 504, "timeout");  // 查过活（上面 live_client 非空才走到这）
       ctx->state = PROXY_ST_DONE;
@@ -506,17 +547,33 @@ static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
     } else if (ctx->state == PROXY_ST_STREAM) {
       // G7-S4：内置 TLS 收到 close_notify 会走 mg_error（mongoose.c:10845）。
       // 流中途的这类"上游结束"必须按完成收尾：先搬完缓冲，再写终止块，不得回 502、不得丢正文。
-      proxy_pump(uc, ctx);
+      // 2026-12-30：背压期间（高水位）上游就结束的话，只 pump 一次搬不完 ⇒ 剩余正文被丢、流被截断。
+      ctx->draining = 1;
+      for (int guard = 0; guard < 512 && ctx->state == PROXY_ST_STREAM; guard++) {
+        size_t before = uc->recv.len;
+        proxy_pump(uc, ctx);
+        if (uc->recv.len >= before) break;  // 搬不动（客户端没了）
+      }
+      if (proxy_resume_upstream(uc, ctx)) return;  // 续传接管 ctx，别收尾
       proxy_finish_client(live_client(uc, ctx), ctx);
     }
     ctx->state = PROXY_ST_DONE;
   } else if (ev == MG_EV_CLOSE) {
     struct mg_connection *c = live_client(uc, ctx);
-    if (ctx->state == PROXY_ST_STREAM) proxy_pump(uc, ctx);  // 先把缓冲里的正文搬完
+    if (ctx->state == PROXY_ST_STREAM) {
+      // 先搬完缓冲里的正文：背压期间上游结束要循环 pump（忽略高水位），否则尾部被丢 ⇒ 客户端见截断
+      ctx->draining = 1;
+      for (int guard = 0; guard < 512 && ctx->state == PROXY_ST_STREAM; guard++) {
+        size_t before = uc->recv.len;
+        proxy_pump(uc, ctx);
+        if (uc->recv.len >= before) break;
+      }
+    }
     if (ctx->state == PROXY_ST_AWAIT) {
       if (c != NULL) proxy_reject(c, 502, "upstream-closed");  // 上游没回头就关
     } else if (ctx->state == PROXY_ST_STREAM) {
-      proxy_finish_client(c, ctx);              // 上游提前断：按已发长度收尾
+      if (proxy_resume_upstream(uc, ctx)) return;  // 上游提前断：续传接管 ctx（不 fin/free）
+      proxy_finish_client(c, ctx);              // 无法续传：按已发长度收尾
     }
     ctx->state = PROXY_ST_DONE;
     uc->fn_data = NULL;
@@ -638,6 +695,21 @@ void proxy_handle(struct mg_connection *c, struct mg_http_message *hm) {
     if (rng != NULL && rng->len > 0 && rng->len < PROXY_RANGE_MAX) {
       memcpy(ctx->range, rng->buf, rng->len);
       ctx->range[rng->len] = '\0';
+    }
+  }
+
+  // 续传基线：客户端 Range 为空 ⇒ base 0；"bytes=N-" ⇒ base N（无结束位才允许续传）；其余 ⇒ -1
+  ctx->base_off = 0;
+  if (ctx->range[0] != '\0') {
+    const char *q = ctx->range;
+    if (strncmp(q, "bytes=", 6) != 0) {
+      ctx->base_off = -1;
+    } else {
+      long long v = 0; int ok = 0;
+      q += 6;
+      while (*q >= '0' && *q <= '9') { v = v * 10 + (*q - '0'); q++; ok = 1; }
+      if (!ok || *q != '-' || q[1] != '\0') ctx->base_off = -1;
+      else ctx->base_off = v;
     }
   }
 
