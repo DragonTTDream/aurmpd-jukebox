@@ -576,8 +576,8 @@ void mg_ws_send_error(struct thread_data *p,const char *buf)
 {
     size_t n;
 
-    if(buf){
-        n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"error\",\"data\":\"%s\"}", 
+    if (buf && p != NULL) {  /* mpd_disconnect() 调 mpd_poll(NULL)：没有 p 时只跳过广播，不解引用 */
+        n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"error\",\"data\":\"%s\"}",
             buf);
         mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);
     }
@@ -1109,10 +1109,10 @@ void mpd_poll(struct thread_data *p)
 
         case MPD_CONNECTED:
             mpd.buf_size = mpd_put_state(mpd.buf, &mpd.song_id, &mpd.queue_version);
+            if (mpd.conn_state != MPD_CONNECTED) break;  /* status 失败：别在已坏的连接上继续发命令 */
             /* 队列版本变化（包括外部用 mpc / 其它客户端改动 mpd 队列）时，
              * 把 mpd 当前队列同步回内部队列，再广播 update_queue。 */
-            if (mpd.conn_state == MPD_CONNECTED &&
-                (!s_queue_synced || mpd.queue_version != s_queue_version_synced)) {
+            if (!s_queue_synced || mpd.queue_version != s_queue_version_synced) {
                 queue_sync_from_mpd();
                 s_queue_version_synced = mpd.queue_version;
                 s_queue_synced = 1;
@@ -1171,6 +1171,7 @@ int mpd_put_state(char *buffer, int *current_song_id, unsigned *queue_version)
     status = mpd_run_status(mpd.conn);
     if (!status) {
         fprintf(stderr, "MPD mpd_run_status: %s\n", mpd_connection_get_error_message(mpd.conn));
+        mpd_connection_clear_error(mpd.conn);
         mpd.conn_state = MPD_FAILURE;
         return 0;
     }
@@ -1213,7 +1214,11 @@ int mpd_put_outputs(char *buffer, int names)
     str += snprintf(str, strend-str, "{\"type\":\"%s\", \"data\":{",
             names ? "outputnames" : "outputs");
 
-    mpd_send_outputs(mpd.conn);
+    if (!mpd_send_outputs(mpd.conn)) {
+        fprintf(stderr, "MPD outputs send: %s\n", mpd_connection_get_error_message(mpd.conn));
+        mpd_connection_clear_error(mpd.conn);
+        return 0;
+    }
     nout = 0;
     while ((out = mpd_recv_output(mpd.conn)) != NULL) {
         if (nout++)
