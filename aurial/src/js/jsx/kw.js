@@ -63,6 +63,24 @@ function searchTargetUrl(keyword, pn, rn) {
 	return KUWO_HOST + SEARCH_PATH + '?key=' + key + '&pn=' + page + '&rn=' + size;
 }
 
+/* ---------------- 旧版搜索接口（2026-12-30 实测：wapi 搜索对任意 key 只回同一批无关结果） ---------------- */
+
+var SEARCH_OLD_HOST = 'http://search.kuwo.cn';
+var SEARCH_OLD_PATH = '/r.s';
+
+/**
+ * 旧版搜索目标 URL（2026-12-30 实测：r.s 对「光辉岁月」20/20 命中，wapi 对任意 key 只回 4 条无关热门）。
+ * pn 入参仍是 1 起（与 wapi 那条同形），旧接口用 0 起的 pn。
+ */
+function searchOldTargetUrl(keyword, pn, rn) {
+	var key = encodeURIComponent(String(keyword == null ? '' : keyword));
+	var page = intOf(pn, SEARCH_PN_MIN);
+	if (page < SEARCH_PN_MIN) page = SEARCH_PN_MIN;
+	var size = intOf(rn, SEARCH_RN);
+	return SEARCH_OLD_HOST + SEARCH_OLD_PATH + '?all=' + key + '&ft=music&itemset=web_2013&client=kt&pn=' +
+		(page - 1) + '&rn=' + size + '&rformat=json&encoding=utf8';
+}
+
 /** 取链目标 URL（取证参数逐字：mid + type=music） */
 function playUrlTargetUrl(mid) {
 	return KUWO_HOST + PLAYURL_PATH + '?mid=' + encodeURIComponent(String(mid == null ? '' : mid)) +
@@ -184,6 +202,50 @@ function parseSearchResponse(data) {
 	};
 }
 
+/* ---------------- 旧版搜索响应解析（单引号伪 JSON） ---------------- */
+
+function oldTextOf(v) {
+	return textOf(v).replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 解析旧版搜索响应：body 是单引号伪 JSON（不是合法 JSON），先转成标准 JSON 再取 abslist。
+ * 返回形状与 parseSearchResponse 相同：{ok, total, items, empty, error}
+ */
+function parseOldSearchResponse(text) {
+	var raw = textOf(text);
+	if (raw === '') return { ok: false, total: null, items: [], empty: true, error: '酷我搜索没有返回内容' };
+	var conv = raw
+		.replace(/([{,]\s*)'([A-Za-z_0-9]+)':/g, '$1"$2":')
+		.replace(/:\s*'([^']*)'/g, function (m, v) { return ':' + JSON.stringify(v); });
+	var obj = null;
+	try { obj = JSON.parse(conv); } catch (e) { obj = null; }
+	if (!obj || typeof obj !== 'object') return { ok: false, total: null, items: [], empty: true, error: '酷我搜索响应解析失败' };
+	var rawList = (obj.abslist instanceof Array) ? obj.abslist : [];
+	var items = [];
+	for (var i = 0; i < rawList.length; i++) {
+		var row = rawList[i];
+		if (!row || typeof row !== 'object') continue;
+		var dur = Number(row.DURATION);
+		var ridText = textOf(row.DC_TARGETID);
+		var mr = textOf(row.MUSICRID).replace(/^[A-Za-z]+_/, '');
+		var rid = Number(ridText || mr);
+		if (!(rid > 0)) continue;
+		items.push({
+			rid: rid,
+			musicrid: textOf(row.MUSICRID),
+			name: oldTextOf(row.SONGNAME || row.NAME),
+			rawName: textOf(row.SONGNAME || row.NAME),
+			artist: oldTextOf(row.ARTIST),
+			album: oldTextOf(row.ALBUM),
+			songTimeMinutes: (isFinite(dur) && dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '',
+			duration: isFinite(dur) ? dur : 0
+		});
+	}
+	var totalNum = Number(obj.TOTAL);
+	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '' };
+}
+
 /* ---------------- 取链响应解析 ---------------- */
 
 /**
@@ -283,6 +345,7 @@ module.exports = {
 	SEARCH_RN: SEARCH_RN,
 	kuwoHeadersJson: kuwoHeadersJson,
 	searchTargetUrl: searchTargetUrl,
+	searchOldTargetUrl: searchOldTargetUrl,
 	playUrlTargetUrl: playUrlTargetUrl,
 	lyricTargetUrl: lyricTargetUrl,
 	relayWrappedUrl: relayWrappedUrl,
@@ -290,6 +353,7 @@ module.exports = {
 	secondsText: secondsText,
 	clockText: clockText,
 	parseSearchResponse: parseSearchResponse,
+	parseOldSearchResponse: parseOldSearchResponse,
 	parsePlayUrlResponse: parsePlayUrlResponse,
 	parseLyricResponse: parseLyricResponse,
 	lrclistToLrc: lrclistToLrc,

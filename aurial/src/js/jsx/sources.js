@@ -4,8 +4,8 @@ import {t} from '../i18n'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH} from './lxhost'
 import {
 	KUWO_SOURCE, KUWO_HOMEPAGE, KUWO_REFERER, KUWO_USER_AGENT, SEARCH_RN,
-	kuwoHeadersJson, searchTargetUrl, playUrlTargetUrl,
-	lyricTargetUrl, relayWrappedUrl, parseSearchResponse, parsePlayUrlResponse, parseLyricResponse
+	kuwoHeadersJson, searchTargetUrl, searchOldTargetUrl, playUrlTargetUrl,
+	lyricTargetUrl, relayWrappedUrl, parseSearchResponse, parseOldSearchResponse, parsePlayUrlResponse, parseLyricResponse
 } from './kw'
 
 /*
@@ -342,14 +342,19 @@ export default class Sources extends Component {
 		return b64Json({ 'Referer': KUWO_REFERER, 'User-Agent': KUWO_USER_AGENT });
 	}
 
-	/** 三类请求共用的经代流取 JSON：包装 -> fetch -> 文本 -> JSON.parse（body 不是 JSON ⇒ 抛可读原因） */
-	kuwoFetchJson(target) {
+	/** 三类请求共用的经代流取文本：包装 -> fetch -> 文本（旧版搜索的响应是单引号伪 JSON，不能直接 JSON.parse） */
+	kuwoFetchText(target) {
 		var url = relayWrappedUrl(String(target || ''), relayBase(), this.kuwoHeadersB64());
 		if (url === '') return Promise.reject(new Error(t('kuwo.noRelayBase')));
 		return fetch(url).then(function (response) {
 			if (!response.ok) throw new Error(t('errors.httpFailed', {status: response.status}));
 			return response.text();
-		}).then(function (text) {
+		});
+	}
+
+	/** 经代流取 JSON：取文本后 JSON.parse（body 不是 JSON ⇒ 抛可读原因）；与 kuwoFetchText 共用同一个 fetch 调用点 */
+	kuwoFetchJson(target) {
+		return this.kuwoFetchText(target).then(function (text) {
 			try { return JSON.parse(text); }
 			catch (e) { throw new Error(t('kuwo.notJson', {text: String(text).substring(0, 60)})); }
 		});
@@ -366,8 +371,8 @@ export default class Sources extends Component {
 			return;
 		}
 		this.setState({kuwoBusy: true, kuwoError: '', kuwoPn: page});
-		this.kuwoFetchJson(searchTargetUrl(keyword, page, SEARCH_RN)).then(function (json) {
-			var parsed = parseSearchResponse(json);
+		this.kuwoFetchText(searchOldTargetUrl(keyword, page, SEARCH_RN)).then(function (text) {
+			var parsed = parseOldSearchResponse(text);
 			if (!parsed.ok) {
 				// 平台返回的 msg 原样一行显示（例：搜索接口缺 key 时的「请求失败」），不静默、不弹框
 				self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: parsed.error});
