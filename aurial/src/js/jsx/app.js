@@ -208,7 +208,8 @@ export default class App extends Component {
 								</div>
 							) : null}
 						</div>
-						{this.state.panelTab === 'results' ? sourcesResults : queue}
+						{queue}
+						{sourcesResults}
 					</div>
 					{output}
 					{navCard}
