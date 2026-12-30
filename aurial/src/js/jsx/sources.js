@@ -239,10 +239,14 @@ export default class Sources extends Component {
 		this.renderKuwo = this.renderKuwo.bind(this);
 
 		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
-		props.events.subscribe({
+		// 2026-12-30：保留订阅句柄，componentWillUnmount 里退订。
+		// 之前这里没存句柄也没退订 ⇒ 每进出一次设置页就多一个已卸载的 Sources 还在收事件，
+		// favPlay 被 N+1 个实例重复处理（实测点一次加入队列入 5 条）。
+		this._eventSub = {
 			subscriber: this,
 			event: ["lyricRequest", "ui6Search", "lxPlaySource", "lxSources", "favPlay", "favDownload"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 		this.receive = this.receive.bind(this);
 		this.requestLyric = this.requestLyric.bind(this);
 		this.onLyricRequest = this.onLyricRequest.bind(this);
@@ -271,6 +275,10 @@ export default class Sources extends Component {
 
 	componentWillUnmount() {
 		if (this.favUnsub) { this.favUnsub(); this.favUnsub = null; }
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	onFavStore(list) {
@@ -424,13 +432,16 @@ export default class Sources extends Component {
 			var ds = event.data || {};
 			if (ds.from !== this) this.syncFromStorage();
 		}
-		if (event && event.event === 'favPlay') {
-			var fp = event.data || {};
-			this.playFavorite(fp.item, !!fp.enqueue);
-		}
-		if (event && event.event === 'favDownload') {
-			var fd = event.data || {};
-			this.downloadItem(fd.item);
+		// 收藏夹的播放/下载只让常驻的主区实例（section='results'）处理，避免双实例各做一遍
+		if (this.props && this.props.section === 'results') {
+			if (event && event.event === 'favPlay') {
+				var fp = event.data || {};
+				this.playFavorite(fp.item, !!fp.enqueue);
+			}
+			if (event && event.event === 'favDownload') {
+				var fd = event.data || {};
+				this.downloadItem(fd.item);
+			}
 		}
 	}
 
@@ -539,7 +550,9 @@ export default class Sources extends Component {
 				return this.kuwoFetchText(albumSongsTargetUrl(id, 1, 50)).then(function (text) {
 					var parsed = parseAlbumSongsResponse(text);
 					if (!parsed.ok) throw new Error(parsed.error);
-					if (parsed.items.length > 0 || (parsed.paidCount || 0) > 0) return tag(parsed.items, parsed.paidCount);
+					// 2026-12-30：专辑整张都是付费/VIP（实测《光辉岁月 (Best Collection…)》过滤 22 首后为空）
+					// ⇒ 不能直接报「这一项没有可播放的曲目」，改用专辑名搜单曲兜底（与歌单同策略）
+					if (parsed.items.length > 0) return tag(parsed.items, parsed.paidCount);
 					return fallbackByKeyword(keyword);
 				}, function () { return fallbackByKeyword(keyword); });
 			}
