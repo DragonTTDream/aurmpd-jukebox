@@ -56,11 +56,14 @@ void Mpdqueue::makeupPos(){
         }
         mpd_song_free(song);
     }
-    if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS) {
+    // 必须收尾：mpd_recv_song 返回 nullptr 后响应仍剩 OK 行，不读完会让后续命令在错位的
+    // 连接上收发（libmpdclient 协议错位）——2026-12-30 实测 mpd 卡死不 accept 的候选根因。
+    if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
+        !mpd_response_finish(mpd.conn)) {
         std::cerr << "recive queue failed: " << mpd_connection_get_error_message(mpd.conn) << std::endl;
+        mpd_connection_clear_error(mpd.conn);
     }
     mpd_unlock();
-    //mpd_response_finish(mpd.conn);
 }
 
 // 清空歌曲队列

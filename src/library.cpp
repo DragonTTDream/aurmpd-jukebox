@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <iostream>
 
 using json = nlohmann::json;
 
@@ -78,6 +79,14 @@ bool Library::getMpdDB() {
             addSong(album,newSong);
         }
         mpd_entity_free(entity);
+    }
+    // 同 mpdqueue.cpp makeupPos：响应必须读完收尾，否则共享连接的协议流会错位
+    if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
+        !mpd_response_finish(mpd.conn)) {
+        std::cerr << "getMpdDB: recv all failed: " << mpd_connection_get_error_message(mpd.conn) << std::endl;
+        mpd_connection_clear_error(mpd.conn);
+        mpd_unlock();
+        return false;
     }
     mpd_unlock();
     return true;
