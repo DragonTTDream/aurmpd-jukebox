@@ -1,5 +1,7 @@
 import { h, Component } from 'preact';
 import {loadServerSources, saveServerSources} from './sourceStore'
+import {getFavorites, isFavorite, toggleFavorite, loadFavorites, subscribeFavorites} from './favStore'
+import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
 import {UniqueID} from '../util'
 import {t} from '../i18n'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH, fetchTransport} from './lxhost'
@@ -65,6 +67,12 @@ function searchSourceForPlaySource(key) {
 	if (k === KUWO_SOURCE || k === 'kw') return 'kuwo';
 	if (k === 'kg' || k === 'wy') return k;
 	return 'kuwo';
+}
+/* Row identity used for per-row download busy state (source + id + name). */
+function dlKey(item) {
+	return String((item && item.source) || '') + ':' +
+		String((item && (item.uid || item.rid || item.musicrid)) || '') + ':' +
+		String((item && (item.name || item.title)) || '');
 }
 
 const MAX_SOURCES = 20;            // 产品约定：最多 20 个已导入源（界面层拦截）
@@ -194,7 +202,11 @@ export default class Sources extends Component {
 		// 检索类型（2026-12-30：老搜索接口 ft=music|artist|album|playlist 全 200）
 		searchType: 'music',
 		// P3：搜索来源（内置酷我 / 酷狗 / 网易云，下拉可选；点歌来源是导入源平台时默认跟随）
-		searchSource: 'kuwo'
+		searchSource: 'kuwo',
+		// 收藏（服务端共享）：favStore 通知时刷新，用于搜索结果行的 ★ 已收藏状态
+		favorites: [],
+		downloadBusy: {},
+		downloadStatus: ''
 	}
 
 	constructor(props, context) {
@@ -229,7 +241,7 @@ export default class Sources extends Component {
 		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
 		props.events.subscribe({
 			subscriber: this,
-			event: ["lyricRequest", "ui6Search", "lxPlaySource", "lxSources"]
+			event: ["lyricRequest", "ui6Search", "lxPlaySource", "lxSources", "favPlay", "favDownload"]
 		});
 		this.receive = this.receive.bind(this);
 		this.requestLyric = this.requestLyric.bind(this);
@@ -243,8 +255,39 @@ export default class Sources extends Component {
 		this.onSearchSourceSelect = this.onSearchSourceSelect.bind(this);
 		this.fetchEntitySongs = this.fetchEntitySongs.bind(this);
 		this.playEntity = this.playEntity.bind(this);
+		// Step 3：收藏 / 下载（追加在既有绑定之后，前 13 条顺序不动）
+		this.toggleFavoriteItem = this.toggleFavoriteItem.bind(this);
+		this.onFavStore = this.onFavStore.bind(this);
+		this.downloadItem = this.downloadItem.bind(this);
+		this.resolvePlayUrl = this.resolvePlayUrl.bind(this);
+		this.playFavorite = this.playFavorite.bind(this);
+		this.searchAndPlayFavorite = this.searchAndPlayFavorite.bind(this);
 
 		this.hydrate();
+		this.favUnsub = subscribeFavorites(this.onFavStore);
+		loadFavorites();
+		this.setState({favorites: getFavorites()});
+	}
+
+	componentWillUnmount() {
+		if (this.favUnsub) { this.favUnsub(); this.favUnsub = null; }
+	}
+
+	onFavStore(list) {
+		this.setState({favorites: list || []});
+	}
+
+	toggleFavoriteItem(item) {
+		var self = this;
+		if (!item) return;
+		var wasFav = isFavorite(item);
+		toggleFavorite(item).then(function (ok) {
+			if (!ok) {
+				self.setState({kuwoError: t('fav.failed')});
+				return;
+			}
+			self.logLine(t(wasFav ? 'fav.logRemoved' : 'fav.logAdded', {name: String(item.name || item.title || '')}));
+		});
 	}
 
 	/* ---------------- UI-4 取词（spec/ui4.md §一.3，发起处 = 本文件的取链成功处） ----------------
@@ -380,6 +423,14 @@ export default class Sources extends Component {
 		if (event && event.event === 'lxSources') {
 			var ds = event.data || {};
 			if (ds.from !== this) this.syncFromStorage();
+		}
+		if (event && event.event === 'favPlay') {
+			var fp = event.data || {};
+			this.playFavorite(fp.item, !!fp.enqueue);
+		}
+		if (event && event.event === 'favDownload') {
+			var fd = event.data || {};
+			this.downloadItem(fd.item);
 		}
 	}
 
@@ -955,6 +1006,9 @@ export default class Sources extends Component {
 			<div className="ui6-res-rows" key="ui6-res-rows" data-items={items.length} data-type={type}>
 				{items.map(function (item, index) {
 					var busy = (self.state.kuwoPlayBusy === String(item.uid || item.rid));
+					var rowKey = dlKey(item);
+					var downloading = !!(self.state.downloadBusy && self.state.downloadBusy[rowKey]);
+					var favNow = isFavorite(item);
 					if (type === 'artist') {
 						return (
 							<div className="ui6-res-row ui6-res-artistrow" key={'artist:' + (item.id || index)}>
@@ -1019,6 +1073,14 @@ export default class Sources extends Component {
 								<button className="ui mini basic button" disabled={busy}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playItemBySource(item, true); }}>
 									{t('panel.enqueue')}
+								</button>
+								<button className={'ui mini basic button ui6-fav-btn' + (favNow ? ' active' : '')}
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.toggleFavoriteItem(item); }}>
+									{favNow ? '★ ' + t('fav.added') : '★ ' + t('fav.add')}
+								</button>
+								<button className="ui mini basic button" disabled={downloading}
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.downloadItem(item); }}>
+									{downloading ? t('download.busy') : t('download.button')}
 								</button>
 							</span>
 						</div>
@@ -1531,6 +1593,161 @@ export default class Sources extends Component {
 		});
 	}
 
+	/* ---------------- Step 3：下载 / 收藏点播 ---------------- */
+
+	/* Resolve a row/favorite item to the same play URL the play path uses
+	 * (kuwo direct link wrapped by the relay, or a source platform musicUrl). */
+	resolvePlayUrl(item) {
+		var self = this;
+		return new Promise(function (resolve, reject) {
+			if (!item) { reject(new Error(t('download.noUrl'))); return; }
+			var itemSrc = String(item.source || '');
+			var key = (itemSrc !== '' && itemSrc !== KUWO_SOURCE && SEARCH_SOURCES.indexOf(itemSrc) >= 0)
+				? itemSrc : String(self.state.playSource || '');
+			if (key === '' || key === KUWO_SOURCE) {
+				if (!(Number(item.rid) > 0)) { reject(new Error(t('kw.noPlayableId'))); return; }
+				self.kuwoFetchJson(playUrlTargetUrl(item.rid)).then(function (json) {
+					var link = parsePlayUrlResponse(json);
+					if (!link.ok) {
+						reject(new Error(link.msg !== '' ? link.msg : link.error));
+						return;
+					}
+					resolve(relayTargetUrl(link.url, KUWO_HOMEPAGE, kuwoHeadersJson()));
+				}, function (err) { reject(err); });
+				return;
+			}
+			var record = null;
+			self.usableRecords().forEach(function (rec) {
+				if (record) return;
+				var s = rec.sources ? rec.sources[key] : null;
+				if (!s || !(s.actions instanceof Array) || s.actions.indexOf('musicUrl') < 0) return;
+				record = rec;
+			});
+			if (!record) { reject(new Error(t('sources.noUsableSource'))); return; }
+			var quality = self.state.playQuality || '';
+			if (quality === '') {
+				var qs = record.sources[key].qualitys || [];
+				quality = qs.length ? qs[0] : '';
+			}
+			self.hostRequest(record, 'musicUrl', key, {
+				type: quality,
+				musicInfo: {
+					name: item.name, singer: item.artist, artist: item.artist,
+					title: item.name, album: item.album,
+					duration: item.duration, source: key,
+					hash: key === 'kg' ? String(item.uid || item.musicrid || '') : '',
+					id: String(item.uid || item.musicrid || ''),
+					songmid: key === 'wy' ? String(item.uid || item.musicrid || '') : ''
+				}
+			}).then(function (r) {
+				var target = String((r && r.data && r.data.url) || '');
+				if (target === '') { reject(new Error(t('sources.noUsableSource'))); return; }
+				var viaRelay = record.relay !== false;
+				resolve(viaRelay ? relayTargetUrl(target, record.homepage, record.headersJson) : target);
+			}, function (err) { reject(err); });
+		});
+	}
+
+	downloadItem(item) {
+		var self = this;
+		if (!item) return;
+		var key = dlKey(item);
+		var label = String(item.name || item.title || '');
+		function fail(msg) {
+			self.setState({kuwoError: msg, downloadStatus: ''});
+			self.logLine(msg);
+		}
+		this.setState({kuwoError: ''});
+		fetchDownloadDirs().then(function (cfg) {
+			if (!cfg || !cfg.dirs || cfg.dirs.length === 0) {
+				fail(t('download.needDir'));
+				return;
+			}
+			return self.resolvePlayUrl(item).then(function (url) {
+				if (!url) { fail(t('download.noUrl')); return; }
+				var busy = {};
+				busy[key] = true;
+				self.setState({downloadBusy: busy, downloadStatus: ''});
+				return startDownload({url: url, filename: buildFilename(item, url)}).then(function (resp) {
+					var taskId = resp && resp.task;
+					if (!taskId) {
+						var cleared = {};
+						self.setState({downloadBusy: cleared});
+						fail(t('download.failed', {error: t('download.noTask')}));
+						return;
+					}
+					self.logLine(t('download.started', {name: label}));
+					return waitDownloadTask(taskId).then(function (task) {
+						var done = {};
+						if (task && task.state === 'ok') {
+							var msg = t('download.doneTo', {path: task.path || ''});
+							self.setState({downloadBusy: done, downloadStatus: msg});
+							self.logLine(msg);
+						} else {
+							var emsg = t('download.failed', {error: (task && task.error) ? task.error : t('download.unknown')});
+							self.setState({downloadBusy: done});
+							fail(emsg);
+						}
+					});
+				}, function (err) {
+					var done = {};
+					self.setState({downloadBusy: done});
+					fail(t('download.failed', {error: err && err.message ? err.message : String(err)}));
+				});
+			});
+		}, function (err) {
+			fail(t('download.failed', {error: err && err.message ? err.message : String(err)}));
+		});
+	}
+
+	/* Favorites have no live row state: play from the platform source when
+	 * known, otherwise search the same title and play the first hit. */
+	playFavorite(item, enqueueOnly) {
+		var self = this;
+		if (!item) return;
+		var src = String(item.source || '');
+		var playItem = {
+			name: item.name || item.title || '',
+			artist: item.artist || '',
+			album: item.album || '',
+			duration: Number(item.duration) || 0,
+			rid: item.rid || '',
+			uid: item.rid || '',
+			source: src
+		};
+		if (src !== '' && src !== KUWO_SOURCE && SEARCH_SOURCES.indexOf(src) >= 0) {
+			this.playFromPlatform(playItem, !!enqueueOnly, src);
+			return;
+		}
+		if (Number(item.rid) > 0) {
+			playItem.source = KUWO_SOURCE;
+			this.playItemBySource(playItem, !!enqueueOnly);
+			return;
+		}
+		var name = String(item.name || '').trim();
+		if (name === '') {
+			this.setState({kuwoError: t('fav.noPlayable')});
+			return;
+		}
+		this.searchAndPlayFavorite(name, !!enqueueOnly);
+	}
+
+	searchAndPlayFavorite(name, enqueueOnly) {
+		var self = this;
+		this.kuwoFetchText(searchOldTargetUrl(name, 1, SEARCH_RN, 'music')).then(function (text) {
+			var parsed = parseOldSearchResponse(text, 'music');
+			if (!parsed.ok || parsed.items.length === 0) {
+				self.setState({kuwoError: t('fav.noPlayable')});
+				return;
+			}
+			var first = parsed.items[0];
+			first.source = KUWO_SOURCE;
+			self.playItemBySource(first, !!enqueueOnly);
+		}, function () {
+			self.setState({kuwoError: t('fav.noPlayable')});
+		});
+	}
+
 	/* ---------------- 渲染 ---------------- */
 
 	statusLabel(rec) {
@@ -1735,6 +1952,7 @@ export default class Sources extends Component {
 					</div>
 				) : null}
 				{this.state.playError ? <div className="lx-error">{this.state.playError}</div> : null}
+				{this.state.downloadStatus ? <div className="ui6-dl-status">{this.state.downloadStatus}</div> : null}
 				{this.state.kuwoFiltered > 0 ?
 					<div className="ui6-res-filtered">{t('kuwo.filteredPaid', {count: this.state.kuwoFiltered})}</div> : null}
 				{isKuwo ? this.renderKuwo() :

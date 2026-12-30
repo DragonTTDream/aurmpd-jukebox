@@ -2522,7 +2522,8 @@ body {
 	.ui6-app[data-view="local"] .ui6-panel,
 	.ui6-app[data-view="playlists"] .ui6-panel,
 	.ui6-app[data-view="artists"] .ui6-panel,
-	.ui6-app[data-view="charts"] .ui6-panel {
+	.ui6-app[data-view="charts"] .ui6-panel,
+	.ui6-app[data-view="favorites"] .ui6-panel {
 		display: none;
 	}
 	/* P1：中列列表撑满可用高度（flex 列布局 + 内部滚动，不再写死 560/300/340 上限） */
@@ -2609,5 +2610,129 @@ body {
 	.ui6-main {
 		grid-template-columns: 200px minmax(0, 1fr) minmax(360px, 480px);
 		max-width: 1760px;
+	}
+}
+
+/* ---------------- Step 3: download dirs / favorites / download status ---------------- */
+.dl-dirs-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-bottom: 8px;
+}
+.dl-dir-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #1b1f24;
+	min-width: 0;
+	box-sizing: border-box;
+}
+.dl-dir-path {
+	flex: 1 1 200px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: #e8eaed;
+	font-size: 13px;
+}
+.dl-dir-default {
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: rgba(74, 158, 255, .18);
+	color: #4a9eff;
+	font-size: 12px;
+}
+.dl-dir-add {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.dl-dir-add input {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+.dl-dir-hint {
+	color: #9aa4ae;
+	font-size: 12px;
+	margin-top: 4px;
+}
+.dl-dir-error {
+	margin-top: 6px;
+}
+.dl-dirs-empty {
+	color: #9aa4ae;
+	font-size: 12px;
+}
+.ui6-dl-status {
+	color: #7fd07f;
+	font-size: 12px;
+	margin-top: 6px;
+	word-break: break-all;
+}
+.ui6-dl-error {
+	color: #ff8080;
+	font-size: 12px;
+	margin-top: 6px;
+	word-break: break-all;
+}
+.ui6-fav-btn.active {
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+.ui6-fav-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.ui6-fav-row {
+	display: grid;
+	grid-template-columns: 28px minmax(0, 1fr) 140px 56px 70px 230px;
+	gap: 8px;
+	align-items: center;
+	padding: 6px 8px;
+	border-bottom: 1px solid #2f3640;
+	font-size: 13px;
+	min-width: 0;
+	box-sizing: border-box;
+}
+.ui6-fav-name,
+.ui6-fav-artist {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.ui6-fav-ops {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	justify-content: flex-end;
+}
+.ui6-fav-empty {
+	color: #9aa4ae;
+	font-size: 13px;
+	padding: 10px 4px;
+}
+.ui6-q-ops {
+	flex-wrap: wrap;
+}
+@media screen and (max-width: 767px) {
+	.ui6-fav-row {
+		grid-template-columns: 24px minmax(0, 1fr) 54px;
+	}
+	.ui6-fav-artist,
+	.ui6-fav-src {
+		display: none;
+	}
+	.ui6-fav-ops {
+		grid-column: 1 / -1;
+		justify-content: flex-start;
 	}
 }

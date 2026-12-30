@@ -23,6 +23,22 @@ static const char *s_listen_on = "0.0.0.0:8600";
 static int s_debug_level = MG_LL_INFO; //MG_LL_NONE, MG_LL_ERROR, MG_LL_INFO, MG_LL_DEBUG, MG_LL_VERBOSE
 static const char *s_root_dir = "./htdocs";
 
+/* Local listening port (-p parsed value, default 8600). The download handler rewrites
+ * same-origin relative URLs to http://127.0.0.1:<port><path> with this value. */
+int http_local_port(void) {
+    const char *listen = s_listen_on;
+    const char *colon = NULL;
+    for (const char *p = listen; *p != '\0'; ++p) {
+        if (*p == ':') colon = p;
+    }
+    int port = 0;
+    if (colon != NULL) {
+        for (const char *p = colon + 1; *p >= '0' && *p <= '9'; ++p)
+            port = port * 10 + (*p - '0');
+    }
+    return port > 0 ? port : 8600;
+}
+
 // 退出标志：被信号处理器、主循环和多个工作线程读写。
 // 必须是 volatile，否则 -O3 下编译器会把读取优化到寄存器里，
 // 导致其它线程写的 1 永远读不到 —— 实测表现为「收到 CLOSE 却不退出，

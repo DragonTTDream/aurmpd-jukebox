@@ -11,7 +11,8 @@ import ArtistList from './browser'
 import {ImageViewer} from './common'
 import Settings from './settings'
 import Sources from './sources'
-import {ArrayDeleteElement} from '../util'
+import {ArrayDeleteElement, SecondsToTime} from '../util'
+import {getFavorites, subscribeFavorites, loadFavorites, removeFavorite} from './favStore'
 import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
 
 /*
@@ -36,7 +37,7 @@ const MPD_PORT = 6600;
 const JUKEBOX_PORT = 8600;
 
 // 导航条目（参考面板 1 左列导航列表，逐字六条）
-const NAV_ITEMS = ['online', 'local', 'playlists', 'charts', 'artists', 'queue'];
+const NAV_ITEMS = ['online', 'local', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
 
 export default class App extends Component {
 
@@ -179,6 +180,11 @@ export default class App extends Component {
 				</div>
 				{settings}
 			</div>;
+		} else if (view === 'favorites') {
+			extra = <div className="ui6-card ui6-main-card ui6-fav-card" data-ui6-view="favorites">
+				<div className="ui6-card-head">{t('panel.favoritesTitle')}</div>
+				<FavoritesView events={this.events} />
+			</div>;
 		}
 		// TODO(未取证)：排行榜 / 歌手 两个导航条目对应的数据源未取证（Subsonic 未配置时整块不渲染），
 		// 本批只做「打开在线曲库卡片」，不自创排行榜/歌手界面。
@@ -243,6 +249,80 @@ class NavCard extends Component {
 				<div className="ui6-card-head">{t('panel.navTitle')}</div>
 				<div className="ui6-nav-list">{items}</div>
 				{/* D6（spec/ui6b.md §一 D6，证据 app.js:193）：左栏不再出现版本号；全站版本号只留底部条右侧一处 */}
+			</div>
+		);
+	}
+}
+
+/**
+* 收藏夹视图（Step 3）：列表来自 /api/favorites（服务端共享）。
+* 每行：序号 / 歌名 / 歌手 / 时长 / 来源 + 播放 / 加入队列 / 下载 / 删除。
+* 播放与下载经事件交给 Sources（取链能力在那边），删除直接写回服务端。
+*/
+class FavoritesView extends Component {
+	constructor(props, context) {
+		super(props, context);
+		this.state = {items: getFavorites(), error: ''};
+		this.onFav = this.onFav.bind(this);
+	}
+
+	componentDidMount() {
+		this.unsub = subscribeFavorites(this.onFav);
+		loadFavorites();
+		this.setState({items: getFavorites()});
+	}
+
+	componentWillUnmount() {
+		if (this.unsub) { this.unsub(); this.unsub = null; }
+	}
+
+	onFav(list) {
+		this.setState({items: list || []});
+	}
+
+	play(item, enqueue) {
+		if (this.props.events) this.props.events.publish({event: 'favPlay', data: {item: item, enqueue: !!enqueue}});
+	}
+
+	download(item) {
+		if (this.props.events) this.props.events.publish({event: 'favDownload', data: {item: item}});
+	}
+
+	remove(item) {
+		var self = this;
+		removeFavorite(item.id).then(function (ok) {
+			if (!ok) self.setState({error: t('fav.failed')});
+		});
+	}
+
+	render() {
+		var self = this;
+		var items = Array.isArray(this.state.items) ? this.state.items : [];
+		var rows = items.map(function (item, index) {
+			return (
+				<div className="ui6-fav-row" key={item.id || index}>
+					<span className="ui6-fav-idx">{index + 1}</span>
+					<span className="ui6-fav-name" title={item.name}>{item.name}</span>
+					<span className="ui6-fav-artist" title={item.artist}>{item.artist}</span>
+					<span className="ui6-fav-dur">{SecondsToTime(Number(item.duration) || 0)}</span>
+					<span className="ui6-fav-src">{item.source || '-'}</span>
+					<span className="ui6-fav-ops">
+						<button className="ui mini primary button"
+							onClick={function () { self.play(item, false); }}>{t('nowplaying.play')}</button>
+						<button className="ui mini basic button"
+							onClick={function () { self.play(item, true); }}>{t('panel.enqueue')}</button>
+						<button className="ui mini basic button"
+							onClick={function () { self.download(item); }}>{t('download.button')}</button>
+						<button className="ui mini basic red button"
+							onClick={function () { self.remove(item); }}>{t('fav.remove')}</button>
+					</span>
+				</div>
+			);
+		});
+		return (
+			<div className="ui6-fav-list" data-count={items.length}>
+				{this.state.error ? <div className="lx-error">{this.state.error}</div> : null}
+				{rows.length === 0 ? <div className="ui6-fav-empty">{t('fav.empty')}</div> : rows}
 			</div>
 		);
 	}

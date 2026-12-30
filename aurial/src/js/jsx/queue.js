@@ -5,6 +5,21 @@ import TrackList from './tracklist'
 import {SecondsToTime} from '../util'
 import {t} from '../i18n'
 import {isOnline, qualityKey, uriOf} from './nowplaying'
+import {isFavorite, toggleFavorite, subscribeFavorites, loadFavorites, getFavorites} from './favStore'
+import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
+
+/* Queue rows carry no platform id; keep title/artist/album/duration so the
+ * favorite can be replayed by searching the same title when needed. */
+function favItemOf(track) {
+	return {
+		name: track.title || track.name || '',
+		artist: track.artist || '',
+		album: track.album || '',
+		duration: Number(track.duration) || 0,
+		rid: track.rid || track.uid || track.musicrid || '',
+		source: track.source || 'kuwo'
+	};
+}
 
 /*
  * UI-6：队列进中列卡片「播放队列」（简报 §1 行 4 / 3b 三栏焦点型）。
@@ -17,10 +32,96 @@ import {isOnline, qualityKey, uriOf} from './nowplaying'
 export default class PlayerQueue extends Component {
 	state = {
 		queue: null,
-		sid: null
+		sid: null,
+		favorites: [],
+		dlRunning: false,
+		dlStatus: '',
+		dlError: ''
 	}
 	componentDidMount(){
 		this.props.events.publish({event:"playerEnqueued"})
+		this.unsubFav = subscribeFavorites(this.onFav);
+		loadFavorites();
+		this.setState({favorites: getFavorites()});
+	}
+	componentWillUnmount(){
+		if (this.unsubFav) { this.unsubFav(); this.unsubFav = null; }
+	}
+	onFav(list) {
+		this.setState({favorites: list || []});
+	}
+	toggleFav(track) {
+		var self = this;
+		var item = favItemOf(track);
+		var wasFav = isFavorite(item);
+		toggleFavorite(item).then(function (ok) {
+			if (!ok) self.setState({dlError: t('fav.failed')});
+		});
+	}
+	/* Batch download: queue entries, at most two curl tasks in flight at once. */
+	downloadQueue() {
+		var self = this;
+		var queue = Array.isArray(this.state.queue) ? this.state.queue : [];
+		if (queue.length === 0) return;
+		var list = queue.slice();
+		this.setState({dlError: '', dlStatus: '', dlRunning: true});
+		fetchDownloadDirs().then(function (cfg) {
+			if (!cfg || !cfg.dirs || cfg.dirs.length === 0) {
+				self.setState({dlRunning: false, dlError: t('download.needDir')});
+				return;
+			}
+			var idx = 0, active = 0, okCount = 0, failCount = 0, lastPath = '', lastErr = '';
+			function finish() {
+				if (active !== 0 || idx < list.length) return;
+				var summary = t('download.batchDone', {ok: okCount, failed: failCount});
+				var text = lastPath ? (t('download.doneTo', {path: lastPath}) + ' · ' + summary) : summary;
+				self.setState({
+					dlRunning: false,
+					dlStatus: text,
+					dlError: failCount > 0 ? t('download.failed', {error: lastErr || t('download.unknown')}) : ''
+				});
+			}
+			function launch(track) {
+				active++;
+				var url = String((track && track.url) || '');
+				if (url === '' || !/^(https?:)?\//i.test(url)) {
+					active--; failCount++; lastErr = t('download.noUrl');
+					next();
+					return;
+				}
+				startDownload({
+					url: url,
+					filename: buildFilename({name: track.title, artist: track.artist}, url)
+				}).then(function (resp) {
+					return waitDownloadTask(resp && resp.task).then(function (task) {
+						if (task && task.state === 'ok') {
+							okCount++;
+							if (task.path) lastPath = task.path;
+						} else {
+							failCount++;
+							lastErr = (task && task.error) ? task.error : t('download.unknown');
+						}
+					});
+				}, function (err) {
+					failCount++;
+					lastErr = err && err.message ? err.message : String(err);
+				}).then(function () {
+					active--;
+					self.setState({dlStatus: t('download.batchProgress', {done: okCount + failCount, total: list.length})});
+					next();
+				});
+			}
+			function next() {
+				while (active < 2 && idx < list.length) {
+					launch(list[idx++]);
+				}
+				finish();
+			}
+			self.setState({dlStatus: t('download.batchProgress', {done: 0, total: list.length})});
+			next();
+		}, function (err) {
+			self.setState({dlRunning: false, dlError: t('download.failed', {error: err && err.message ? err.message : String(err)})});
+		});
 	}
 	constructor(props, context) {
 		super(props, context);
@@ -33,6 +134,9 @@ export default class PlayerQueue extends Component {
 		this.playlist = this.playlist.bind(this);
 		this.onRowClick = this.onRowClick.bind(this);
 		this.removeTrack = this.removeTrack.bind(this);
+		this.onFav = this.onFav.bind(this);
+		this.toggleFav = this.toggleFav.bind(this);
+		this.downloadQueue = this.downloadQueue.bind(this);
 	}
 
 	/** 队列数量广播给工具栏（只在数量变化时发，避免每帧 mpdstatus 触发上层重渲染） */
@@ -128,6 +232,10 @@ export default class PlayerQueue extends Component {
 							onClick={(e) => { if (e && e.stopPropagation) e.stopPropagation(); this.onRowClick(track); }}>
 							{t('nowplaying.play')}
 						</button>
+						<button className={'ui mini basic button ui6-fav-btn' + (isFavorite(favItemOf(track)) ? ' active' : '')}
+							onClick={(e) => { if (e && e.stopPropagation) e.stopPropagation(); this.toggleFav(track); }}>
+							{isFavorite(favItemOf(track)) ? '★ ' + t('fav.added') : '★ ' + t('fav.add')}
+						</button>
 						<button className="ui mini basic button" title={t('panel.col.action')}
 							onClick={(e) => { if (e && e.stopPropagation) e.stopPropagation(); this.removeTrack(track); }}>
 							✕
@@ -163,8 +271,14 @@ export default class PlayerQueue extends Component {
 						<button className="ui mini basic button" onClick={this.playlist}>
 							<i className="list icon"></i> {t('selection.addToPlaylist')}
 						</button>
+						<button className="ui mini basic button ui6-dl-queue-btn" disabled={this.state.dlRunning}
+							onClick={this.downloadQueue}>
+							<i className="download icon"></i> {this.state.dlRunning ? t('download.busy') : t('download.queue')}
+						</button>
 					</div>
 				) : null}
+				{this.state.dlError ? <div className="ui6-dl-error">{this.state.dlError}</div> : null}
+				{this.state.dlStatus ? <div className="ui6-dl-status">{this.state.dlStatus}</div> : null}
 			</div>
 		);
 	}

@@ -7,6 +7,8 @@ import {Prompt} from './common'
 import {t, getLanguage, setLanguage, languages} from '../i18n'
 // G3 代流基址：键与默认值字符串由 sources.js 定义（基址只存 localStorage，代码逻辑不写死地址）
 import {RELAY_KEY, RELAY_DEFAULT_BASE} from './sources'
+// Step 3：下载目录（服务端 .mpd/aurmpd-download-dirs.json，跨设备共享）
+import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
 // 自动启停开关通过它接收 {"type":"autostart", ...} 回包
 import {sendCommand} from '../mpdws'
@@ -38,7 +40,12 @@ export default class Settings extends Component {
 		audioCanSet: false,
 		audioCurrent: '',
 		audioDevices: [],
-		audioPending: false
+		audioPending: false,
+		// Step 3：下载目录（服务端保存，多设备共享）
+		downloadDirs: [],
+		downloadDefault: '',
+		newDir: '',
+		dirError: ''
 	};
 
 	constructor(props, context) {
@@ -56,6 +63,13 @@ export default class Settings extends Component {
 		this.changeAudioDevice = this.changeAudioDevice.bind(this);
 		this.refreshAudio = this.refreshAudio.bind(this);
 		this.applyAudioDevice = this.applyAudioDevice.bind(this);
+		// Step 3：下载目录
+		this.loadDownloadDirs = this.loadDownloadDirs.bind(this);
+		this.onNewDirInput = this.onNewDirInput.bind(this);
+		this.addDownloadDir = this.addDownloadDir.bind(this);
+		this.setDefaultDir = this.setDefaultDir.bind(this);
+		this.removeDownloadDir = this.removeDownloadDir.bind(this);
+		this.persistDownloadDirs = this.persistDownloadDirs.bind(this);
 
 		props.events.subscribe({
 			subscriber: this,
@@ -68,6 +82,7 @@ export default class Settings extends Component {
 		// 再在每次点开设置标签时重查，保证看到的是服务端当前值
 		this.queryAutostart();
 		this.queryAudioDevices();
+		this.loadDownloadDirs();
 		this.autostartTab = document.querySelector('a.item[data-tab="settings"]');
 		if (this.autostartTab) {
 			this.autostartTabHandler = () => { this.queryAutostart(); this.queryAudioDevices(); };
@@ -313,6 +328,71 @@ export default class Settings extends Component {
 		this.setState({testState: TEST_UNTESTED});
 	}
 
+	/* ---------------- Step 3：下载目录（服务端保存，改动即 POST） ---------------- */
+
+	loadDownloadDirs() {
+		var self = this;
+		fetchDownloadDirs().then(function (cfg) {
+			self.setState({
+				downloadDirs: cfg.dirs || [],
+				downloadDefault: cfg.default || '',
+				dirError: ''
+			});
+		}, function (err) {
+			self.setState({dirError: t('download.dirsLoadFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
+	onNewDirInput(e) {
+		this.setState({newDir: e.target.value, dirError: ''});
+	}
+
+	persistDownloadDirs(dirs, def) {
+		var self = this;
+		this.setState({dirError: ''});
+		return saveDownloadDirs({dirs: dirs, default: def}).then(function () {
+			self.setState({downloadDirs: dirs, downloadDefault: def});
+			return true;
+		}, function (err) {
+			self.setState({dirError: t('download.dirsSaveFailed', {error: err && err.message ? err.message : String(err)})});
+			return false;
+		});
+	}
+
+	addDownloadDir() {
+		var path = String(this.state.newDir || '').trim();
+		if (path === '') {
+			this.setState({dirError: t('download.dirEmpty')});
+			return;
+		}
+		var dirs = (this.state.downloadDirs || []).slice();
+		var dup = false;
+		for (var i = 0; i < dirs.length; i++) {
+			if (dirs[i] && dirs[i].path === path) { dup = true; break; }
+		}
+		if (dup) {
+			this.setState({dirError: t('download.dirDup')});
+			return;
+		}
+		var id = 'd' + Date.now().toString(36) + Math.floor(Math.random() * 1000);
+		dirs.push({id: id, path: path});
+		var def = this.state.downloadDefault || path;
+		this.setState({newDir: ''});
+		this.persistDownloadDirs(dirs, def);
+	}
+
+	setDefaultDir(path) {
+		if (!path || path === this.state.downloadDefault) return;
+		this.persistDownloadDirs((this.state.downloadDirs || []).slice(), path);
+	}
+
+	removeDownloadDir(path) {
+		var dirs = (this.state.downloadDirs || []).filter(function (d) { return d && d.path !== path; });
+		var def = this.state.downloadDefault;
+		if (def === path) def = dirs.length ? dirs[0].path : '';
+		this.persistDownloadDirs(dirs, def);
+	}
+
 	render() {
 		var testIcon = "circle thin";
 		switch (this.state.testState) {
@@ -406,6 +486,39 @@ export default class Settings extends Component {
 							)}
 						</div>
 					) : null}
+
+					{/* Step 3：下载目录（可保存多个，默认目录可改；改动即 POST /api/download/dirs） */}
+					<h3 className="ui dividing header">{t('settings.downloadDirs')}</h3>
+					<div className="field dl-dirs-field">
+						<div className="dl-dirs-list">
+							{(this.state.downloadDirs || []).length === 0 ? (
+								<div className="dl-dirs-empty">{t('settings.downloadDirsEmpty')}</div>
+							) : (this.state.downloadDirs || []).map(function (d) {
+								var isDef = d.path === this.state.downloadDefault;
+								return (
+									<div className="dl-dir-row" key={d.id || d.path}>
+										<span className="dl-dir-path" title={d.path}>{d.path}</span>
+										{isDef ? <span className="dl-dir-default">{t('settings.downloadDefaultTag')}</span> : (
+											<button className="ui mini basic button dl-dir-setdef" type="button"
+												onClick={function () { this.setDefaultDir(d.path); }.bind(this)}>{t('settings.downloadSetDefault')}</button>
+										)}
+										<button className="ui mini basic red button dl-dir-del" type="button"
+											onClick={function () { this.removeDownloadDir(d.path); }.bind(this)}>{t('settings.downloadDelete')}</button>
+									</div>
+								);
+							}.bind(this))}
+						</div>
+						<div className="dl-dir-add">
+							<input name="newDownloadDir" type="text" placeholder={t('settings.downloadDirPlaceholder')}
+								value={this.state.newDir} onInput={this.onNewDirInput} />
+							<button className="ui mini blue button dl-dir-add-btn" type="button"
+								onClick={this.addDownloadDir}>{t('settings.downloadAdd')}</button>
+						</div>
+						<div className="dl-dir-hint">{t('settings.downloadDirHint')}</div>
+						{this.state.dirError ? (
+							<div className="ui pointing label dl-dir-error">{this.state.dirError}</div>
+						) : null}
+					</div>
 
 					{/* G3 代流基址：输入框形状与上面的 Subsonic 地址逐字一致；
 					    在线直链播放前会被改写成 `<基址>?u=<编码后的直链>&h=<base64 头>`，
