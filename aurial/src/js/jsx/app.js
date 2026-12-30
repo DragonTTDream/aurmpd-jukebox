@@ -49,14 +49,16 @@ export default class App extends Component {
 			lang: getLanguage(),
 			view: 'nowplaying',
 			panelTab: 'queue',
-			drawer: false
+			drawer: false,
+			queueFilter: '',
+			queueLength: 0
 		}
 
 		this.events = new Events();
 
 		this.events.subscribe({
 			subscriber: this,
-			event: ["appSettings"]
+			event: ["appSettings", "ui6QueueInfo"]
 		});
 
 		// re-render the whole tree (and refresh <title>/lang) on a language switch
@@ -65,6 +67,8 @@ export default class App extends Component {
 		this.nav = this.nav.bind(this);
 		this.closeDrawer = this.closeDrawer.bind(this);
 		this.setPanelTab = this.setPanelTab.bind(this);
+		this.onQueueFilterInput = this.onQueueFilterInput.bind(this);
+		this.clearQueue = this.clearQueue.bind(this);
 	}
 
 	componentDidMount() {
@@ -93,6 +97,9 @@ export default class App extends Component {
 				trackBuffer: event.data.trackBuffer
 			});
 		}
+		if (event.event === "ui6QueueInfo") {
+			this.setState({queueLength: Math.max(0, Math.floor(Number(event.data && event.data.count) || 0))});
+		}
 	}
 
 	/**
@@ -109,9 +116,20 @@ export default class App extends Component {
 		if (this.state.drawer) this.setState({drawer: false});
 	}
 
-	/* 方案 B：播放队列与搜索结果合并到同一位置，由居中的双标题切换（queue / results） */
+	/* 方案 B：播放队列与搜索结果合并到同一位置，由工具栏左的双标题切换（queue / results） */
 	setPanelTab(tab) {
 		if (tab === 'queue' || tab === 'results') this.setState({panelTab: tab});
+	}
+
+	/* 3b：中列工具栏右侧的队列筛选输入框（只影响显示，不改队列本身） */
+	onQueueFilterInput(e) {
+		this.setState({queueFilter: e.target.value});
+	}
+
+	/* 3b：工具栏「清空」沿用队列卡现有 clear 逻辑（playerEnqueue REPLACE []） */
+	clearQueue() {
+		this.events.publish({event: "playerEnqueue", data: {action: "REPLACE", tracks: []}});
+		this.setState({queueLength: 0});
 	}
 
 	render() {
@@ -121,7 +139,7 @@ export default class App extends Component {
 		var nowplaying = <NowPlaying subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var selection = <Selection subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var playlists = <PlaylistManager subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
-		var queue = <PlayerQueue subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
+		var queue = <PlayerQueue subsonic={this.state.subsonic} events={this.events} iconSize="20" filter={this.state.queueFilter} />;
 
 		var artistList = <ArtistList subsonic={this.state.subsonic} events={this.events} iconSize="30" />;
 
@@ -132,7 +150,7 @@ export default class App extends Component {
 		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
 
 		var messages = <Messages events={this.events} />;
-		var playbar = <PlaybackBar events={this.events} />;
+		var playbar = <PlaybackBar events={this.events} subsonic={this.state.subsonic} />;
 		var output = <OutputStatus events={this.events} />;
 
 		var view = this.state.view;
@@ -170,13 +188,25 @@ export default class App extends Component {
 				<ImageViewer title={t('imageViewer.title')} events={this.events} />
 				{player}
 				<div className="ui6-main">
-					{nowplaying}
+					<div className="ui6-side" data-ui6="side">
+						{nowplaying}
+					</div>
 					<div className="ui6-panel" data-ui6="panel">
 						<div className="ui6-panel-tabs" data-ui6="panel-tabs">
-							<button className={"ui6-panel-tab" + (this.state.panelTab === 'queue' ? ' active' : '')}
-								data-panel-tab="queue" onClick={() => this.setPanelTab('queue')}>{t('panel.tabQueue')}</button>
-							<button className={"ui6-panel-tab" + (this.state.panelTab === 'results' ? ' active' : '')}
-								data-panel-tab="results" onClick={() => this.setPanelTab('results')}>{t('panel.tabResults')}</button>
+							<div className="ui6-panel-tabset">
+								<button className={"ui6-panel-tab" + (this.state.panelTab === 'queue' ? ' active' : '')}
+									data-panel-tab="queue" onClick={() => this.setPanelTab('queue')}>{t('panel.tabQueue')}</button>
+								<button className={"ui6-panel-tab" + (this.state.panelTab === 'results' ? ' active' : '')}
+									data-panel-tab="results" onClick={() => this.setPanelTab('results')}>{t('panel.tabResults')}</button>
+							</div>
+							{this.state.panelTab === 'queue' ? (
+								<div className="ui6-panel-tools">
+									<input className="ui6-q-filter" type="text" placeholder={t('panel.queueFilter')}
+										value={this.state.queueFilter} onInput={this.onQueueFilterInput} />
+									<span className="ui6-q-count">{t('panel.queueCount', {count: this.state.queueLength})}</span>
+									<button className="ui mini basic button" onClick={this.clearQueue}>{t('panel.queueClear')}</button>
+								</div>
+							) : null}
 						</div>
 						{this.state.panelTab === 'results' ? sourcesResults : queue}
 					</div>

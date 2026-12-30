@@ -382,20 +382,26 @@ export class PlaybackBar extends Component {
 		var playing = this.state.playing;
 		var stateCode = mpds ? mpds.state : 1;
 		var hasQueue = this.state.queueLen > 0;
-		var meta = null;
-		if (playing != null) {
-			meta = String(playing.title || playing.url || '') + ' — ' + String(playing.artist || '');
+		var title = playing != null ? String(playing.title || playing.url || '') : t('player.nothingPlaying');
+		var artist = playing != null ? String(playing.artist || '') : '';
+		var cover = null;
+		if (playing != null && playing.coverArt && this.props.subsonic) {
+			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={48} events={this.props.events} />;
 		}
 		return (
 			<div className="ui6-playbar" data-ui6="playbar" data-state={stateCode} data-queue={this.state.queueLen}>
+				<div className="ui6-pb-cover" data-has-track={playing != null ? "1" : "0"}>
+					{cover != null ? cover : <span className="ui6-pb-cover-ph"><i className="music icon"></i></span>}
+				</div>
+				<div className="ui6-pb-meta" data-has-track={playing != null ? "1" : "0"}>
+					<span className="ui6-pb-title">{title}</span>
+					{artist !== '' ? <span className="ui6-pb-artist">{artist}</span> : null}
+				</div>
 				<div className="ui6-pb-btns">
 					<PlayerPriorButton key="prior" events={this.props.events} label={t('nowplaying.previous')} />
 					<PlayerPlayToggleButton key="play" events={this.props.events}
 						label={t(stateCode == 2 ? 'nowplaying.pause' : 'nowplaying.play')} />
 					<PlayerNextButton key="next" events={this.props.events} label={t('nowplaying.next')} />
-				</div>
-				<div className="ui6-pb-meta" data-has-track={playing != null ? "1" : "0"}>
-					{meta != null ? meta : t('player.nothingPlaying')}
 				</div>
 				<PlayerProgress key="progress" events={this.props.events} playing={playing} withTime={true} />
 				{/* D1（spec/ui6b.md §一 D1，证据 player.js:393）：控制条上的音量题字删除，
@@ -660,7 +666,7 @@ class PlayerVolume extends Component {
 		);
 	}}
 
-class PlayerPlayToggleButton extends Component {
+export class PlayerPlayToggleButton extends Component {
 	state = {
 		paused: false,
 		playing: false,
@@ -780,7 +786,7 @@ export class PlayerStopButton extends Component {
 	}
 }
 
-class PlayerNextButton extends Component {
+export class PlayerNextButton extends Component {
 	state = {
 		enabled: false
 	}
@@ -827,7 +833,7 @@ class PlayerNextButton extends Component {
 	}
 }
 
-class PlayerPriorButton extends Component {
+export class PlayerPriorButton extends Component {
 	state = {
 		enabled: false
 	}

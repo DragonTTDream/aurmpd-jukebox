@@ -163,7 +163,9 @@ export default class Sources extends Component {
 		kuwoItems: [],
 		kuwoBusy: false,
 		kuwoPlayBusy: '',  // 正在取链播放的 rid
-		kuwoError: ''
+		kuwoError: '',
+		// 检索类型（2026-12-30：老搜索接口 ft=music|artist|album|playlist 全 200）
+		searchType: 'music'
 	}
 
 	constructor(props, context) {
@@ -203,6 +205,11 @@ export default class Sources extends Component {
 		this.receive = this.receive.bind(this);
 		this.requestLyric = this.requestLyric.bind(this);
 		this.onLyricRequest = this.onLyricRequest.bind(this);
+		// 2026-12-30：检索类型页签与点歌来源真实取链（追加在既有绑定之后，前 13 条顺序不动）
+		this.onSearchType = this.onSearchType.bind(this);
+		this.playItemBySource = this.playItemBySource.bind(this);
+		this.playFromPlatform = this.playFromPlatform.bind(this);
+		this.searchSongFor = this.searchSongFor.bind(this);
 
 		this.hydrate();
 	}
@@ -345,6 +352,127 @@ export default class Sources extends Component {
 	 *   只做酷我一家。
 	 */
 
+	/** 检索类型页签：切换即以当前关键词重搜，页码回 1（旧接口 ft 类型） */
+	onSearchType(type) {
+		var self = this;
+		var next = String(type || 'music');
+		if (next === this.state.searchType) return;
+		this.setState({searchType: next, kuwoPn: 1, kuwoItems: [], kuwoTotal: null, kuwoError: ''}, function () {
+			if (String(self.state.playSong || '').trim() !== '') self.kuwoSearch(1);
+		});
+	}
+
+	/** 按行内「搜单曲」按钮：把名字填进搜索框并切回单曲类型重搜 */
+	searchSongFor(name) {
+		var self = this;
+		var keyword = String(name || '').trim();
+		if (keyword === '') return;
+		this.setState({playSong: keyword, searchType: 'music', kuwoPn: 1}, function () {
+			self.kuwoSearch(1);
+		});
+	}
+
+	/** 单曲结果行的〔点播｜入队〕分派：内置酷我直连走 kuwoPlayItem，导入源平台键走真实取链 */
+	playItemBySource(item, enqueueOnly) {
+		if (!item) return;
+		if (this.state.playSource === KUWO_SOURCE) {
+			this.kuwoPlayItem(item, enqueueOnly);
+			return;
+		}
+		this.playFromPlatform(item, enqueueOnly);
+	}
+
+	/** 导入源平台取链：usableRecords 里找声明该 key 且 actions 含 musicUrl 的 record → hostRequest → relay → 入队/播放 */
+	playFromPlatform(item, enqueueOnly) {
+		var self = this;
+		var key = String(this.state.playSource || '');
+		if (key === '') {
+			this.setState({kuwoError: t('sources.noUsableSource')});
+			return;
+		}
+		var record = null;
+		this.usableRecords().forEach(function (rec) {
+			if (record) return;
+			var s = rec.sources ? rec.sources[key] : null;
+			if (!s || !(s.actions instanceof Array) || s.actions.indexOf('musicUrl') < 0) return;
+			record = rec;
+		});
+		if (!record) {
+			var noSrc = t('sources.noUsableSource');
+			this.setState({kuwoError: noSrc});
+			this.logLine(noSrc);
+			return;
+		}
+		var quality = this.state.playQuality || '';
+		if (quality === '') {
+			var qs = record.sources[key].qualitys || [];
+			quality = qs.length ? qs[0] : '';
+		}
+		this.setState({kuwoPlayBusy: String(item.rid), kuwoError: ''});
+		this.hostRequest(record, 'musicUrl', key, {
+			type: quality,
+			musicInfo: {
+				name: item.name, singer: item.artist, album: item.album,
+				duration: item.duration, source: key
+			}
+		}).then(function (r) {
+			var target = String((r && r.data && r.data.url) || '');
+			if (target === '') {
+				var emptyText = t('sources.sourcePlayFailed', {error: t('sources.noUsableSource')});
+				self.setState({kuwoPlayBusy: '', kuwoError: emptyText});
+				self.logLine(emptyText);
+				return;
+			}
+			var viaRelay = record.relay !== false;
+			var playUrl = viaRelay ? relayTargetUrl(target, record.homepage, record.headersJson) : target;
+			var tracks = [{
+				artist: item.artist || '', album: item.album || '',
+				title: item.name !== '' ? item.name : item.rawName, url: playUrl
+			}];
+			if (self.props.events) self.props.events.publish({
+				event: 'lxOnlineMeta', data: {url: playUrl, target: target, source: key, quality: quality}
+			});
+			if (enqueueOnly) {
+				if (self.props.events) self.props.events.publish({event: 'playerEnqueue', data: {action: 'ADD', tracks: tracks}});
+				self.setState({kuwoPlayBusy: '', kuwoError: ''});
+				self.logLine(t('kuwo.enqueueOk', {name: item.name}));
+				return;
+			}
+			return self.postAddPlay(tracks).then(function (response) {
+				self.setState({kuwoPlayBusy: ''});
+				if (!response.ok) {
+					var failText = t('sources.playFailed', {error: t('errors.httpFailed', {status: response.status})});
+					self.setState({kuwoError: failText});
+					self.logLine(failText);
+					return;
+				}
+				var via = viaRelay ? t('sources.viaRelay') : t('sources.viaDirect');
+				self.logLine(t('sources.playOk', {url: target.substring(0, 80), via: via}));
+				self.requestLyric(record, key, quality, {
+					name: item.name, song: item.name, singer: item.artist, duration: 0,
+					url: playUrl, target: target
+				});
+			});
+		}, function (err) {
+			var msg = err && err.message ? err.message : String(err);
+			var failText = t('sources.sourcePlayFailed', {error: msg});
+			self.setState({kuwoPlayBusy: '', kuwoError: failText});
+			self.logLine(failText);
+		});
+	}
+
+	/** 现成点歌链路 POST /api/queue/add/play（端点与请求体形状逐字保留；全文件唯一一处该端点 fetch） */
+	postAddPlay(tracks) {
+		return fetch('/api/queue/add/play', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'Accept': 'application/json',
+			},
+			body: JSON.stringify(tracks)
+		});
+	}
+
 	// 注入头（kw.js 常量逐字两键）→ 代流的 h（base64，走 G3 的 b64Json，中文按 UTF-8 字节上线）
 	kuwoHeadersB64() {
 		return b64Json({ 'Referer': KUWO_REFERER, 'User-Agent': KUWO_USER_AGENT });
@@ -379,8 +507,9 @@ export default class Sources extends Component {
 			return;
 		}
 		this.setState({kuwoBusy: true, kuwoError: '', kuwoPn: page});
-		this.kuwoFetchText(searchOldTargetUrl(keyword, page, SEARCH_RN)).then(function (text) {
-			var parsed = parseOldSearchResponse(text);
+		var type = this.state.searchType || 'music';
+		this.kuwoFetchText(searchOldTargetUrl(keyword, page, SEARCH_RN, type)).then(function (text) {
+			var parsed = parseOldSearchResponse(text, type);
 			if (!parsed.ok) {
 				// 平台返回的 msg 原样一行显示（例：搜索接口缺 key 时的「请求失败」），不静默、不弹框
 				self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: parsed.error});
@@ -444,14 +573,7 @@ export default class Sources extends Component {
 				self.logLine(t('kuwo.enqueueOk', {name: item.name}));
 				return;
 			}
-			return fetch('/api/queue/add/play', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'Accept': 'application/json',
-				},
-				body: JSON.stringify(tracks)
-			}).then(function (response) {
+			return self.postAddPlay(tracks).then(function (response) {
 				self.setState({kuwoPlayBusy: ''});
 				if (!response.ok) {
 					var enqueueText = t('kuwo.enqueueFailed', {error: t('errors.httpFailed', {status: response.status})});
@@ -499,39 +621,148 @@ export default class Sources extends Component {
 		});
 	}
 
-	/** 结果区：共 total 条 / 第 pn 页 / 下一页 / 红字 / 空结果「没有搜到」/ 每行 name·artist·album·时长 */
+	/** 结果区：按检索类型渲染表头/行（单曲 6 列 / 歌手 / 专辑 / 歌单），分页在卡片脚由 render() 出 */
 	renderKuwo() {
 		var self = this;
-		var items = this.state.kuwoItems;
-		// UI-6 spec §二 行 41：表格四列（曲名 / 歌手 / 来源 / 操作）；分页在卡片脚，由 render() 出。
+		var type = this.state.searchType || 'music';
+		var items = this.state.kuwoItems || [];
+		function numText(v) {
+			var n = Number(v);
+			return (isFinite(n) && n > 0) ? String(n) : '-';
+		}
+
+		var head = null;
+		if (type === 'artist') {
+			head = (
+				<div className="ui6-res-head" key="ui6-res-head">
+					<span className="ui6-res-h-idx">{t('panel.col.index')}</span>
+					<span className="ui6-res-h-name">{t('panel.col.artist')}</span>
+					<span className="ui6-res-h-num">{t('panel.col.songCount')}</span>
+					<span className="ui6-res-h-num">{t('panel.col.albumCount')}</span>
+					<span className="ui6-res-h-meta">{t('panel.col.country')}</span>
+					<span className="ui6-res-h-act">{t('panel.col.action')}</span>
+				</div>
+			);
+		} else if (type === 'album') {
+			head = (
+				<div className="ui6-res-head" key="ui6-res-head">
+					<span className="ui6-res-h-idx">{t('panel.col.index')}</span>
+					<span className="ui6-res-h-name">{t('panel.col.album')}</span>
+					<span className="ui6-res-h-artist">{t('panel.col.artist')}</span>
+					<span className="ui6-res-h-meta">{t('panel.col.pub')}</span>
+					<span className="ui6-res-h-num">{t('panel.col.songCount')}</span>
+					<span className="ui6-res-h-act">{t('panel.col.action')}</span>
+				</div>
+			);
+		} else if (type === 'playlist') {
+			head = (
+				<div className="ui6-res-head" key="ui6-res-head">
+					<span className="ui6-res-h-idx">{t('panel.col.index')}</span>
+					<span className="ui6-res-h-name">{t('panel.col.name')}</span>
+					<span className="ui6-res-h-meta">{t('panel.col.creator')}</span>
+					<span className="ui6-res-h-num">{t('panel.col.songCount')}</span>
+					<span className="ui6-res-h-num">{t('panel.col.playCount')}</span>
+					<span className="ui6-res-h-act">{t('panel.col.action')}</span>
+				</div>
+			);
+		} else {
+			head = (
+				<div className="ui6-res-head" key="ui6-res-head">
+					<span className="ui6-res-h-idx">{t('panel.col.index')}</span>
+					<span className="ui6-res-h-name">{t('panel.col.name')}</span>
+					<span className="ui6-res-h-artist">{t('panel.col.artist')}</span>
+					<span className="ui6-res-h-album">{t('panel.col.album')}</span>
+					<span className="ui6-res-h-dur">{t('panel.col.duration')}</span>
+					<span className="ui6-res-h-act">{t('panel.col.action')}</span>
+				</div>
+			);
+		}
+
 		return ([
-			<div className="ui6-res-head" key="ui6-res-head">
-				<span className="ui6-res-h-name">{t('panel.col.name')}</span>
-				<span className="ui6-res-h-artist">{t('panel.col.artist')}</span>
-				<span className="ui6-res-h-src">{t('panel.col.source')}</span>
-				<span className="ui6-res-h-act">{t('panel.col.action')}</span>
-			</div>,
+			head,
 			this.state.kuwoError ? <div className="lx-error" key="ui6-res-err">{this.state.kuwoError}</div> : null,
 			(!this.state.kuwoBusy && items.length === 0) ?
 				<div className="kuwo-empty" key="ui6-res-empty">{t('kuwo.empty')}</div> : null,
-			<div className="ui6-res-rows" key="ui6-res-rows" data-items={items.length}>
-				{items.map(function (item) {
+			<div className="ui6-res-rows" key="ui6-res-rows" data-items={items.length} data-type={type}>
+				{items.map(function (item, index) {
 					var busy = (self.state.kuwoPlayBusy === String(item.rid));
+					if (type === 'artist') {
+						return (
+							<div className="ui6-res-row ui6-res-artistrow" key={'artist:' + (item.id || index)}>
+								<span className="ui6-res-idx">{index + 1}</span>
+								<span className="ui6-res-name" title={item.name}>
+									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
+									<span className="ui6-res-nametext">{item.name}</span>
+								</span>
+								<span className="ui6-res-num">{numText(item.songCount)}</span>
+								<span className="ui6-res-num">{numText(item.albumCount)}</span>
+								<span className="ui6-res-meta">{item.country}</span>
+								<span className="ui6-res-act">
+									<button className="ui mini basic button"
+										onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.searchSongFor(item.name); }}>
+										{t('search.bySong')}
+									</button>
+								</span>
+							</div>
+						);
+					}
+					if (type === 'album') {
+						return (
+							<div className="ui6-res-row ui6-res-albumrow" key={'album:' + (item.id || index)}>
+								<span className="ui6-res-idx">{index + 1}</span>
+								<span className="ui6-res-name" title={item.name}>
+									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
+									<span className="ui6-res-nametext">{item.name}</span>
+								</span>
+								<span className="ui6-res-artist" title={item.artist}>{item.artist}</span>
+								<span className="ui6-res-meta">{item.pub}</span>
+								<span className="ui6-res-num">{numText(item.musicCount)}</span>
+								<span className="ui6-res-act">
+									<button className="ui mini basic button"
+										onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.searchSongFor(item.name); }}>
+										{t('search.bySong')}
+									</button>
+								</span>
+							</div>
+						);
+					}
+					if (type === 'playlist') {
+						return (
+							<div className="ui6-res-row ui6-res-playlistrow" key={'playlist:' + (item.id || index)}>
+								<span className="ui6-res-idx">{index + 1}</span>
+								<span className="ui6-res-name" title={item.intro || item.name}>
+									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
+									<span className="ui6-res-nametext">{item.name}</span>
+								</span>
+								<span className="ui6-res-meta">{item.nickname}</span>
+								<span className="ui6-res-num">{numText(item.songCount)}</span>
+								<span className="ui6-res-num">{numText(item.playCount)}</span>
+								<span className="ui6-res-act">
+									<button className="ui mini basic button"
+										onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.searchSongFor(item.name); }}>
+										{t('search.bySong')}
+									</button>
+								</span>
+							</div>
+						);
+					}
 					return (
-						<div className={'ui6-res-row' + (busy ? ' busy' : '')} key={KUWO_SOURCE + ':' + item.rid}
+						<div className={'ui6-res-row' + (busy ? ' busy' : '')} key={KUWO_SOURCE + ':' + item.rid + ':' + index}
 							data-rid={item.rid}
-							onClick={function () { self.kuwoPlayItem(item); }}>
+							onClick={function () { self.playItemBySource(item); }}>
+							<span className="ui6-res-idx">{index + 1}</span>
 							<span className="ui6-res-name">{item.name}</span>
 							<span className="ui6-res-artist">{item.artist}</span>
-							<span className="ui6-res-src">{t('kuwo.platform')}</span>
+							<span className="ui6-res-album">{item.album}</span>
+							<span className="ui6-res-dur">{item.songTimeMinutes}</span>
 							<span className="ui6-res-act">
 								{/* D2（spec/ui6b.md §一 D2）：每行两个操作〔播放｜加入队列〕，沿用现成事件，不新增网络调用点 */}
 								<button className="ui mini primary button" disabled={busy}
-									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.kuwoPlayItem(item); }}>
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playItemBySource(item); }}>
 									{busy ? t('sources.busy') : t('nowplaying.play')}
 								</button>
 								<button className="ui mini basic button" disabled={busy}
-									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.kuwoPlayItem(item, true); }}>
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playItemBySource(item, true); }}>
 									{t('panel.enqueue')}
 								</button>
 							</span>
@@ -1128,6 +1359,20 @@ export default class Sources extends Component {
 				{/* D2（spec/ui6b.md §一 D2）：旧调试表单整块删除（标题、空 select、无 label 的音质下拉、
 				*  Fetch & play 按钮、重复标签）⇒ 本卡只留「关键词搜索 + 结果表 + 分页 + 每行〔播放｜加入队列〕」。
 				*  D3（spec/ui6b.md §一 D3）：代流基址这类调试行不在主界面出现，只在设置页（settings.js）看。 */}
+				{isKuwo ? (
+					<div className="ui6-res-types" data-type={this.state.searchType}>
+						{[['music', 'search.typeMusic'], ['artist', 'search.typeArtist'], ['album', 'search.typeAlbum'], ['playlist', 'search.typePlaylist']].map(function (pair) {
+							return (
+								<button key={pair[0]}
+									className={'ui6-res-type' + (self.state.searchType === pair[0] ? ' active' : '')}
+									data-search-type={pair[0]}
+									onClick={function () { self.onSearchType(pair[0]); }}>
+									{t(pair[1])}
+								</button>
+							);
+						})}
+					</div>
+				) : null}
 				{isKuwo ? (
 					<div className="ui6-res-search">
 						<input className="ui6-res-keyword" type="text" placeholder={t('kuwo.keywordPlaceholder')}

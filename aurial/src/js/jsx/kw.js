@@ -68,16 +68,26 @@ function searchTargetUrl(keyword, pn, rn) {
 var SEARCH_OLD_HOST = 'http://search.kuwo.cn';
 var SEARCH_OLD_PATH = '/r.s';
 
+var SEARCH_OLD_TYPES = ['music', 'artist', 'album', 'playlist'];
+
+/** 检索类型归一化：只认实测过的四类，其它一律回 music（缺省也是 music） */
+function normalizeSearchType(ft) {
+	var type = (ft == null) ? 'music' : String(ft);
+	return SEARCH_OLD_TYPES.indexOf(type) >= 0 ? type : 'music';
+}
+
 /**
  * 旧版搜索目标 URL（2026-12-30 实测：r.s 对「光辉岁月」20/20 命中，wapi 对任意 key 只回 4 条无关热门）。
  * pn 入参仍是 1 起（与 wapi 那条同形），旧接口用 0 起的 pn。
+ * ft（检索类型，放最后，缺省 'music'）：music / artist / album / playlist 全 200（2026-12-30 实测）。
  */
-function searchOldTargetUrl(keyword, pn, rn) {
+function searchOldTargetUrl(keyword, pn, rn, ft) {
 	var key = encodeURIComponent(String(keyword == null ? '' : keyword));
 	var page = intOf(pn, SEARCH_PN_MIN);
 	if (page < SEARCH_PN_MIN) page = SEARCH_PN_MIN;
 	var size = intOf(rn, SEARCH_RN);
-	return SEARCH_OLD_HOST + SEARCH_OLD_PATH + '?all=' + key + '&ft=music&itemset=web_2013&client=kt&pn=' +
+	var type = normalizeSearchType(ft);
+	return SEARCH_OLD_HOST + SEARCH_OLD_PATH + '?all=' + key + '&ft=' + type + '&itemset=web_2013&client=kt&pn=' +
 		(page - 1) + '&rn=' + size + '&rformat=json&encoding=utf8';
 }
 
@@ -209,10 +219,17 @@ function oldTextOf(v) {
 }
 
 /**
- * 解析旧版搜索响应：body 是单引号伪 JSON（不是合法 JSON），先转成标准 JSON 再取 abslist。
+ * 解析旧版搜索响应：body 是单引号伪 JSON（不是合法 JSON），先转成标准 JSON 再取列表。
+ * ft（检索类型，第二形参，缺省 'music'；旧行为逐字不变）：
+ *   music    → abslist[]（rid/name/artist/album/DURATION）
+ *   artist   → abslist[]（ARTIST/ARTISTID/PICPATH/SONGNUM/ALBUMNUM/COUNTRY）
+ *   album    → albumlist[]（albumid/name/artist/pub/pic/musiccnt/company）
+ *   playlist → abslist[]（playlistid/name/nickname/songnum/pic/intro/playcnt）
+ * 总数在 HIT 或 total（旧 music 响应沿用 TOTAL）。
  * 返回形状与 parseSearchResponse 相同：{ok, total, items, empty, error}
  */
-function parseOldSearchResponse(text) {
+function parseOldSearchResponse(text, ft) {
+	var type = normalizeSearchType(ft);
 	var raw = textOf(text);
 	if (raw === '') return { ok: false, total: null, items: [], empty: true, error: '酷我搜索没有返回内容' };
 	var conv = raw
@@ -221,28 +238,82 @@ function parseOldSearchResponse(text) {
 	var obj = null;
 	try { obj = JSON.parse(conv); } catch (e) { obj = null; }
 	if (!obj || typeof obj !== 'object') return { ok: false, total: null, items: [], empty: true, error: '酷我搜索响应解析失败' };
-	var rawList = (obj.abslist instanceof Array) ? obj.abslist : [];
 	var items = [];
-	for (var i = 0; i < rawList.length; i++) {
-		var row = rawList[i];
-		if (!row || typeof row !== 'object') continue;
-		var dur = Number(row.DURATION);
-		var ridText = textOf(row.DC_TARGETID);
-		var mr = textOf(row.MUSICRID).replace(/^[A-Za-z]+_/, '');
-		var rid = Number(ridText || mr);
-		if (!(rid > 0)) continue;
-		items.push({
-			rid: rid,
-			musicrid: textOf(row.MUSICRID),
-			name: oldTextOf(row.SONGNAME || row.NAME),
-			rawName: textOf(row.SONGNAME || row.NAME),
-			artist: oldTextOf(row.ARTIST),
-			album: oldTextOf(row.ALBUM),
-			songTimeMinutes: (isFinite(dur) && dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '',
-			duration: isFinite(dur) ? dur : 0
-		});
+	if (type === 'artist') {
+		var aList = (obj.abslist instanceof Array) ? obj.abslist : [];
+		for (var ai = 0; ai < aList.length; ai++) {
+			var arow = aList[ai];
+			if (!arow || typeof arow !== 'object') continue;
+			var aname = oldTextOf(arow.ARTIST);
+			if (aname === '') continue;
+			items.push({
+				id: Number(arow.ARTISTID),
+				name: aname,
+				artist: aname,
+				pic: textOf(arow.PICPATH),
+				songCount: Number(arow.SONGNUM),
+				albumCount: Number(arow.ALBUMNUM),
+				country: oldTextOf(arow.COUNTRY)
+			});
+		}
+	} else if (type === 'album') {
+		var bList = (obj.albumlist instanceof Array) ? obj.albumlist : [];
+		for (var bi = 0; bi < bList.length; bi++) {
+			var brow = bList[bi];
+			if (!brow || typeof brow !== 'object') continue;
+			var bname = oldTextOf(brow.name);
+			if (bname === '') continue;
+			items.push({
+				id: Number(brow.albumid),
+				name: bname,
+				artist: oldTextOf(brow.artist),
+				pub: oldTextOf(brow.pub),
+				pic: textOf(brow.pic),
+				musicCount: Number(brow.musiccnt),
+				company: oldTextOf(brow.company)
+			});
+		}
+	} else if (type === 'playlist') {
+		var pList = (obj.abslist instanceof Array) ? obj.abslist : [];
+		for (var pi = 0; pi < pList.length; pi++) {
+			var prow = pList[pi];
+			if (!prow || typeof prow !== 'object') continue;
+			var pname = oldTextOf(prow.name);
+			if (pname === '') continue;
+			items.push({
+				id: Number(prow.playlistid),
+				name: pname,
+				nickname: oldTextOf(prow.nickname),
+				songCount: Number(prow.songnum),
+				pic: textOf(prow.pic),
+				intro: oldTextOf(prow.intro),
+				playCount: Number(prow.playcnt)
+			});
+		}
+	} else {
+		var rawList = (obj.abslist instanceof Array) ? obj.abslist : [];
+		for (var i = 0; i < rawList.length; i++) {
+			var row = rawList[i];
+			if (!row || typeof row !== 'object') continue;
+			var dur = Number(row.DURATION);
+			var ridText = textOf(row.DC_TARGETID);
+			var mr = textOf(row.MUSICRID).replace(/^[A-Za-z]+_/, '');
+			var rid = Number(ridText || mr);
+			if (!(rid > 0)) continue;
+			items.push({
+				rid: rid,
+				musicrid: textOf(row.MUSICRID),
+				name: oldTextOf(row.SONGNAME || row.NAME),
+				rawName: textOf(row.SONGNAME || row.NAME),
+				artist: oldTextOf(row.ARTIST),
+				album: oldTextOf(row.ALBUM),
+				songTimeMinutes: (isFinite(dur) && dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '',
+				duration: isFinite(dur) ? dur : 0
+			});
+		}
 	}
-	var totalNum = Number(obj.TOTAL);
+	var totalRaw = (obj.TOTAL != null) ? obj.TOTAL : ((obj.HIT != null) ? obj.HIT : obj.total);
+	var totalNum = Number(totalRaw);
 	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '' };
 }
 

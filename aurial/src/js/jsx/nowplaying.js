@@ -2,7 +2,7 @@ import { h, Component } from 'preact';
 import {SecondsToTime} from '../util'
 import {t} from '../i18n'
 import {CoverArt} from './common'
-import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton} from './player'
+import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton, PlayerPriorButton, PlayerPlayToggleButton, PlayerNextButton} from './player'
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
 
 const fetch = require('node-fetch');
@@ -472,6 +472,11 @@ export default class NowPlaying extends Component {
 		if (lyricOk && lyricIndex >= 0 && lyricLines[lyricIndex] && lyricLines[lyricIndex].text) {
 			currentLine = lyricLines[lyricIndex].text;
 		}
+		/* 3b：默认只显示当前句 + 下一句（展开后才是全文/校准控件） */
+		var nextLine = '';
+		if (lyricOk && lyricIndex >= 0 && lyricLines[lyricIndex + 1] && lyricLines[lyricIndex + 1].text) {
+			nextLine = lyricLines[lyricIndex + 1].text;
+		}
 
 		/* 以当前行为中心的窗口：上一行淡、当前行大字高亮、下一行常规；空文本行不高亮（lrc.js 判 blank） */
 		var lyricRowEls = lyricRows.map((r, i) => {
@@ -494,11 +499,9 @@ export default class NowPlaying extends Component {
 			);
 		});
 
-		/* ---- 现在播放卡（参考面板 1 中列上卡片）----
-		* 封面 220x220 占位 + 歌名 + 歌手·专辑 + 徽标行 + 时间 + 两行说明。
-		* 播放控制 / 进度条 / 音量条 **不在这里**（spec §三 控件唯一化：全站唯一一份在底部条）；
-		* 本卡只给与进度同口径的时间文本（进度条几何随底部条的 CSS，spec §二 的「进度条与时间同基线」
-		* 落到底部条那一条上，见 RESULT-ui6 的冲突处理一节）。 */
+		/* ---- 现在播放卡（3b 右卡）：大封面（角标在封面区）+ 歌名/歌手·专辑 + 时间 + 走带 + 5 模式 ----
+		* 控件唯一化硬约束：交互式进度条/音量条仍只有底部条一份（这里只放纯展示的细线与时间文本，
+		* class 名不带 progress/seek/volume）；走带按钮复用 player.js 导出的三个按钮组件。 */
 		var cover = null;
 		if (playing != null && playing.coverArt) {
 			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={220} events={this.props.events} />;
@@ -510,15 +513,7 @@ export default class NowPlaying extends Component {
 				<div className="ui6-np-body">
 					<div className="ui6-np-cover" data-cover={playing != null && playing.coverArt ? "1" : "0"}>
 						{cover != null ? cover : null}
-					</div>
-					<div className="ui6-np-info">
-						<div className="ui6-np-title">{lyricTitle}</div>
-						{playing != null ? (
-							<div className="ui6-np-artist">
-								{playing.artist}{playing.album ? " · " + playing.album : ""}
-							</div>
-						) : null}
-						<div className="ui6-np-badges">
+						<div className="ui6-np-cover-tags">
 							<span className={"ui6-state " + (stateCode == 2 ? "playing" : (stateCode == 3 ? "paused" : "stopped"))}>
 								<i className={stateCode == 2 ? "play icon" : (stateCode == 3 ? "pause icon" : "stop icon")}></i>
 								{t(statusKey(stateCode))}
@@ -535,6 +530,16 @@ export default class NowPlaying extends Component {
 									{t('panel.badgeQuality', {quality: this.badgeQuality(playing)})}
 								</span>
 							) : null}
+						</div>
+					</div>
+					<div className="ui6-np-info">
+						<div className="ui6-np-title">{lyricTitle}</div>
+						{playing != null ? (
+							<div className="ui6-np-artist">
+								{playing.artist}{playing.album ? " · " + playing.album : ""}
+							</div>
+						) : null}
+						<div className="ui6-np-badges">
 							<span className={"ui6-badge lyric" + (lyricOk ? " on" : "")}>
 								{t('panel.badgeLyric')}{lyricOk ? " ●" : " ○"}
 							</span>
@@ -542,11 +547,20 @@ export default class NowPlaying extends Component {
 								<span className="ui6-badge half">{t('panel.badgeHalf')}</span>
 							) : null}
 						</div>
+						<div className="ui6-np-line" data-percent={Math.round(percent)}>
+							<i className="ui6-np-line-fill" style={{width: Math.round(percent) + "%"}}></i>
+						</div>
 						<div className="ui6-np-time" data-elapsed={elapsed} data-total={total} data-percent={Math.round(percent)}>
 							{SecondsToTime(elapsed)} / {SecondsToTime(total)}
 						</div>
 						{/* D5（spec/ui6b.md §一 D5，证据 nowplaying.js:498-499）：三条帮助文案从界面删除（i18n 键一并删） */}
 					</div>
+				</div>
+				<div className="ui6-np-transport" data-ui6="np-transport">
+					<PlayerPriorButton key="prior" events={this.props.events} label={t('nowplaying.previous')} />
+					<PlayerPlayToggleButton key="play" events={this.props.events}
+						label={t(stateCode == 2 ? 'nowplaying.pause' : 'nowplaying.play')} />
+					<PlayerNextButton key="next" events={this.props.events} label={t('nowplaying.next')} />
 				</div>
 				{/* 方案C（2026-12-30）：播放模式控制从「设置→输出与状态」挪到主页现在播放卡里 */}
 				<div className="ui6-np-modes" data-ui6="np-modes">
@@ -569,11 +583,16 @@ export default class NowPlaying extends Component {
 				data-lyric-offset={prefs.offset} data-lyric-font={prefs.font}>
 				<div className="ui6-card-head ui6-lyr-head">
 					<span className="ui6-lyr-name">{t('panel.lyric')}</span>
-					<span className="ui6-lyr-current">{currentLine}</span>
 					<button className="ui6-lyr-toggle" data-open={open ? "1" : "0"} onClick={this.toggleLyric}>
 						{open ? t('panel.lyricCollapse') : t('panel.lyricExpand')}
 					</button>
 				</div>
+				{!open ? (
+					<div className="ui6-lyr-preview">
+						<div className="ui6-lyr-current">{currentLine}</div>
+						<div className="ui6-lyr-next">{nextLine}</div>
+					</div>
+				) : null}
 				{open ? (
 					<div className="ui6-lyr-body">
 						{lyricOk ? (
