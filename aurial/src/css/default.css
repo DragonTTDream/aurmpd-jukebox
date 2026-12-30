@@ -1694,6 +1694,59 @@ body {
 	font-size: 12px;
 	color: #9aa4ae;
 }
+/* 移动端按钮大小适配（用户反馈：390 宽下模式按钮还是 Semantic 默认大按钮，排成两行、块头失衡） */
+.ui6-np-modes .ui.button {
+	min-width: 0;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	margin: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 6px;
+}
+.ui6-np-modes .ui.button > i.icon {
+	margin: 0;
+	font-size: 13px;
+	line-height: 1;
+}
+/* 深色主题下按钮用 UI 的底色，不用 Semantic 默认白 */
+.ui6-np-modes .ui.button {
+	background: #2f3640;
+	color: #e8eaed;
+	border: 1px solid #2f3640;
+	box-shadow: none;
+}
+.ui6-np-modes .ui.button:hover {
+	border-color: #4a9eff;
+}
+@media screen and (max-width: 767px) {
+	.ui6-np-modes {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+		gap: 4px;
+		margin-top: 8px;
+		padding-top: 8px;
+	}
+	.ui6-np-mode {
+		flex-direction: column;
+		align-items: center;
+		gap: 2px;
+		min-width: 0;
+	}
+	.ui6-np-modes .ui.button {
+		width: 30px;
+		height: 30px;
+	}
+	.ui6-np-modes .ui.button > i.icon {
+		font-size: 12px;
+	}
+	.ui6-np-mode-label {
+		font-size: 10px;
+		white-space: nowrap;
+	}
+}
 .ui6-out-links {
 	margin-top: 8px;
 	color: #9aa4ae;
