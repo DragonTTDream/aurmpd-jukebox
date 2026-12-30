@@ -251,6 +251,8 @@ export default class PlayerQueue extends Component {
 					<i className="list icon"></i>
 					<span>{t('panel.queue', {count: count})}</span>
 				</div>
+				{/* 方案E：队列视图工具栏（筛选 / 队列N首 / 清空）由 app.js 作为子节点传入，整张队列卡自洽 */}
+				{this.props.children}
 				{rows.length > 0 ? (
 					<div className="ui6-q-head">
 						<span className="ui6-q-h-idx">{t('panel.col.index')}</span>

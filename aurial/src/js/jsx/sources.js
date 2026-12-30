@@ -409,7 +409,8 @@ export default class Sources extends Component {
 		if (event && event.event === 'lyricRequest') this.onLyricRequest(event.data);
 		// 2026-12-30：顶栏搜索框发 ui6Search（player.js:306），原来没有任何订阅者 ⇒ 顶栏搜索是死的。
 		// 这里接上：把词写进搜索框，等 state 落地后走现成的 kuwoSearch(1)。
-		if (event && event.event === 'ui6Search') {
+		// 方案E：主区(results)与设置(manage)两个实例都订阅了事件；搜索只由主区实例执行一次，manage 忽略。
+		if (event && event.event === 'ui6Search' && (!this.props || this.props.section !== 'manage')) {
 			var text = String((event.data && event.data.text) || '').trim();
 			if (text === '') return;
 			var self = this;
@@ -1924,7 +1925,7 @@ export default class Sources extends Component {
 			</div>
 		);
 
-		/* 中列下卡片（spec:41）：搜索结果表格 + 分页；取链播放输入区在同卡顶部 */
+		/* 中列搜索卡（spec:41）：搜索框 + 类型页签 + 来源 + 结果表格 + 分页（独立视图 view=search） */
 		var resultsCard = (
 			<div className="ui6-card ui6-results-card" data-ui6="results" key="ui6-results"
 				data-total={total == null ? '' : total} data-pn={pn} data-pages={pages}>
@@ -2016,11 +2017,12 @@ export default class Sources extends Component {
 			</div>
 		);
 
-		// Preact 10：render 返回数组 ⇒ 三张卡成为 .ui6-main 网格的直接子元素（CSS 排格）
-		// 方案 B：按 section 分开渲染 —— 主区只要搜索结果卡（和播放队列同一张卡的两个页签），
+		// Preact 10：render 返回数组 ⇒ 卡片成为 .ui6-main 网格的直接子元素（CSS 排格）
+		// 方案E（搜索队列分离）：按 section 分开渲染 —— 主区只出搜索卡；未激活时返回空数组
+		// （组件保持挂载以接收 ui6Search，App 切到 view=search 后即显出这张卡）；
 		// 设置子页要音源管理（sourcesCard + manageCard）。
 		var section = this.props && this.props.section ? this.props.section : '';
-		if (section === 'results') return [resultsCard];
+		if (section === 'results') return (this.props && this.props.active === false) ? [] : [resultsCard];
 		if (section === 'manage') return [sourcesCard, manageCard];
 		return ([sourcesCard, resultsCard, manageCard]);
 	}

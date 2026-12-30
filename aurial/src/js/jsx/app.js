@@ -36,8 +36,8 @@ import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
 const MPD_PORT = 6600;
 const JUKEBOX_PORT = 8600;
 
-// 导航条目（参考面板 1 左列导航列表，逐字六条）
-const NAV_ITEMS = ['online', 'local', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
+// 导航条目（参考面板 1 左列导航列表；方案E 增加独立的「搜索」视图）
+const NAV_ITEMS = ['search', 'online', 'local', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
 
 export default class App extends Component {
 
@@ -49,7 +49,6 @@ export default class App extends Component {
 			trackBuffer: props.trackBuffer,
 			lang: getLanguage(),
 			view: 'nowplaying',
-			panelTab: 'queue',
 			drawer: false,
 			queueFilter: '',
 			queueLength: 0
@@ -59,7 +58,8 @@ export default class App extends Component {
 
 		this.events.subscribe({
 			subscriber: this,
-			event: ["appSettings", "ui6QueueInfo"]
+			// 方案E：订阅顶栏搜索确认事件 ui6Search —— 回车才切到独立搜索视图（输入过程中不跳转）
+			event: ["appSettings", "ui6QueueInfo", "ui6Search"]
 		});
 
 		// re-render the whole tree (and refresh <title>/lang) on a language switch
@@ -67,7 +67,6 @@ export default class App extends Component {
 		onLanguageChange(this.languageChanged);
 		this.nav = this.nav.bind(this);
 		this.closeDrawer = this.closeDrawer.bind(this);
-		this.setPanelTab = this.setPanelTab.bind(this);
 		this.onQueueFilterInput = this.onQueueFilterInput.bind(this);
 		this.clearQueue = this.clearQueue.bind(this);
 	}
@@ -101,11 +100,15 @@ export default class App extends Component {
 		if (event.event === "ui6QueueInfo") {
 			this.setState({queueLength: Math.max(0, Math.floor(Number(event.data && event.data.count) || 0))});
 		}
+		if (event.event === "ui6Search") {
+			// 顶栏回车确认：切到独立搜索视图（Sources 主区实例收到同一事件后执行一次搜索）
+			this.setState({view: 'search', drawer: false});
+		}
 	}
 
 	/**
 	* 顶部条与导航卡片的跳转入口：'menu' = 开抽屉（手机）；'settings' / 'sources' 打开对应卡片；
-	* 导航条目切换主列里的可选卡片（本地曲库 / 歌单 / 在线曲库…）。
+	* 导航条目切换主列里的可选视图（'search' 搜索 / 'queue' 播放队列 / 本地曲库 / 歌单 / 在线曲库…）。
 	*/
 	nav(kind) {
 		if (kind === 'menu') { this.setState({drawer: !this.state.drawer}); return; }
@@ -117,12 +120,7 @@ export default class App extends Component {
 		if (this.state.drawer) this.setState({drawer: false});
 	}
 
-	/* 方案 B：播放队列与搜索结果合并到同一位置，由工具栏左的双标题切换（queue / results） */
-	setPanelTab(tab) {
-		if (tab === 'queue' || tab === 'results') this.setState({panelTab: tab});
-	}
-
-	/* 3b：中列工具栏右侧的队列筛选输入框（只影响显示，不改队列本身） */
+	/* 3b：队列卡工具栏的筛选输入框（只影响显示，不改队列本身） */
 	onQueueFilterInput(e) {
 		this.setState({queueFilter: e.target.value});
 	}
@@ -140,13 +138,13 @@ export default class App extends Component {
 		var nowplaying = <NowPlaying subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var selection = <Selection subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var playlists = <PlaylistManager subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
-		var queue = <PlayerQueue subsonic={this.state.subsonic} events={this.events} iconSize="20" filter={this.state.queueFilter} />;
 
 		var artistList = <ArtistList subsonic={this.state.subsonic} events={this.events} iconSize="30" />;
 
-		var sources = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
-		// 方案 B：同一个 Sources 组件按 section 分两处渲染 —— 主区右列只要搜索结果卡，设置子页只要音源管理卡
-		var sourcesResults = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="results" />;
+		// 方案E：同一个 Sources 组件按 section 分两处渲染 —— 主区只出搜索卡（独立视图 view=search），
+		// 设置子页只要音源管理卡。主区实例常驻挂载（active=false 时返回空数组），保证顶栏 ui6Search
+		// 在任何视图下都有订阅者执行搜索；manage 实例在 receive 里忽略 ui6Search，避免重复请求。
+		var sourcesResults = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="results" active={this.state.view === 'search'} />;
 		var sourcesManage = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="manage" />;
 		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
 
@@ -156,6 +154,21 @@ export default class App extends Component {
 
 		var view = this.state.view;
 		var navCard = <NavCard view={view} onNav={this.nav} />;
+
+		// 方案E：队列与搜索彻底分开 —— view=queue / nowplaying（默认）只渲染播放队列卡，
+		// view=search 只渲染搜索卡（sourcesResults 按 active 渲染）。两者各自是一张完整卡片。
+		var queueView = (view === 'queue' || view === 'nowplaying');
+		var queueTools = (
+			<div className="ui6-panel-tools" data-ui6="queue-tools">
+				<input className="ui6-q-filter" type="text" placeholder={t('panel.queueFilter')}
+					value={this.state.queueFilter} onInput={this.onQueueFilterInput} />
+				<span className="ui6-q-count">{t('panel.queueCount', {count: this.state.queueLength})}</span>
+				<button className="ui mini basic button" onClick={this.clearQueue}>{t('panel.queueClear')}</button>
+			</div>
+		);
+		var queue = queueView ? <PlayerQueue subsonic={this.state.subsonic} events={this.events}
+			iconSize="20" filter={this.state.queueFilter}>{queueTools}</PlayerQueue> : null;
+
 		var extra = null;
 		if (view === 'online' || view === 'charts' || view === 'artists') {
 			extra = <div className="ui6-card ui6-main-card ui6-online-card" data-ui6-view="online">
@@ -190,7 +203,7 @@ export default class App extends Component {
 		// 本批只做「打开在线曲库卡片」，不自创排行榜/歌手界面。
 
 		return (
-			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view} data-panel={this.state.panelTab}>
+			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view}>
 				<ImageViewer title={t('imageViewer.title')} events={this.events} />
 				{player}
 				<div className="ui6-main">
@@ -198,22 +211,6 @@ export default class App extends Component {
 						{nowplaying}
 					</div>
 					<div className="ui6-panel" data-ui6="panel">
-						<div className="ui6-panel-tabs" data-ui6="panel-tabs">
-							<div className="ui6-panel-tabset">
-								<button className={"ui6-panel-tab" + (this.state.panelTab === 'queue' ? ' active' : '')}
-									data-panel-tab="queue" onClick={() => this.setPanelTab('queue')}>{t('panel.tabQueue')}</button>
-								<button className={"ui6-panel-tab" + (this.state.panelTab === 'results' ? ' active' : '')}
-									data-panel-tab="results" onClick={() => this.setPanelTab('results')}>{t('panel.tabResults')}</button>
-							</div>
-							{this.state.panelTab === 'queue' ? (
-								<div className="ui6-panel-tools">
-									<input className="ui6-q-filter" type="text" placeholder={t('panel.queueFilter')}
-										value={this.state.queueFilter} onInput={this.onQueueFilterInput} />
-									<span className="ui6-q-count">{t('panel.queueCount', {count: this.state.queueLength})}</span>
-									<button className="ui mini basic button" onClick={this.clearQueue}>{t('panel.queueClear')}</button>
-								</div>
-							) : null}
-						</div>
 						{queue}
 						{sourcesResults}
 					</div>
@@ -224,8 +221,38 @@ export default class App extends Component {
 				</div>
 				<div className="ui6-scrim" onClick={this.closeDrawer}></div>
 				{playbar}
+				<MobileTabs view={view} onNav={this.nav} />
 				{messages}
 			</div>
+		);
+	}
+}
+
+/**
+* 方案E 版本B（≤1023px）：底部 Tab 栏（桌面隐藏）。4 个 tab 切 view：
+* 现在播放 / 搜索 / 播放队列 / 收藏夹（图标用语义 icon）。
+*/
+class MobileTabs extends Component {
+	render() {
+		var view = this.props.view;
+		var tabs = [
+			['nowplaying', 'music', 'panel.nowplaying'],
+			['search', 'search', 'nav.search'],
+			['queue', 'list', 'nav.queue'],
+			['favorites', 'star', 'nav.favorites']
+		];
+		var items = tabs.map((tab) => {
+			var id = tab[0];
+			return (
+				<button key={id} className={"ui6-mtab" + (view === id ? " active" : "")}
+					data-mtab={id} onClick={() => this.props.onNav(id)}>
+					<i className={tab[1] + " icon"}></i>
+					<span>{t(tab[2])}</span>
+				</button>
+			);
+		});
+		return (
+			<nav className="ui6-mtabs" data-ui6="mtabs">{items}</nav>
 		);
 	}
 }

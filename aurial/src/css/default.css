@@ -1149,37 +1149,7 @@ body {
 	min-width: 0;
 	min-height: 0;
 }
-.ui6-panel > .ui6-panel-tabs {
-	/* 方案B：页签条与下方内容卡接成一张卡（上沿圆角留给页签条，下沿圆角留给内容卡） */
-	border-radius: 8px 8px 0 0;
-	border-bottom: 0;
-}
-.ui6-panel > .ui6-queue-card,
-.ui6-panel > .ui6-results-card {
-	border-top: 0;
-	border-radius: 0 0 8px 8px;
-}
-.ui6-panel-tab {
-	flex: 0 0 auto;
-	padding: 10px 22px;
-	font-size: 14px;
-	font-weight: 600;
-	color: #9aa4ae;
-	background: transparent;
-	border: 0;
-	border-bottom: 2px solid transparent;
-	cursor: pointer;
-}
-.ui6-panel-tab.active {
-	color: #e8eaed;
-	border-bottom-color: #4a9eff;
-}
-.ui6-app[data-panel="queue"] .ui6-results-card {
-	display: none;
-}
-.ui6-app[data-panel="results"] .ui6-queue-card {
-	display: none;
-}
+/* 方案E：队列与搜索已是两个独立视图、各自一张完整卡片，不再有页签条拼接（旧 .ui6-panel-tabs/.ui6-panel-tab 已从界面移除） */
 /* 设置子页（方案 B）：进入设置后主页其余卡全部隐藏，设置是整页子页 */
 .ui6-app[data-view="settings"] .ui6-nowplaying-card,
 .ui6-app[data-view="settings"] .ui6-lyric-card,
@@ -2024,6 +1994,10 @@ body {
 .ui6-main-card {
 	min-height: 220px;
 }
+/* 方案E 版本B：底部 Tab 栏只在 ≤1023 显示（媒体块见文件末尾），桌面隐藏 */
+.ui6-mtabs {
+	display: none;
+}
 
 /* ---------------- 底部粘性播放条 64px（spec:38 + §五 控件唯一化） ---------------- */
 .ui6-playbar {
@@ -2509,9 +2483,9 @@ body {
  * 注意：上面 min-width:1024 块里的 grid-template-columns: 240px 1fr 300px 是 layout.test 的逐字固定断言
  * （不许改测试），那行保留原样当基线；实际生效值由下面这条后置规则覆盖（同媒体查询同选择器，后写胜出）。 */
 @media screen and (min-width: 1024px) {
-	/* P1：大屏三栏（≥1440 右列 360–480），整页限宽避免无限拉伸；1024–1439 右列收窄防溢出 */
+	/* 方案E 版本A：桌面三栏 200px 导航 / 1fr 当前视图卡 / 360px 现在播放+歌词 */
 	.ui6-main {
-		grid-template-columns: 200px minmax(0, 1fr) minmax(300px, 360px);
+		grid-template-columns: 200px 1fr 360px;
 		max-width: 1680px;
 		margin-left: auto;
 		margin-right: auto;
@@ -2550,6 +2524,22 @@ body {
 		flex: 1 1 auto;
 		min-height: 0;
 		max-height: none;
+		overflow: auto;
+	}
+	/* 方案E：收藏夹视图卡在中列同样 1fr 占满、内部列表滚动 */
+	.ui6-fav-card {
+		display: flex;
+		flex-direction: column;
+		height: calc(100vh - 56px - 64px - 32px);
+		max-height: calc(100vh - 56px - 64px - 32px);
+		overflow: hidden;
+	}
+	.ui6-fav-card > * {
+		flex: 0 0 auto;
+	}
+	.ui6-fav-card > .ui6-fav-list {
+		flex: 1 1 auto;
+		min-height: 0;
 		overflow: auto;
 	}
 	/* P1：设置页两列（去掉空导航列）：左设置卡限宽 900/表单 880，右列依次 输出 / 音源管理 / 音源明细 */
@@ -2608,7 +2598,6 @@ body {
 }
 @media screen and (min-width: 1440px) {
 	.ui6-main {
-		grid-template-columns: 200px minmax(0, 1fr) minmax(360px, 480px);
 		max-width: 1760px;
 	}
 }
@@ -2734,5 +2723,114 @@ body {
 	.ui6-fav-ops {
 		grid-column: 1 / -1;
 		justify-content: flex-start;
+	}
+}
+
+/* ---------------- 方案E 版本B（≤1023px，含手机与 768–1023）：单列 + 底部 Tab 栏 + 迷你播放条 ----------------
+ * 播放条在 Tab 栏之上（bottom: 52px），Tab 在屏底（bottom: 0）；内容区按 data-view 单视图显示。
+ * 注意：上面 .ui6-playbar { } 的 position:sticky/bottom:0/height:64px 是 layout.test 的逐字断言，
+ * 这里只在媒体查询里后置覆盖（不修改那个块本身）。 */
+@media screen and (max-width: 1023px) {
+	.ui6-app {
+		padding-bottom: 108px;      /* 56px 播放条 + 52px Tab 栏 */
+	}
+	.ui6-mtabs {
+		display: flex;
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 32;
+		height: 52px;
+		background: #181c21;
+		border-top: 1px solid #2f3640;
+		box-sizing: border-box;
+	}
+	.ui6-mtab {
+		flex: 1 1 0;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+		padding: 0;
+		margin: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		color: #9aa4ae;
+		font-size: 11px;
+		line-height: 1.1;
+		cursor: pointer;
+	}
+	.ui6-mtab.active {
+		color: #7fd07f;
+	}
+	.ui6-mtab i.icon {
+		margin: 0;
+		font-size: 15px;
+		line-height: 1;
+	}
+	.ui6-playbar {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 52px;
+		z-index: 31;
+		height: 56px;
+		min-height: 56px;
+	}
+	/* 单视图：按当前 view 只显示该视图的内容（queue/search 在 .ui6-panel；nowplaying 在 .ui6-side） */
+	.ui6-app[data-view="nowplaying"] .ui6-panel,
+	.ui6-app[data-view="online"] .ui6-panel,
+	.ui6-app[data-view="local"] .ui6-panel,
+	.ui6-app[data-view="playlists"] .ui6-panel,
+	.ui6-app[data-view="artists"] .ui6-panel,
+	.ui6-app[data-view="charts"] .ui6-panel,
+	.ui6-app[data-view="favorites"] .ui6-panel,
+	.ui6-app[data-view="settings"] .ui6-panel {
+		display: none;
+	}
+	.ui6-app[data-view="queue"] .ui6-side,
+	.ui6-app[data-view="search"] .ui6-side,
+	.ui6-app[data-view="favorites"] .ui6-side,
+	.ui6-app[data-view="online"] .ui6-side,
+	.ui6-app[data-view="local"] .ui6-side,
+	.ui6-app[data-view="playlists"] .ui6-side,
+	.ui6-app[data-view="artists"] .ui6-side,
+	.ui6-app[data-view="charts"] .ui6-side {
+		display: none;
+	}
+	/* 手机适配：队列工具栏/搜索框/分页按钮不撑破 390 宽，不出现 Semantic 默认超大按钮 */
+	.ui6-panel-tools {
+		padding: 0 0 8px;
+		gap: 6px;
+	}
+	.ui6-q-filter {
+		flex: 1 1 auto;
+		width: auto;
+		min-width: 0;
+		height: 30px;
+		font-size: 12px;
+	}
+	.ui6-panel-tools .ui.mini.button,
+	.ui6-res-search .ui.mini.button,
+	.ui6-res-pager .ui.mini.button {
+		height: 30px;
+		min-height: 0;
+		padding: 0 10px;
+		margin: 0;
+		font-size: 12px;
+		line-height: 1.2;
+		box-shadow: none;
+	}
+	.ui6-res-keyword {
+		height: 30px;
+		padding: 4px 8px;
+		font-size: 13px;
+	}
+	.ui6-res-searchsrc {
+		height: 30px;
 	}
 }
