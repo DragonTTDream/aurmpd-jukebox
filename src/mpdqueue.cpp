@@ -1,8 +1,94 @@
 #include "mpdqueue.hpp"
 
 #include <cerrno>
+#include <cstdio>
+#include <map>
 #include <cstdlib>
 #include <vector>
+
+/*
+ * 2026-12-30：队列元数据持久化。
+ * mpd 对 URL 流没有 TITLE/ARTIST 标签 —— aurmpd 重启/重连后 syncFromMpd 从 mpd 重建队列时
+ * 拿不到标题，只能回退成 URI（用户看到「播放页歌名全是网址」）。
+ * 这里把通过 aurmpd 入队的元数据按 URL 存盘（.mpd/aurmpd-queue-meta），重建时补回。
+ */
+#define QUEUE_META_FILE ".mpd/aurmpd-queue-meta"
+
+static std::string metaEnc(const std::string &v) {
+    static const char *hex = "0123456789ABCDEF";
+    std::string out;
+    for (size_t i = 0; i < v.size(); i++) {
+        unsigned char c = (unsigned char) v[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~' || c == ':' || c == '/')
+            out.push_back((char) c);
+        else { out.push_back('%'); out.push_back(hex[c >> 4]); out.push_back(hex[c & 15]); }
+    }
+    return out;
+}
+
+static int metaHex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static std::string metaDec(const std::string &v) {
+    std::string out;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i] == '%' && i + 2 < v.size()) {
+            int a = metaHex(v[i + 1]), b = metaHex(v[i + 2]);
+            if (a >= 0 && b >= 0) { out.push_back((char) ((a << 4) | b)); i += 2; continue; }
+        }
+        out.push_back(v[i]);
+    }
+    return out;
+}
+
+/* 入队成功时把元数据追加一行：url 	 title 	 artist 	 album 	 duration（全部百分号转义） */
+static void queueMetaSave(const Song &s) {
+    FILE *f = fopen(QUEUE_META_FILE, "ab");
+    if (f == NULL) return;
+    std::string u = metaEnc(s.getURL()), ti = metaEnc(s.getTitle()), ar = metaEnc(s.getArtist()),
+                al = metaEnc(s.getAlbum());
+    fprintf(f, "%s\t%s\t%s\t%s\t%d\n", u.c_str(), ti.c_str(), ar.c_str(), al.c_str(),
+            s.getDuration());
+    fclose(f);
+}
+
+/* 按 URL 查元数据（同一 URL 多行时后写覆盖先写）；文件小，逐行扫描即可 */
+static bool queueMetaLookup(const std::string &url, std::string &title, std::string &artist,
+                            std::string &album, int &duration) {
+    FILE *f = fopen(QUEUE_META_FILE, "rb");
+    if (f == NULL) return false;
+    char line[8192];
+    bool found = false;
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *p1 = strchr(line, '\t');
+        if (p1 == NULL) continue;
+        *p1++ = '\0';
+        if (metaDec(line) != url) continue;
+        char *p2 = strchr(p1, '\t');
+        if (p2 == NULL) continue;
+        *p2++ = '\0';
+        char *p3 = strchr(p2, '\t');
+        if (p3 == NULL) continue;
+        *p3++ = '\0';
+        char *p4 = strchr(p3, '\t');
+        if (p4 == NULL) continue;
+        *p4++ = '\0';
+        title = metaDec(p1);
+        artist = metaDec(p2);
+        album = metaDec(p3);
+        duration = atoi(p4);
+        found = true;
+    }
+    fclose(f);
+    return found;
+}
 
 using json = nlohmann::json;
 
@@ -33,6 +119,7 @@ int Mpdqueue::addSong(Song& song) {
         mpd_unlock();
         song.setQueueSId(queue_sid);//add queue id
         Queue::addSong(song);
+        queueMetaSave(song);  /* 2026-12-30：入队即存元数据，mpd 重启/重连重建队列时靠它补回标题 */
         return queue_sid;
     }
 }
@@ -162,10 +249,21 @@ void Mpdqueue::syncFromMpd() {
             std::string s_artist = artist ? artist : "unknown";
             std::string s_album = album ? album : "unknown";
             std::string s_url = uri_str;
+            int s_dur = static_cast<int>(mpd_song_get_duration(song));
+            /* mpd 对 URL 流没有标签 ⇒ 用入队时存盘的元数据补回（否则标题退化成代流 URL） */
+            if (title == NULL || title[0] == '\0') {
+                std::string mt, ma, mal; int md = 0;
+                if (queueMetaLookup(uri_str, mt, ma, mal, md)) {
+                    if (!mt.empty()) s_title = mt;
+                    if (!ma.empty()) s_artist = ma;
+                    if (!mal.empty()) s_album = mal;
+                    if (md > 0) s_dur = md;
+                }
+            }
             Song s(s_id, s_artist, s_title, s_album, s_url);
             s.setQueueSId(sid);
             s.setPos(pos);
-            s.setDuration(static_cast<int>(mpd_song_get_duration(song)));
+            s.setDuration(s_dur);
             s.setTrack(parseLeadingInt(track, 0));
             s.setYear(parseLeadingInt(date, 1900));
             rebuilt.push_back(s);

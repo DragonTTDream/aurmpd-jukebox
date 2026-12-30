@@ -198,7 +198,7 @@ export default class Sources extends Component {
 		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
 		props.events.subscribe({
 			subscriber: this,
-			event: ["lyricRequest"]
+			event: ["lyricRequest", "ui6Search"]
 		});
 		this.receive = this.receive.bind(this);
 		this.requestLyric = this.requestLyric.bind(this);
@@ -316,6 +316,14 @@ export default class Sources extends Component {
 
 	receive(event) {
 		if (event && event.event === 'lyricRequest') this.onLyricRequest(event.data);
+		// 2026-12-30：顶栏搜索框发 ui6Search（player.js:306），原来没有任何订阅者 ⇒ 顶栏搜索是死的。
+		// 这里接上：把词写进搜索框，等 state 落地后走现成的 kuwoSearch(1)。
+		if (event && event.event === 'ui6Search') {
+			var text = String((event.data && event.data.text) || '').trim();
+			if (text === '') return;
+			var self = this;
+			this.setState({playSong: text}, function () { self.kuwoSearch(1); });
+		}
 	}
 
 
@@ -1023,7 +1031,10 @@ export default class Sources extends Component {
 		var self = this;
 		var sourceKeys = this.sourceOptions();
 		var qualityKeys = this.qualityOptions(this.state.playSource);
-		var isKuwo = (this.state.playSource === KUWO_SOURCE);
+		// 2026-12-30：内置酷我搜索走 kw.js（wapi/playUrl/lyric 直连经代流），不依赖 playSource；
+		// lx 源只有 musicUrl/lyric/pic 没有 search，原来 isKuwo 要 playSource==='kuwo' 才显示搜索框，
+		// 新浏览器（localStorage 空 ⇒ playSource ''）连结果卡里的输入框都没有 ⇒ 手机端「没法搜歌」。
+		var isKuwo = true;
 
 		var records = this.state.records;
 		var total = this.state.kuwoTotal;

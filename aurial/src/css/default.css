@@ -1909,8 +1909,15 @@ body {
 		font-size: 16px;
 	}
 	.ui6-topbar {
+		flex-wrap: wrap;      /* 2026-12-30：390px 下搜索框被三个按钮挤成一条缝（实测约 20px 宽）⇒ 顶栏换行 */
+		height: auto;
+		min-height: 56px;
 		gap: 8px;
-		padding: 0 8px;
+		padding: 6px 8px;
+	}
+	.ui6-search {
+		order: 5;             /* 紧接在其它控件之后、独占第二行 */
+		flex: 1 0 100%;
 	}
 	.ui6-brand-name {
 		display: none;
