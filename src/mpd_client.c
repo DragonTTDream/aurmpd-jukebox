@@ -1117,6 +1117,7 @@ void mpd_poll(struct thread_data *p)
                 s_queue_version_synced = mpd.queue_version;
                 s_queue_synced = 1;
             }
+            library_refresh_if_needed();   /* 歌曲库快照刷新（仅在 GET /api/library 置过标志时真扫） */
             mpd_notify_callback(p);
             mpd.buf_size = mpd_put_outputs(mpd.buf, 0);
             mpd_notify_callback(p);

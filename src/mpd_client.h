@@ -143,6 +143,9 @@ void mpd_unlock(void);
  * mpd queue_version 变化时调用，把 mpd 当前队列同步回内部队列。
  * 放在 extern "C" 块里，保证 C（mpd_client.c）与 C++ 两侧链接一致。 */
 void queue_sync_from_mpd(void);
+/* 2026-12-30：歌曲库刷新入口（http_server.cpp 定义）。GET /api/library 只回缓存快照并置
+ * 「要刷新」标志，真正的全库 list_all_meta 放在 mpd 轮询线程做（不在 mongoose 事件线程持锁扫）。 */
+void library_refresh_if_needed(void);
 #ifdef __cplusplus
 }
 #endif

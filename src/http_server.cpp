@@ -1,4 +1,5 @@
 #include <iostream>
+#include <atomic>
 #include <string>
 #include "http_server.hpp"
 #include "json.hpp"
@@ -23,6 +24,24 @@ Library LQ;
  */
 extern "C" void queue_sync_from_mpd(void) {
     SQ.syncFromMpd();
+}
+
+/*
+ * 2026-12-30：歌曲库快照。原实现 GET /api/library 在 mongoose 事件线程里持 mpd_lock 调
+ * getMpdDB()（全库 list_all_meta，最长 mpd 超时 10s）⇒ 单线程事件循环停摆，整站 HTTP/WS 全卡。
+ * 现在：GET 只置「要刷新」并立刻回上次快照；全库扫描在 mpd 轮询线程里做（library_refresh_if_needed），
+ * 扫完替换快照。标志用 atomic，跨线程读写。
+ */
+static std::string s_libJson = "[]";
+static std::atomic<bool> s_libDirty(true);   // 启动即有需求：连上 mpd 后第一个 poll tick 扫一次
+extern "C" void library_refresh_if_needed(void) {
+    if (!s_libDirty.exchange(false)) return;
+    mpd_lock();
+    LQ.clear();
+    if (LQ.getMpdDB()) {
+        s_libJson = LQ.allAlbumToJson();     // 快照写入也在锁内 ⇒ 读侧不会看到半成品
+    }
+    mpd_unlock();
 }
 
 // SQ 的 JSON 快照，读操作与同步线程串行化
@@ -235,9 +254,9 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
         }
     }else if(mg_match(hm->uri, mg_str("/api/library"), NULL)) { //查询专辑列表
         if(mg_match(hm->method, mg_str("GET"),NULL)){
-            LQ.clear();// clear first
-            LQ.getMpdDB();
-            mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", LQ.allAlbumToJson().c_str());
+            // 只回快照并置刷新（下一 tick 由 mpd 轮询线程扫全库）；不再在事件线程里持锁 list_all_meta
+            s_libDirty.store(true);
+            mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", s_libJson.c_str());
         }
         if(mg_match(hm->method, mg_str("POST"),NULL)){//查询某专辑，查询id在post中
             std::string albumJson;
