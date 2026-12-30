@@ -676,7 +676,7 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 
 - **是什么**：「在线搜索播放」区（G2a 的输入区）新增**平台 = 酷我 (kuwo)** 通路：输入关键词 → 搜索 → 结果列表（每行 `name` / `artist` / `album` / `songTimeMinutes`）→ 点一条即点歌（现成 `/api/queue/add/play` 端点与请求体形状逐字保留）。结果区显示「共 total 条」与「下一页」（`pn+1`，`rn` 固定 20）；空结果显示「没有搜到」。
 - **接口事实来自实测取证，接口随时可能变**：全部逐字事实取自 2026-12-29/30 的本机 curl 取证（台账 `/home/loong/文档/Develop/kw_probe_20261230/README.md`，92 份原始响应在同目录 `raw/`）。三个接口都**无鉴权**（无 cookie/token/签名）：
-  - 搜索 `GET https://wapi.kuwo.cn/openapi/v1/www/search/searchMusicBykeyWord?key=<URL编码>&pn=<1起>&rn=<条数>` → `data.total`（字符串数字）+ `data.list[]`（22 键，本批用 `rid/name/artist/album/songTimeMinutes/duration`）；取证脏数据：`name` 常是 URL 编码串（`%E5%87%8C%E6%99%A8%E4%B8%89%E7%82%B9` = 凌晨三点）或 UUID 串 ⇒ 解码失败保留原串。
+  - 搜索 `GET https://wapi.kuwo.cn/openapi/v1/www/search/searchMusicBykeyWord?key=<URL编码>&pn=<1起>&rn=<条数>`（⚠️ 2026-12-30 起已改用旧接口 `http://search.kuwo.cn/r.s`，见文末「2026-12-30 变更」） → `data.total`（字符串数字）+ `data.list[]`（22 键，本批用 `rid/name/artist/album/songTimeMinutes/duration`）；取证脏数据：`name` 常是 URL 编码串（`%E5%87%8C%E6%99%A8%E4%B8%89%E7%82%B9` = 凌晨三点）或 UUID 串 ⇒ 解码失败保留原串。
   - 取链 `GET .../api/v1/www/music/playUrl?mid=<rid>&type=music` → 成功 `data.url`（带 CDN 签名+时效段的直链）；失败形如 `{"code":-1,"msg":"该歌曲为付费内容，请下载酷我音乐客户端后付费收听"}`，下线 `code=-1001`。
   - 歌词 `GET .../openapi/v1/www/lyric/getlyric?musicId=<rid>` → `data.lrclist[] = {lineLyric, time(字符串秒)}`；不存在的 rid ⇒ `{"code":200,"data":{}}` ⇒ 判「无歌词」。
 - **为什么必须经代流**：取证 §4 实测 wapi 的 `Access-Control-Allow-Origin` **只放 `https://www.kuwo.cn`**（`Origin: http://localhost:3000` 无 ACAO、`OPTIONS` 预检亦无 ACAO）⇒ 浏览器直连必被 CORS 挡。三类请求（搜索 / 取链 / 歌词）一律走 G3 同源代流包装 `<代流基址>?u=<encodeURIComponent(目标)>&h=<base64(JSON 头)>`，头固定 `{"Referer":"https://www.kuwo.cn/","User-Agent":"<G3 那个固定 UA>"}`；代流基址沿用设置页现成配置（键 `lxRelayBase`，不把 IP 写死）。音频直链同样经代流交点歌链路（复用 G3 的 `relayTargetUrl`，签名逐字未动；取证实测直链无头依赖、签名段改一位即 `403`）。
@@ -686,3 +686,20 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 - **持久化边界**：搜索关键词与结果列表**不写 localStorage**（只在组件 state 内存里）；只有平台选择作为用户偏好持久化（键 `lxPlaySource`，与 `lxSources`/`lxSourcesUi`/`lxRelayBase`/`lxLyricPrefs` 不撞名）。
 - **未取证 ⇒ 写进结论的边界**（详见 `work/ui1/RESULT-ui5.md` §六）：`rn`/`pn` 上限未取证 ⇒ `rn=20` 且「下一页」无上限保护；直链时效上界未取证 ⇒ **取链即时、不缓存 URL**；付费判定字段（`pay`/`isListenFee`/`payInfo`）语义未取证 ⇒ **只认取链接口的 `code`/`msg`**；本批只做酷我一家（kg/tx/wy/mg 接口未取证，未实现）。
 - **实现位置**：`aurial/src/js/jsx/kw.js`（URL 构造 / 响应解析 / 歌名解码 / `lrclist`→LRC，纯函数 CommonJS，源码里没有网络调用也没有本地存储）、`aurial/src/js/jsx/kw.test.js`（零依赖 node 单测 20 条，fixture 照取证响应形状内嵌）、`aurial/src/js/jsx/sources.js`（酷我通路：搜索、结果列表、点歌、取词）、`aurial/src/js/i18n.js`（中英各 23 条）、`aurial/src/css/default.css` 末尾、`aurial/src/webpack.*` 与 `package.json` **逐字未动**（零新增依赖）。
+
+## 2026-12-30 变更（生产实测与修复记录）
+
+本节记当日上线且实测过的新行为，旧节行号锚点可能已偏移，以此节为准。
+
+1. **内置酷我搜索改走旧接口**：`wapi.kuwo.cn/openapi/v1/www/search/searchMusicBykeyWord` 对任意 key 都回同一批无关结果（实测：光辉岁月/告白气球/周杰伦/测试abc 全不匹配，直连与经代流逐字一致）；改用 `http://search.kuwo.cn/r.s?all=<key>&ft=music&itemset=web_2013&client=kt&pn=<0起>&rn=20&rformat=json&encoding=utf8`（响应是单引号伪 JSON）。
+   - 代码：`aurial/src/js/jsx/kw.js` 新增 `searchOldTargetUrl` / `parseOldSearchResponse`（原 wapi 的 `searchTargetUrl` / `parseSearchResponse` 保留给单测）；`aurial/src/js/jsx/sources.js` 新增 `kuwoFetchText`（与 `kuwoFetchJson` 共用同一个 `fetch(` 站点，老的 fetch 调用点数仍为 4），`kuwoSearch` 切过去。
+   - 实测：生产 UI 搜「光辉岁月」→ `data-items=20`、`data-total=2877`、前 5 条全部命中（含 BEYOND 版）。
+2. **本地文件导入接上界面**：`sources.js` 渲染树新增 `<input className="lx-file-input" type="file" accept=".js,.text,.javascript">` +「从文件导入」按钮（`pickFile` 走构造器 bind），承接原已存在但未接线的 `onFilePicked`；i18n 新增 `sources.importFile`（en/zh）。实测容器 `data-count 0→1` 与判重日志逐字。
+3. **同源代流：https 上游提前结束时自动续传**（`src/proxy.cpp` `proxy_resume_upstream`）：实测经 mongoose 内置 TLS 的 https 响应会丢尾部一个 TLS record（`Range: bytes=0-` 对 6924106 B 稳定只发 6914048 = 422×16384；`http://` 则完整；直连上游完整）；修法是 `forwarded < content_len` 断开时以 `Range: bytes=<base+forwarded>-` 开新上游续传（≤8 次），客户端头/Content-Length 不变；非 206 按原样收尾。
+   - 实测：Range 与 plain 都 `dl=6924106 == Content-Length`；mpd 播放位置正常推进，不再出现 `avformat_open_input() failed` / 100% CPU 空转。
+4. **`GET /api/library` 不再在事件线程持锁扫全库**（`src/http_server.cpp` + `src/mpd_client.c`）：改为 `s_libJson` 快照 + `std::atomic<bool> s_libDirty`，GET 只置脏并立刻回快照，`library_refresh_if_needed()`（`mpd_client.h` 声明，1Hz `MPD_CONNECTED` 分支调用）在轮询线程里做 `list_all_meta` 并在锁内替换快照。
+5. **mpd 客户端按 libmpdclient 官方用法补齐**：`mpd_put_queue` / `mpd_search`（300 条 break 后）补 `mpd_response_finish` + 错误处理；`mpd_put_current_song` 去掉多余的 `mpd_response_finish`；`/api/queue/replace/*` 去掉双重 `clear`（`SQ.Queue::clear()`）；`mg_ws_send_error` 在 `p==NULL` 不再解引用；`mpd_put_state` 失败补 `mpd_connection_clear_error` 且后续命令不再在坏连接上发；`mpd_put_outputs` 检查 `mpd_send_outputs` 返回值。
+6. **歌词面板：换曲守卫保留同 key 结果**（`aurial/src/js/jsx/nowplaying.js` 三处）：`state.lyric.key` 已等于目标曲时不再被换曲逻辑抹成 `null`。
+   - 实测：生产 UI 点播后 `data-lyric-status=ok`，当前行 `光辉岁月`→`作词：丁木`→`我们都在不停的追求`→`一生需要多少的勇气`，`lyric.key == playing uri`。
+7. **生产版本快照**（2026-12-30 16:18）：`aurmpd.exe` sha256 前16 `866c9fa8c56c0217`（3355508 B）；htdocs `index.js` 前16 `e0eb32e1973b6374`（1210341 B）；回退快照在远端 `C:\aurmpd-exe-backup-proxy-20261230`、`C:\htdocs-backup-lyric-20261230`。
+8. **仍未做**：布局整改（三张示意图方案等用户点头）；JBL 出声只有用户耳朵能确认；发版 v1.0.5 等「发版」指令。
