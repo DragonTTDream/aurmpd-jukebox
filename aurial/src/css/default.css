@@ -1604,7 +1604,7 @@ body {
 }
 .ui6-pb-btns {
 	display: flex;
-	gap: 6px;
+	gap: 10px;
 	flex: 0 0 auto;
 }
 .ui6-pb-btn {
@@ -1622,6 +1622,20 @@ body {
 .ui6-pb-btn:hover {
 	border-color: #4a9eff;
 	color: #4a9eff;
+}
+/* G11 底栏图标归正（T-45 第⑤条：实测三按钮图标偏左 2.0px、偏下 3.0px）
+   根因：semantic.min.css:11 的 i.icon{margin:0 .25rem 0 0;height:1em;width:1.18em;text-align:center}
+   无 line-height:1，在 20px 行高里按 baseline 对齐 + Icons 字形 ascent12/descent2 墨迹重心偏下。
+   外边距归零 + 行高锁 1 由本块解决。
+   G11b：不要在这里写 display:inline-flex——那会把 ::before 字形变成 flex item 落到 flex-start，
+   令上面那条 text-align:center 失效（实测播放按钮字形 advance 11px 落在 16.52px 的盒里偏左 3.0px）。
+   居中交给 text-align:center，本块只做"去外边距 + 行高锁 1 + 基线居中"。 */
+.ui6-pb-btn i.icon {
+	margin: 0;
+	line-height: 1;
+	display: inline;
+	text-align: center;
+	vertical-align: middle;
 }
 .ui6-pb-btn.disabled {
 	opacity: .45;
