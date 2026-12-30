@@ -1395,6 +1395,27 @@ body {
 	gap: 6px;
 	align-items: center;
 }
+/* UI-6d 本地文件导入行：沿用 .lx-import-row 现成形状，配色只取色板七色 */
+.ui6-src-import .lx-file-input {
+	flex: 1 1 12em;
+	min-width: 0;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #9aa4ae;
+	font-size: 12px;
+	padding: 5px 6px;
+	box-sizing: border-box;
+}
+.ui6-src-import .lx-file-input::file-selector-button {
+	background: #232830;
+	border: 1px solid #2f3640;
+	border-radius: 4px;
+	color: #e8eaed;
+	font-size: 12px;
+	padding: 4px 8px;
+	margin-right: 6px;
+}
 .ui6-src-log {
 	max-height: 92px;
 	overflow: auto;

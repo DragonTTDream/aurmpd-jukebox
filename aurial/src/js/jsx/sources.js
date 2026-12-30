@@ -184,6 +184,7 @@ export default class Sources extends Component {
 		this.toggleRelay = this.toggleRelay.bind(this);
 		this.setHomepage = this.setHomepage.bind(this);
 		this.setHeadersJson = this.setHeadersJson.bind(this);
+		this.pickFile = this.pickFile.bind(this);
 
 		// UI-5 酷我在线搜索播放（G2b）：搜索 / 下一页 / 点歌 / 取词，三类请求全部经代流
 		this.kuwoHeadersB64 = this.kuwoHeadersB64.bind(this);
@@ -682,6 +683,11 @@ export default class Sources extends Component {
 		e.target.value = '';
 	}
 
+	// UI-6d：可见按钮只负责打开系统文件选择器，选择结果仍交回现成的 onFilePicked（本方法不含解析逻辑）
+	pickFile() {
+		if (this.fileInput) this.fileInput.click();
+	}
+
 	/* ---------------- 初始化（宿主执行脚本，等 inited） ---------------- */
 
 	initRecord(rec) {
@@ -1061,6 +1067,15 @@ export default class Sources extends Component {
 							onKeydown={function (e) { if (e.key === 'Enter') self.importOnline(); }} />
 						<button className="ui mini primary button" disabled={this.state.importing}
 							onClick={this.importOnline}>{this.state.importing ? t('sources.importing') : t('sources.import')}</button>
+					</div>
+					{/* UI-6d 本地文件导入：输入框是 render 树真实节点，change 交回现成 onFilePicked（sources.js:670），
+					*  按钮只经 pickFile 打开系统选择器；accept 限定三类脚本文本 */}
+					<div className="lx-import-row">
+						<input className="lx-file-input" type="file" accept=".js,.text,.javascript"
+							ref={(el) => { this.fileInput = el; }}
+							onChange={this.onFilePicked} />
+						<button className="ui mini basic button"
+							onClick={this.pickFile}>{t('sources.importFile')}</button>
 					</div>
 				</div>
 				{/* D7（spec/ui6b.md §一 D7，证据 i18n 键 panel.sourcesNote）：导入区只留「导入 / 数量 / 日志」，
