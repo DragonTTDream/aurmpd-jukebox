@@ -130,6 +130,7 @@ export default class NowPlaying extends Component {
 		lxmeta: null,    // G2a: 在线取链时音源侧附带的 {url, source, quality}
 		volume: 1.0,     // 0..1，与 player.js:25 的 state.volume 同单位
 		lyric: null,     // UI-4 歌词数据（只在内存里）：{key,status,raw,offset,ktvRaw,tlines,ktvUnparsed,message}
+		lyricCache: {},  // UI-4 按键歌词缓存（只在内存里，不落盘）：取词结果比播放早到时先存这里，切到那一首时启用
 		prefs: loadLyricPrefs(),  // UI-4 校准/字号/显示开关（用户偏好，可持久化）
 		lyricOpen: false,  // UI-6：歌词面板默认折叠，标题行显示当前行文本
 		paste: ''        // 降级形态里的粘贴歌词文本框（内存，切换曲目即清）
@@ -196,8 +197,17 @@ export default class NowPlaying extends Component {
 		})
 		.then((data) => {
 			var next = {queue: data, playing: this.currentTrack(data, this.state.mpdstate)};
-			// 换曲（含队列拉出来后才知道的换曲）：歌词正文立即丢弃，不跨曲保留
-			if (uriOf(next.playing) !== uriOf(this.state.playing)) { next.lyric = null; next.paste = ''; }
+			// 换曲（含队列拉出来后才知道的换曲）：缓存里有这一首的结果就用它，没有才丢弃歌词正文。
+			// G10（T-41 残留红的根因）：currentTrack 在队列里找不到 currentsongid 时返回 null（见 :224），
+			// 队列拉取与 mpd 帧之间的抖动窗口会 momentarily 把键变成空串——那一刻清空歌词就再也回不来了。
+			// 所以只有「换到另一首非空曲目」才算换曲。
+			var nextUri = uriOf(next.playing);
+			if (nextUri !== '' && nextUri !== uriOf(this.state.playing)) {
+				var hit = this.takeCachedLyric(nextUri);
+				next.paste = '';
+				if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+				else next.lyric = null;
+			}
 			this.setState(next);
 		})
 		.catch(error => {
@@ -232,10 +242,12 @@ export default class NowPlaying extends Component {
 		if (current || (mpds.currentsongid != null && mpds.currentsongid >= 0)) {
 			next.playing = current;
 		}
-		// 换曲：歌词只在内存里，条目键一变就丢（spec §一.5）
+		// 换曲：歌词只在内存里，条目键一变就丢（spec §一.5）；缓存里已有这一首的结果则启用它
 		if (next.playing != null && uriOf(next.playing) !== uriOf(this.state.playing)) {
-			next.lyric = null;
+			var hit = this.takeCachedLyric(uriOf(next.playing));
 			next.paste = '';
+			if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+			else next.lyric = null;
 		}
 		// 音量当前值：mpd state 里的 volume 是 0..100 整数，换算成 0..1
 		if (mpds.volume != null && !this.drag) {
@@ -249,7 +261,14 @@ export default class NowPlaying extends Component {
 	/** 当前播放条目的键 = 它的 URI（与 lxOnlineMeta 的 url、lyricResult 的 url 同一把键） */
 	setPlaying(track) {
 		var next = {playing: track};
-		if (uriOf(track) !== uriOf(this.state.playing)) { next.lyric = null; next.paste = ''; }
+		if (uriOf(track) !== '' && uriOf(track) !== uriOf(this.state.playing)) {
+			// 换曲：缓存里有这一首的结果就用它（取走），没有才照旧丢弃。
+			// 键为空（条目查不到，状态抖动）时不清，见 :200 处同条纪律（G10）。
+			var hit = this.takeCachedLyric(uriOf(track));
+			next.paste = '';
+			if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+			else next.lyric = null;
+		}
 		this.setState(next);
 	}
 
@@ -260,10 +279,15 @@ export default class NowPlaying extends Component {
 	 */
 	applyLyricResult(data) {
 		if (!data) return;
+		var self = this;
 		var key = String(data.url != null ? data.url : (data.target != null ? data.target : ''));
 		var cur = this.state.lyric;
 		var playingKey = uriOf(this.state.playing);
-		if (key !== playingKey && !(cur && cur.key === key && cur.status === 'loading')) return;
+		var waiting = !!(cur && cur.key === key && cur.status === 'loading');
+		// 自动取词在入队成功那一刻就发起（sources.js:450），结果常常比 mpd 首帧早到：
+		// 那时 state.playing 还是上一首 ⇒ 不再直接丢弃，先按键存进 lyricCache（内存），
+		// 由「切到那一首」的换曲处启用（见 takeCachedLyric）；正在等的那次（loading）照旧直接落地
+		var cacheOnly = (key !== playingKey) && !waiting;
 		if (cur && cur.key === key && cur.status !== 'loading') return;  // 已有结果，不重复落地
 
 		function shell(status, extra) {
@@ -275,19 +299,29 @@ export default class NowPlaying extends Component {
 			return base;
 		}
 
+		/** 落地：对号成功进 state.lyric；早到只进按键缓存，缓存里那份不会被别的歌渲染 */
+		function land(result) {
+			if (!cacheOnly) { self.setState({lyric: result}); return; }
+			var cache = {};
+			var old = self.state.lyricCache || {};
+			Object.keys(old).forEach(function (k) { cache[k] = old[k]; });
+			cache[key] = result;
+			self.setState({lyricCache: cache});
+		}
+
 		if (data.error) {
-			this.setState({lyric: shell('error', {message: t('lyric.fetchFailed', {error: String(data.error)})})});
+			land(shell('error', {message: t('lyric.fetchFailed', {error: String(data.error)})}));
 			return;
 		}
 		// 本地条目不发取词请求（spec §一.3 末句）：sources.js 直接回 local 标记 ⇒ 降级形态
 		if (data.local) {
-			this.setState({lyric: shell('none', {message: t('lyric.localNote')})});
+			land(shell('none', {message: t('lyric.localNote')}));
 			return;
 		}
 
 		var parsed = parseLrc(data.lyric);
 		if (!parsed.valid || parsed.lines.length === 0) {
-			this.setState({lyric: shell('none', {message: t('lyric.none')})});
+			land(shell('none', {message: t('lyric.none')}));
 			return;
 		}
 
@@ -300,10 +334,20 @@ export default class NowPlaying extends Component {
 		var tl = (typeof data.tlyric === 'string' && data.tlyric.length > 0) ? parseLrc(data.tlyric) : null;
 		var tlines = (tl && tl.valid) ? shiftLines(tl.lines, tl.offset) : [];
 
-		this.setState({lyric: shell('ok', {
+		land(shell('ok', {
 			raw: parsed.lines, offset: parsed.offset, ktvRaw: ktvRaw, tlines: tlines,
 			hasLx: hasLx, ktvUnparsed: ktvUnparsed
-		})});
+		}));
+	}
+
+	/** 按键取缓存（纯函数式取走）：命中返回 {lyric, lyricCache}，没有返回 null */
+	takeCachedLyric(key) {
+		var cache = this.state.lyricCache || {};
+		var hit = key ? cache[key] : null;
+		if (!hit) return null;
+		var rest = {};
+		Object.keys(cache).forEach(function (k) { if (k !== key) rest[k] = cache[k]; });
+		return {lyric: hit, lyricCache: rest};
 	}
 
 	/** 「搜词」：把当前歌名/艺术家填进在线搜索输入框（sources.js 收 lyricRequest 后填），并向音源要词 */
