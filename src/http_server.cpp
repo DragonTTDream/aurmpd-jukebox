@@ -201,7 +201,9 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             //printf("POST request body: %.*s\n", (int) hm->body.len, hm->body.buf);
             bool ok = false;
             mpd_lock();//与轮询线程的队列同步串行化
-            SQ.clear();
+            // 只清内存镜像：mpd 侧的清空由 addTrackTompd 在 SQ 为空时分一次 clear 完成，
+            // 原来先 SQ.clear()（含 mpd_run_clear）再进 addTrackTompd（又 clear 一次）= 同一请求两次 clear
+            SQ.Queue::clear();
             addTrackTompd(hm, ok);
             if(!ok){
                 mpd_unlock();

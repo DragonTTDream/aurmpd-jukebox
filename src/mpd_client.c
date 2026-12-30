@@ -1256,7 +1256,7 @@ int mpd_put_current_song(char *buffer)
 
     cur += json_emit_raw_str(cur, end - cur, "}}");
     mpd_song_free(song);
-    mpd_response_finish(mpd.conn);
+    /* mpd_run_current_song 是同步封装，响应已由 libmpdclient 收尾，这里不再调 mpd_response_finish */
 
     return cur - buffer;
 }
@@ -1293,6 +1293,13 @@ int mpd_put_queue(char *buffer, unsigned int offset)
             cur += json_emit_raw_str(cur, end - cur, "},");
         }
         mpd_entity_free(entity);
+    }
+    /* 官方用法：mpd_recv_entity 返回 NULL 后响应里仍有 OK 行，必须 finish 才算读完；
+       不收尾会让共享连接在后续命令上收发错位。出错时丢弃半截 JSON 回统一错误形状。 */
+    if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
+        !mpd_response_finish(mpd.conn)) {
+        cur = buffer;
+        RETURN_ERROR_AND_RECOVER("mpd_recv_entity");
     }
 
     /* remove last ',' */
@@ -1500,6 +1507,13 @@ int mpd_search(char *buffer, char *searchstr)
                 cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"wrap\"},");
                 break;
             }
+        }
+        /* 官方用法：提前 break 后响应里还有未读的 song 列表与 OK 行，必须 finish 收完，
+           否则共享连接错位（2026-12-30 复核出的偏离官方用法点）。 */
+        if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
+            !mpd_response_finish(mpd.conn)) {
+            cur = buffer;
+            RETURN_ERROR_AND_RECOVER("mpd_recv_song");
         }
 
         /* remove last ',' */
