@@ -1017,8 +1017,8 @@ export default class Sources extends Component {
 		var records = this.state.records;
 		var total = this.state.kuwoTotal;
 		var pn = Math.floor(Number(this.state.kuwoPn)) || 1;
-		// kw.js:18 —— 本批搜索 rn 固定 20 条/页；此处只做页数显示，翻页仍走现成 kuwoSearch(pn)
-		var pages = total == null ? 1 : Math.max(1, Math.ceil(total / KUWO_PAGE_SIZE));
+		// kw.js:38 SEARCH_RN=20（本批搜索 rn 固定 20 条/页，已在本文件 :6 导入）；此处只做页数显示，翻页仍走现成 kuwoSearch(pn)
+		var pages = total == null ? 1 : Math.max(1, Math.ceil(total / SEARCH_RN));
 
 		var srcRows = records.map(function (rec) {
 			var info = rec.info || {};
