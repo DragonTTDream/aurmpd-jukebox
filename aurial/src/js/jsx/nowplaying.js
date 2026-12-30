@@ -206,6 +206,7 @@ export default class NowPlaying extends Component {
 				var hit = this.takeCachedLyric(nextUri);
 				next.paste = '';
 				if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+				else if (this.state.lyric && this.state.lyric.key === nextUri) { /* 已经是这一首的歌词，保留 */ }
 				else next.lyric = null;
 			}
 			this.setState(next);
@@ -244,9 +245,11 @@ export default class NowPlaying extends Component {
 		}
 		// 换曲：歌词只在内存里，条目键一变就丢（spec §一.5）；缓存里已有这一首的结果则启用它
 		if (next.playing != null && uriOf(next.playing) !== uriOf(this.state.playing)) {
-			var hit = this.takeCachedLyric(uriOf(next.playing));
+			var nextKey = uriOf(next.playing);
+			var hit = this.takeCachedLyric(nextKey);
 			next.paste = '';
 			if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+			else if (this.state.lyric && this.state.lyric.key === nextKey) { /* 已经是这一首的歌词，保留 */ }
 			else next.lyric = null;
 		}
 		// 音量当前值：mpd state 里的 volume 是 0..100 整数，换算成 0..1
@@ -264,9 +267,11 @@ export default class NowPlaying extends Component {
 		if (uriOf(track) !== '' && uriOf(track) !== uriOf(this.state.playing)) {
 			// 换曲：缓存里有这一首的结果就用它（取走），没有才照旧丢弃。
 			// 键为空（条目查不到，状态抖动）时不清，见 :200 处同条纪律（G10）。
-			var hit = this.takeCachedLyric(uriOf(track));
+			var hitKey = uriOf(track);
+			var hit = this.takeCachedLyric(hitKey);
 			next.paste = '';
 			if (hit) { next.lyric = hit.lyric; next.lyricCache = hit.lyricCache; }
+			else if (this.state.lyric && this.state.lyric.key === hitKey) { /* 已经是这一首的歌词，保留 */ }
 			else next.lyric = null;
 		}
 		this.setState(next);
