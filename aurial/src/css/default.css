@@ -1146,6 +1146,8 @@ body {
 .ui6-panel {
 	display: flex;
 	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
 }
 .ui6-panel > .ui6-panel-tabs {
 	/* 方案B：页签条与下方内容卡接成一张卡（上沿圆角留给页签条，下沿圆角留给内容卡） */
@@ -1679,6 +1681,42 @@ body {
 	padding: 6px 8px;
 	box-sizing: border-box;
 }
+.ui6-res-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: #9aa4ae;
+}
+.ui6-res-fetchsrc {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.ui6-res-searchsrc-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.ui6-res-searchsrc {
+	height: 28px;
+	min-width: 0;
+	max-width: 100%;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	color: #e8eaed;
+	font-size: 12px;
+}
+.ui6-res-filtered {
+	color: #9aa4ae;
+	font-size: 12px;
+	padding: 4px 4px 0 4px;
+}
 .ui6-res-types {
 	display: flex;
 	flex-wrap: wrap;
@@ -1701,11 +1739,20 @@ body {
 .ui6-res-head,
 .ui6-res-row {
 	display: grid;
-	grid-template-columns: 36px minmax(0, 1fr) 110px 110px 64px 120px;
+	grid-template-columns: 36px minmax(0, 1fr) 110px 110px 90px 64px 120px;
 	gap: 8px;
 	align-items: center;
 	padding: 6px 8px;
 	font-size: 13px;
+}
+/* 歌手 / 专辑 / 歌单行与表头仍是六列（没有单曲行那列来源平台） */
+.ui6-res-head-artist,
+.ui6-res-head-album,
+.ui6-res-head-playlist,
+.ui6-res-artistrow,
+.ui6-res-albumrow,
+.ui6-res-playlistrow {
+	grid-template-columns: 36px minmax(0, 1fr) 110px 110px 64px 120px;
 }
 .ui6-res-idx,
 .ui6-res-dur,
@@ -1786,8 +1833,14 @@ body {
 	font-size: 12px;
 	white-space: nowrap;
 }
+.ui6-res-src {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 .ui6-res-act {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 6px;
 	align-items: center;
 }
@@ -2265,13 +2318,7 @@ body {
 	}
 	.ui6-app[data-view="settings"] .ui6-sources-card,
 	.ui6-app[data-view="settings"] .ui6-manage-card {
-		grid-column: 3;
-	}
-	.ui6-q-list {
-		max-height: 340px;
-	}
-	.ui6-res-rows {
-		max-height: 300px;
+		grid-column: 2;
 	}
 }
 
@@ -2394,6 +2441,10 @@ body {
 		font-size: 12px;
 		gap: 6px;
 	}
+	.ui6-res-src,
+	.ui6-res-h-src {
+		display: none;
+	}
 	.ui6-q-head,
 	.ui6-q-row {
 		grid-template-columns: 24px minmax(0, 1fr) 70px 44px 76px;
@@ -2458,11 +2509,105 @@ body {
  * 注意：上面 min-width:1024 块里的 grid-template-columns: 240px 1fr 300px 是 layout.test 的逐字固定断言
  * （不许改测试），那行保留原样当基线；实际生效值由下面这条后置规则覆盖（同媒体查询同选择器，后写胜出）。 */
 @media screen and (min-width: 1024px) {
+	/* P1：大屏三栏（≥1440 右列 360–480），整页限宽避免无限拉伸；1024–1439 右列收窄防溢出 */
 	.ui6-main {
-		grid-template-columns: 200px 1fr 360px;
+		grid-template-columns: 200px minmax(0, 1fr) minmax(300px, 360px);
+		max-width: 1680px;
+		margin-left: auto;
+		margin-right: auto;
+		width: 100%;
 	}
-	.ui6-res-rows,
-	.ui6-q-list {
-		max-height: 560px;
+	/* P1：其它视图（在线/本地/歌单/歌手/排行榜）中列只放视图卡，隐藏队列/搜索结果面板避免同列叠放 */
+	.ui6-app[data-view="online"] .ui6-panel,
+	.ui6-app[data-view="local"] .ui6-panel,
+	.ui6-app[data-view="playlists"] .ui6-panel,
+	.ui6-app[data-view="artists"] .ui6-panel,
+	.ui6-app[data-view="charts"] .ui6-panel {
+		display: none;
+	}
+	/* P1：中列列表撑满可用高度（flex 列布局 + 内部滚动，不再写死 560/300/340 上限） */
+	.ui6-panel {
+		min-width: 0;
+		min-height: 0;
+		height: calc(100vh - 56px - 64px - 32px);
+		max-height: calc(100vh - 56px - 64px - 32px);
+	}
+	.ui6-panel > .ui6-queue-card,
+	.ui6-panel > .ui6-results-card {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-panel > .ui6-queue-card > *,
+	.ui6-panel > .ui6-results-card > * {
+		flex: 0 0 auto;
+	}
+	.ui6-panel > .ui6-queue-card > .ui6-q-list,
+	.ui6-panel > .ui6-results-card > .ui6-res-rows {
+		flex: 1 1 auto;
+		min-height: 0;
+		max-height: none;
+		overflow: auto;
+	}
+	/* P1：设置页两列（去掉空导航列）：左设置卡限宽 900/表单 880，右列依次 输出 / 音源管理 / 音源明细 */
+	.ui6-app[data-view="settings"] .ui6-main {
+		grid-template-columns: minmax(0, 1fr) minmax(380px, 460px);
+		max-width: 1440px;
+		align-items: start;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card {
+		grid-column: 1;
+		grid-row: 1 / span 3;
+		max-width: 900px;
+		width: 100%;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form,
+	.ui6-app[data-view="settings"] .ui6-settings-card form.ui.form {
+		max-width: 880px;
+	}
+	.ui6-app[data-view="settings"] .ui6-output-card {
+		grid-column: 2;
+		grid-row: 1;
+	}
+	.ui6-app[data-view="settings"] .ui6-sources-card {
+		grid-column: 2;
+		grid-row: 2;
+	}
+	.ui6-app[data-view="settings"] .ui6-manage-card {
+		grid-column: 2;
+		grid-row: 3;
+	}
+	.ui6-app[data-view="settings"] .ui6-manage-card .lx-cards {
+		max-height: none;
+		overflow: visible;
+	}
+}
+/* P1：1024–1439 中间列较窄，行模板压紧；≥1440 右列 360–480、整页限宽 1760 */
+@media screen and (min-width: 1024px) and (max-width: 1439px) {
+	.ui6-res-head,
+	.ui6-res-row {
+		grid-template-columns: 22px minmax(0, 1fr) 56px 56px 46px 38px 78px;
+		gap: 6px;
+	}
+	.ui6-res-head-artist,
+	.ui6-res-head-album,
+	.ui6-res-head-playlist,
+	.ui6-res-artistrow,
+	.ui6-res-albumrow,
+	.ui6-res-playlistrow {
+		grid-template-columns: 22px minmax(0, 1fr) 52px 52px 40px 74px;
+	}
+	.ui6-q-head,
+	.ui6-q-row {
+		grid-template-columns: 28px minmax(0, 1fr) 80px 44px 84px;
+		gap: 6px;
+	}
+}
+@media screen and (min-width: 1440px) {
+	.ui6-main {
+		grid-template-columns: 200px minmax(0, 1fr) minmax(360px, 480px);
+		max-width: 1760px;
 	}
 }

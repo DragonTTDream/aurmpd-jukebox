@@ -113,7 +113,23 @@ export function qualityKey(track) {
 	return 'nowplaying.qualityUnknown';
 }
 
-function sourceKey(track) {
+/* P3：真实平台名（i18n 成对键），未知平台/无来源时按在线/本地回落 */
+const PLATFORM_KEYS = {
+	kuwo: 'source.kuwo', kw: 'source.kw', kg: 'source.kg', tx: 'source.tx',
+	wy: 'source.wy', mg: 'source.mg', local: 'source.local'
+};
+
+/** 播放项的真实平台：优先 playing.source，其次 lxOnlineMeta 的 source（按 url 对号） */
+function platformOf(track, meta) {
+	var direct = (track && track.source != null) ? String(track.source).trim() : '';
+	if (direct !== '') return direct;
+	if (meta && meta.source && String(meta.url) === uriOf(track)) return String(meta.source).trim();
+	return '';
+}
+
+function sourceKey(track, meta) {
+	var platform = platformOf(track, meta);
+	if (platform !== '' && PLATFORM_KEYS[platform]) return PLATFORM_KEYS[platform];
 	return isOnline(track) ? 'nowplaying.sourceOnline' : 'nowplaying.sourceLocal';
 }
 
@@ -221,7 +237,9 @@ export default class NowPlaying extends Component {
 	badgeQuality(track) {
 		var meta = this.state.lxmeta;
 		if (isOnline(track) && meta && String(meta.url) === uriOf(track)) {
-			return t('nowplaying.sourceOnline') + ' · ' + String(meta.source) + ' · ' + String(meta.quality || t('nowplaying.qualityUnknown'));
+			var platform = platformOf(track, meta);
+			var label = (platform !== '' && PLATFORM_KEYS[platform]) ? t(PLATFORM_KEYS[platform]) : t('nowplaying.sourceOnline');
+			return label + ' · ' + String(meta.quality || t('nowplaying.qualityUnknown'));
 		}
 		return t(qualityKey(track));
 	}
@@ -521,7 +539,7 @@ export default class NowPlaying extends Component {
 							{playing != null ? (
 								<span className={"ui6-badge " + (isOnline(playing) ? "online" : "local")}>
 									<i className={isOnline(playing) ? "cloud icon" : "hdd icon"}></i>
-									{t('panel.badgeSource', {source: t(sourceKey(playing))})}
+									{t('panel.badgeSource', {source: t(sourceKey(playing, this.state.lxmeta))})}
 								</span>
 							) : null}
 							{playing != null ? (
