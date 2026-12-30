@@ -538,17 +538,28 @@ export default class Sources extends Component {
 	/** 单曲结果行的〔点播｜入队〕分派：内置酷我直连走 kuwoPlayItem，导入源平台键走真实取链 */
 	playItemBySource(item, enqueueOnly) {
 		if (!item) return;
-		if (this.state.playSource === KUWO_SOURCE) {
+		// 2026-12-30：按结果行自己的平台取链 —— 酷狗/网易搜索出来的条目 source 是 kg/wy，
+		// 不能拿「点歌来源=内置酷我」去走 kuwoPlayItem（它要 rid，会报「这条结果没有可用的歌曲 ID」）。
+		var itemSrc = String(item.source || '');
+		var key = (itemSrc !== '' && itemSrc !== KUWO_SOURCE && SEARCH_SOURCES.indexOf(itemSrc) >= 0)
+			? itemSrc : String(this.state.playSource || '');
+		if (key === '' || key === KUWO_SOURCE) {
+			if (!(Number(item.rid) > 0)) {
+				var noId = t('kw.noPlayableId');
+				this.setState({kuwoError: noId});
+				this.logLine(noId);
+				return;
+			}
 			this.kuwoPlayItem(item, enqueueOnly);
 			return;
 		}
-		this.playFromPlatform(item, enqueueOnly);
+		this.playFromPlatform(item, enqueueOnly, key);
 	}
 
 	/** 导入源平台取链：usableRecords 里找声明该 key 且 actions 含 musicUrl 的 record → hostRequest → relay → 入队/播放 */
-	playFromPlatform(item, enqueueOnly) {
+	playFromPlatform(item, enqueueOnly, keyArg) {
 		var self = this;
-		var key = String(this.state.playSource || '');
+		var key = String(keyArg || this.state.playSource || '');
 		if (key === '') {
 			this.setState({kuwoError: t('sources.noUsableSource')});
 			return;
@@ -575,8 +586,12 @@ export default class Sources extends Component {
 		this.hostRequest(record, 'musicUrl', key, {
 			type: quality,
 			musicInfo: {
-				name: item.name, singer: item.artist, album: item.album,
-				duration: item.duration, source: key
+				name: item.name, singer: item.artist, artist: item.artist,
+				title: item.name, album: item.album,
+				duration: item.duration, source: key,
+				hash: key === 'kg' ? String(item.uid || item.musicrid || '') : '',
+				id: String(item.uid || item.musicrid || ''),
+				songmid: key === 'wy' ? String(item.uid || item.musicrid || '') : ''
 			}
 		}).then(function (r) {
 			var target = String((r && r.data && r.data.url) || '');

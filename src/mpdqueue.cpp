@@ -110,6 +110,7 @@ static int parseLeadingInt(const char *value, int fallback) {
 int Mpdqueue::addSong(Song& song) {
     // 发送addid命令并获取歌曲queue_id
     mpd_lock();
+    if (!mpd_conn_ready()) { mpd_unlock(); return -1; }   /* 2026-12-30：conn 空时别调 mpd_run_*（assert→abort） */
     int queue_sid = mpd_run_add_id(mpd.conn, song.getURL().c_str());
     if (queue_sid < 0) {
         std::cerr<<"Failed to add song:"<<mpd_connection_get_error_message(mpd.conn)<<" song.url="<<song.getURL().c_str()<<std::endl;
@@ -127,6 +128,7 @@ int Mpdqueue::addSong(Song& song) {
 // 通过查询queue根据id补全queue队列的pos信息
 void Mpdqueue::makeupPos(){
     mpd_lock();
+    if (!mpd_conn_ready()) { mpd_unlock(); return; }
     if (!mpd_send_list_queue_meta(mpd.conn)) {
         std::cerr << "Get queue failed: " << mpd_connection_get_error_message(mpd.conn) << std::endl;
         mpd_unlock();
@@ -156,7 +158,7 @@ void Mpdqueue::makeupPos(){
 // 清空歌曲队列
 void Mpdqueue::clear() {
     mpd_lock();
-    mpd_run_clear(mpd.conn);
+    if (mpd_conn_ready()) mpd_run_clear(mpd.conn);
     mpd_unlock();
     Queue::clear();
 }
@@ -165,7 +167,7 @@ void Mpdqueue::clear() {
 void Mpdqueue::playPos(int pos){
     if(getSongByPos(pos)){
         mpd_lock();
-        mpd_run_play_pos(mpd.conn,pos);
+        if (mpd_conn_ready()) mpd_run_play_pos(mpd.conn,pos);
         mpd_unlock();
     }
 }
@@ -174,7 +176,7 @@ void Mpdqueue::playPos(int pos){
 void Mpdqueue::playSid(int queue_sid){
     if(getSongBySId(queue_sid)){
         mpd_lock();
-        mpd_run_play_id(mpd.conn,queue_sid);
+        if (mpd_conn_ready()) mpd_run_play_id(mpd.conn,queue_sid);
         mpd_unlock();
     }
 }
@@ -183,6 +185,7 @@ void Mpdqueue::playSid(int queue_sid){
 bool Mpdqueue::removeSongBySid(const int queue_sid) {
     if(Queue::removeSongBySid(queue_sid)){
         mpd_lock();
+        if (!mpd_conn_ready()) { mpd_unlock(); return false; }   /* conn 空：本地镜像已删，mpd 侧等重连同步 */
         bool ok = mpd_run_delete_id(mpd.conn, queue_sid);
         if (!ok) {
             std::cerr << "Failed to delete song from MPD: " << mpd_connection_get_error_message(mpd.conn) << std::endl;

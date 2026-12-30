@@ -102,7 +102,7 @@ int addTrackTompd(struct mg_http_message *hm, bool &ok){
     if(SQ.length() == 0) //如果SQ中没有歌曲，清空mpd的queue，以保持mpd和SQ的同步。
     {
         mpd_lock();
-        mpd_run_clear(mpd.conn);
+        if (mpd_conn_ready()) mpd_run_clear(mpd.conn);
         mpd_unlock();
     }
 

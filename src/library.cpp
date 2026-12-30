@@ -39,6 +39,7 @@ void Library::clear(){
 }
 // 初始化函数
 bool Library::getMpdDB() {
+    if (!mpd_conn_ready()) return false;   /* 2026-12-30：conn 空时不调 mpd_send_* */
     // The shared mpd connection is also used by the poll thread and by the WS
     // command handler: serialise all libmpdclient access.
     mpd_lock();

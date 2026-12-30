@@ -599,7 +599,7 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
      * same mpd.conn: libmpdclient connections are not thread safe. */
     mpd_lock();
 
-    if(mpd.conn_state != MPD_CONNECTED && cmd_id != MPD_API_SET_MPDHOST &&
+    if((mpd.conn == NULL || mpd.conn_state != MPD_CONNECTED) && cmd_id != MPD_API_SET_MPDHOST &&
         cmd_id != MPD_API_GET_MPDHOST && cmd_id != MPD_API_SET_MPDPASS &&
         cmd_id != MPD_API_GET_DIRBLEAPITOKEN &&
         cmd_id != MPD_API_GET_AUTOSTART && cmd_id != MPD_API_SET_AUTOSTART &&

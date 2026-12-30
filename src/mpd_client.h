@@ -106,6 +106,16 @@ struct t_mpd {
 } ;
 extern struct t_mpd mpd;
 
+/* 2026-12-30: unified guard for the shared mpd connection.
+ * When the mpd connection times out / drops, mpd.conn is set to NULL;
+ * libmpdclient asserts connection != NULL (run.c:15) and aborts
+ * (Windows Event 1000 / msvcrt 0x40000015). Check mpd_conn_ready()
+ * before every mpd_run_* / mpd_send_* call. */
+
+static inline int mpd_conn_ready(void) {
+    return mpd.conn != NULL && mpd.conn_state == MPD_CONNECTED;
+}
+
 extern char dirble_api_token[28];
 
 struct t_mpd_client_session {
