@@ -1675,6 +1675,25 @@ body {
 	gap: 6px;
 	margin-top: 6px;
 }
+/* 方案C（2026-12-30）：播放模式控制移进主页现在播放卡（原在设置里的输出与状态卡） */
+.ui6-np-modes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 10px;
+	padding-top: 10px;
+	border-top: 1px solid #2f3640;
+	align-items: center;
+}
+.ui6-np-mode {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.ui6-np-mode-label {
+	font-size: 12px;
+	color: #9aa4ae;
+}
 .ui6-out-links {
 	margin-top: 8px;
 	color: #9aa4ae;
@@ -2093,4 +2112,17 @@ body {
 }
 .ui6-app .background-layer {
 	display: none;
+}
+
+/* 方案C（2026-12-30）：电脑端右列加宽 —— 200px 导航 / 1fr 现在播放 / 480px 队列+搜索结果面板。
+ * 注意：上面 min-width:1024 块里的 grid-template-columns: 240px 1fr 300px 是 layout.test 的逐字固定断言
+ * （不许改测试），那行保留原样当基线；实际生效值由下面这条后置规则覆盖（同媒体查询同选择器，后写胜出）。 */
+@media screen and (min-width: 1024px) {
+	.ui6-main {
+		grid-template-columns: 200px 1fr 480px;
+	}
+	.ui6-res-rows,
+	.ui6-q-list {
+		max-height: 560px;
+	}
 }

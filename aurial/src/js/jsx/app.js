@@ -2,7 +2,7 @@ import { h, Component } from 'preact';
 import {UPSTREAM_URL, UPSTREAM_LABEL, UPSTREAM_NAME, REPO_URL, REPO_LABEL, REPO_NAME, APP_VERSION} from '../version'
 import Events from '../events'
 import PlayerExtras from '../playerextra'
-import Player, {PlaybackBar, PlayerStopButton, PlayerShuffleButton, PlayerModeButton} from './player'
+import Player, {PlaybackBar} from './player'
 import Selection from './selection'
 import PlaylistManager from './playlist'
 import PlayerQueue from './queue'
@@ -313,14 +313,6 @@ class OutputStatus extends Component {
 				<div className="ui6-out-row">{t('panel.output.http', {port: JUKEBOX_PORT})}</div>
 				{/* UI-6c C2（spec/ui6c.md §一 C2）：两行技术自述并成一行，文案改为用户话（i18n panel.output.sourcesNote / relayNote）；状态区总行数 -1，不新增节点类型、不引入外部资源。 */}
 				<div className="ui6-out-row ui6-out-soft">{t('panel.output.sourcesNote') + ' · ' + t('panel.output.relayNote')}</div>
-
-				<div className="ui6-out-row ui6-out-modes">
-					<PlayerStopButton key="stop" events={this.props.events} />
-					<PlayerShuffleButton key="shuffle" events={this.props.events} />
-					<PlayerModeButton key="repeat" events={this.props.events} command="MPD_API_TOGGLE_REPEAT" param="repeat" icon="repeat" title={t('player.repeatQueue')} />
-					<PlayerModeButton key="single" events={this.props.events} command="MPD_API_TOGGLE_SINGLE" param="single" icon="record" title={t('player.repeatSingle')} />
-					<PlayerModeButton key="consume" events={this.props.events} command="MPD_API_TOGGLE_CONSUME" param="consume" icon="eraser" title={t('player.consume')} />
-				</div>
 
 				<Links />
 			</div>
