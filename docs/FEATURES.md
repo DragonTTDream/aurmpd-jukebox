@@ -702,4 +702,8 @@ mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对�
 6. **歌词面板：换曲守卫保留同 key 结果**（`aurial/src/js/jsx/nowplaying.js` 三处）：`state.lyric.key` 已等于目标曲时不再被换曲逻辑抹成 `null`。
    - 实测：生产 UI 点播后 `data-lyric-status=ok`，当前行 `光辉岁月`→`作词：丁木`→`我们都在不停的追求`→`一生需要多少的勇气`，`lyric.key == playing uri`。
 7. **生产版本快照**（2026-12-30 16:18）：`aurmpd.exe` sha256 前16 `866c9fa8c56c0217`（3355508 B）；htdocs `index.js` 前16 `e0eb32e1973b6374`（1210341 B）；回退快照在远端 `C:\aurmpd-exe-backup-proxy-20261230`、`C:\htdocs-backup-lyric-20261230`。
-8. **仍未做**：布局整改（三张示意图方案等用户点头）；JBL 出声只有用户耳朵能确认；发版 v1.0.5 等「发版」指令。
+9. **队列元数据持久化（修「播放页歌名全是网址」）**：mpd 对 URL 流没有 TITLE/ARTIST 标签，aurmpd 重启/重连后 `Mpdqueue::syncFromMpd` 重建队列只能把 URI 当标题。现在 `mpdqueue.cpp` 在入队成功时把 `url / 标题 / 艺术家 / 专辑 / 时长`（百分号转义）追加到 `.mpd/aurmpd-queue-meta`，`syncFromMpd` 对 title 标签缺失的条目按 URL 查回。实测：点播项重启后 `title=光辉岁月 / artist=丁木`（非 URL）。
+10. **手机端搜索（`aurial/src/js/jsx/sources.js` + `aurial/src/css/default.css`）**：原来三处问题——`isKuwo=(playSource==='kuwo')` 导致新浏览器（localStorage 空）结果卡里连搜索框都不渲染（lx 源没有 search 动作，内置酷我搜索不依赖 playSource）；顶栏搜索框发的 `ui6Search` 事件没有任何订阅者；≤767px 顶栏三个按钮把搜索框挤成一条缝。现在：`sources.js` 订阅 `ui6Search`（填 playSong，setState 回调里 `kuwoSearch(1)`）、`isKuwo` 恒真；≤767px 顶栏 `flex-wrap:wrap` 且 `.ui6-search` 独占第二行（390px 实测 `.ui6-search-input` 宽 374px 可见）。实测手机视口顶栏输入「光辉岁月」回车 → 20 条 / total 2877。
+11. **2026-12-30 16:36 生产版本快照**：`aurmpd.exe` sha256 前16 `41331b109a0b1698`（3361479 B）；htdocs `index.js` 前16 `0fec82d9a263aa45`（1211148 B）、`css/default.css` 前16 `a4bc6a6d99aee4fb`；回退快照 `C:\aurmpd-exe-backup-meta-20261230`、`C:\htdocs-backup-mobilesearch-20261230`。
+
+8. **仍未做**：JBL 出声只有用户耳朵能确认；发版 v1.0.5 等「发版」指令；布局用户已确认「其余没问题」（除手机搜歌那条已修）。
