@@ -551,9 +551,20 @@ export default class Sources extends Component {
 					var parsed = parseAlbumSongsResponse(text);
 					if (!parsed.ok) throw new Error(parsed.error);
 					// 2026-12-30：专辑整张都是付费/VIP（实测《光辉岁月 (Best Collection…)》过滤 22 首后为空）
-					// ⇒ 不能直接报「这一项没有可播放的曲目」，改用专辑名搜单曲兜底（与歌单同策略）
+					// ⇒ 不能直接报「这一项没有可播放的曲目」，改用专辑名搜单曲兜底；
+					// 专辑名常带括号后缀（「光辉岁月 (Best Collection of Beyond 1983-1991)」），
+					// 全名搜不到时再去掉括号后缀用主标题再搜一次（实测主标题「光辉岁月」能搜到）。
 					if (parsed.items.length > 0) return tag(parsed.items, parsed.paidCount);
-					return fallbackByKeyword(keyword);
+					return fallbackByKeyword(keyword).then(function (r1) {
+						if (r1.items.length > 0) return r1;
+						var shortName = keyword.replace(/\s*[\(（\[【].*$/, '').trim();
+						if (shortName !== '' && shortName !== keyword) {
+							return fallbackByKeyword(shortName).then(function (r2) {
+								return (r2.items.length > 0) ? r2 : r1;
+							});
+						}
+						return r1;
+					});
 				}, function () { return fallbackByKeyword(keyword); });
 			}
 			return fallbackByKeyword(keyword);
