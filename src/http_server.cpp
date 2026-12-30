@@ -1,6 +1,7 @@
 #include <iostream>
 #include <atomic>
 #include <string>
+#include <cstdio>
 #include "http_server.hpp"
 #include "json.hpp"
 #include "song.hpp"
@@ -181,10 +182,12 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
         bool is_post_route = mg_match(hm->uri, mg_str("/api/queue/add/*"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue/replace/*"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue/del"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/library"), NULL);
+                             mg_match(hm->uri, mg_str("/api/library"), NULL) ||
+                             mg_match(hm->uri, mg_str("/api/sources"), NULL);
         bool is_get_route  = mg_match(hm->uri, mg_str("/api/hello"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/library"), NULL) ||
+                             mg_match(hm->uri, mg_str("/api/sources"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/proxy"), NULL) ||
                              mg_match(hm->uri, mg_str("/stream"), NULL);  // G7-S3b：/stream 为同源转发的兼容别名（同语义）
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
@@ -265,6 +268,44 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 return;
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", albumJson.c_str());
+        }
+    }else if(mg_match(hm->uri, mg_str("/api/sources"), NULL)) {
+        // 2026-12-31：音源（lx 自定义源脚本 + 点歌来源偏好）存这台机器上，跨设备共享。
+        // 文件与队列元数据同目录：.mpd/aurmpd-sources.json；GET 取原文，POST 覆盖写。
+        const char *sfile = ".mpd/aurmpd-sources.json";
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            FILE *f = fopen(sfile, "rb");
+            if (f == NULL) {
+                mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"records\":[],\"playSource\":\"\"}\n");
+            } else {
+                std::string body;
+                char buf[4096];
+                size_t n = 0;
+                while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+                    if (body.size() + n > (3UL * 1024UL * 1024UL)) break;
+                    body.append(buf, n);
+                }
+                fclose(f);
+                if (body.empty()) body = "{\"records\":[],\"playSource\":\"\"}";
+                mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", body.c_str());
+            }
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            if (hm->body.len == 0 || hm->body.buf[0] != '{') {
+                replyBadRequest(c);
+                return;
+            }
+            FILE *f = fopen(sfile, "wb");
+            if (f == NULL) {
+                mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"error\":\"cannot write sources file\"}\n");
+                return;
+            }
+            size_t wr = fwrite(hm->body.buf, 1, hm->body.len, f);
+            fclose(f);
+            if (wr != (size_t) hm->body.len) {
+                mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"error\":\"write incomplete\"}\n");
+                return;
+            }
+            mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"status\":1}\n");
         }
     }else if(mg_match(hm->uri, mg_str("/api/proxy"), NULL)
              || mg_match(hm->uri, mg_str("/stream"), NULL)) { // G7-S3b 同源转发（GET）；/stream 为兼容别名，同一调用点

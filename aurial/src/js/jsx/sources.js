@@ -1,4 +1,5 @@
 import { h, Component } from 'preact';
+import {loadServerSources, saveServerSources} from './sourceStore'
 import {UniqueID} from '../util'
 import {t} from '../i18n'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH, fetchTransport} from './lxhost'
@@ -833,7 +834,32 @@ export default class Sources extends Component {
 		});
 		this.setState({ records: ordered, playSource: loadPlaySource() || KUWO_SOURCE });
 		this.logLine(t('sources.restore', {count: ordered.length, max: MAX_SOURCES}));
-		ordered.forEach(function (rec) { self.initRecord(rec); });
+		// 2026-12-31：音源以 12 上的 /api/sources 为准（跨设备共享），localStorage 只当缓存。
+		// 服务端有记录 ⇒ 用服务端；服务端为空而本地有 ⇒ 首次迁移把本地推到 12；拿不到服务端 ⇒ 用本地。
+		loadServerSources().then(function (payload) {
+			var list = (payload && payload.records instanceof Array) ? payload.records : [];
+			if (list.length === 0) {
+				ordered.forEach(function (rec) { self.initRecord(rec); });
+				if (ordered.length > 0) self.save();
+				return;
+			}
+			var srecs = list.map(function (rec) {
+				var out = {
+					id: rec.id, script: rec.script, info: rec.info, sources: rec.sources,
+					enabled: rec.enabled !== false, relay: rec.relay !== false,
+					status: 'pending', lastError: '',
+					homepage: (typeof rec.homepage === 'string' ? rec.homepage : ''),
+					headersJson: (typeof rec.headersJson === 'string' ? rec.headersJson : '')
+				};
+				self.normalizeRelayFields(out);
+				return out;
+			});
+			var playSrc = (payload && payload.playSource) ? String(payload.playSource) : (loadPlaySource() || KUWO_SOURCE);
+			self.logLine(t('sources.restore', {count: srecs.length, max: MAX_SOURCES}));
+			self.setState({ records: srecs, playSource: playSrc }, function () {
+				srecs.forEach(function (rec) { self.initRecord(rec); });
+			});
+		});
 	}
 
 	save() {
@@ -857,6 +883,18 @@ export default class Sources extends Component {
 		if (!this._syncing && this.props && this.props.events) {
 			this.props.events.publish({event: 'lxSources', data: {from: this}});
 		}
+		// 2026-12-31：写回 12（跨设备共享）；服务端不可用时静默失败，本地 localStorage 缓存仍在
+		saveServerSources({
+			records: records.map(function (rec) {
+				return {
+					id: rec.id, script: rec.script, info: rec.info, sources: rec.sources,
+					status: rec.status, lastError: rec.lastError || '',
+					enabled: rec.enabled !== false, relay: rec.relay !== false,
+					homepage: rec.homepage, headersJson: rec.headersJson
+				};
+			}),
+			playSource: String(this.state.playSource || '')
+		});
 	}
 
 	/* 2026-12-30：导入源脚本的 lx.request 一律经同源 /api/proxy 代流（GET）：
