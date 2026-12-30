@@ -37,6 +37,14 @@ export default class Player extends Component {
 			event: ["playerToggle", "playerStop", "playerNext", "playerPrevious", "playerEnqueue", "playerVolume","songchange","playtrack","browserSelected","lxOnlineMeta"]
 		});
 
+		// UI-6 顶栏：render 里以 this.xxx 形式引用的事件处理器必须逐条绑定（先例 sources.js:174-177）
+		this.onMenuClick = this.onMenuClick.bind(this);
+		this.onImportClick = this.onImportClick.bind(this);
+		this.onSettingsClick = this.onSettingsClick.bind(this);
+		this.onLangClick = this.onLangClick.bind(this);
+		this.onQueryInput = this.onQueryInput.bind(this);
+		this.onQueryKeydown = this.onQueryKeydown.bind(this);
+
 	}
 
 	componentWillUpdate(nextProps, nextState) {
