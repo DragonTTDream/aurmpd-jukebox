@@ -1,7 +1,7 @@
 import { h, Component } from 'preact';
 import {UniqueID} from '../util'
 import {t} from '../i18n'
-import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH} from './lxhost'
+import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH, fetchTransport} from './lxhost'
 import {
 	KUWO_SOURCE, KUWO_HOMEPAGE, KUWO_REFERER, KUWO_USER_AGENT, SEARCH_RN,
 	kuwoHeadersJson, searchTargetUrl, searchOldTargetUrl, playUrlTargetUrl,
@@ -200,7 +200,7 @@ export default class Sources extends Component {
 		// UI-4 取词：发起处在本文件（宿主实例 hosts 只在这里可用），结果经事件交回播放视图
 		props.events.subscribe({
 			subscriber: this,
-			event: ["lyricRequest", "ui6Search"]
+			event: ["lyricRequest", "ui6Search", "lxPlaySource", "lxSources"]
 		});
 		this.receive = this.receive.bind(this);
 		this.requestLyric = this.requestLyric.bind(this);
@@ -331,6 +331,36 @@ export default class Sources extends Component {
 			var self = this;
 			this.setState({playSong: text}, function () { self.kuwoSearch(1); });
 		}
+		// 方案C后续（2026-12-30）：设置页与主区各有一个 Sources 实例，状态要互通：
+		//  - lxPlaySource：一边下拉改了「点歌来源」，另一边立刻跟着改（否则点播仍按旧值走内置酷我）
+		//  - lxSources：一边导入/删除/启停/取链配置改了，另一边重读 localStorage 并初始化新增的源
+		if (event && event.event === 'lxPlaySource') {
+			var d = event.data || {};
+			if (d.from !== this) this.setState({playSource: String(d.source || ''), playQuality: String(d.quality || '')});
+		}
+		if (event && event.event === 'lxSources') {
+			var ds = event.data || {};
+			if (ds.from !== this) this.syncFromStorage();
+		}
+	}
+
+	/** 另一个 Sources 实例改了源列表：重读本地存储，只给本地还没有宿主的记录补 initRecord（不重复初始化已有源） */
+	syncFromStorage() {
+		var self = this;
+		var records = loadRecords();
+		var ui = loadUi();
+		if (records.length === 0) return;
+		records.forEach(function (rec) {
+			var entry = null;
+			ui.forEach(function (e) { if (e.id === rec.id) entry = e; });
+			rec.enabled = entry ? entry.enabled !== false : true;
+			if (entry) rec.relay = entry.relay !== false;
+			self.normalizeRelayFields(rec);
+		});
+		this.setState({records: records});
+		records.forEach(function (rec) {
+			if (!self.hosts[rec.id]) self.initRecord(rec);
+		});
 	}
 
 
@@ -479,8 +509,9 @@ export default class Sources extends Component {
 	}
 
 	/** 三类请求共用的经代流取文本：包装 -> fetch -> 文本（旧版搜索的响应是单引号伪 JSON，不能直接 JSON.parse） */
-	kuwoFetchText(target) {
+	kuwoFetchText(target, headersB64) {
 		var url = relayWrappedUrl(String(target || ''), relayBase(), this.kuwoHeadersB64());
+		if (headersB64) url = relayWrappedUrl(String(target || ''), relayBase(), headersB64);
 		if (url === '') return Promise.reject(new Error(t('kuwo.noRelayBase')));
 		return fetch(url).then(function (response) {
 			if (!response.ok) throw new Error(t('errors.httpFailed', {status: response.status}));
@@ -823,6 +854,34 @@ export default class Sources extends Component {
 		} catch (e) {
 			this.logLine(t('sources.persistFailed', {error: e.message}));
 		}
+		if (!this._syncing && this.props && this.props.events) {
+			this.props.events.publish({event: 'lxSources', data: {from: this}});
+		}
+	}
+
+	/* 2026-12-30：导入源脚本的 lx.request 一律经同源 /api/proxy 代流（GET）：
+	 * 目标站（如酷我 wapi）CORS 只放自己的站，浏览器直连必被挡；代流只支持 GET，
+	 * POST/PUT 等仍走浏览器 fetch（受目标站 CORS 限制，失败会按 lx.request 错误回给脚本）。 */
+	lxTransport() {
+		var self = this;
+		return function (url, options, callback) {
+			options = options || {};
+			var cb = (typeof callback === 'function') ? callback : function () {};
+			var method = String(options.method || 'get').toUpperCase();
+			if (method !== 'GET' && method !== 'HEAD') {
+				return fetchTransport(url, options, cb);
+			}
+			var headers = (options.headers && typeof options.headers === 'object') ? options.headers : {};
+			var hb64 = b64Json(headers);
+			self.kuwoFetchText(url, hb64).then(function (text) {
+				var parsed = text;
+				try { parsed = JSON.parse(text); } catch (e) { parsed = text; }
+				cb(null, {statusCode: 200, statusMessage: 'OK', headers: {}, body: parsed, raw: text}, parsed);
+			}, function (err) {
+				cb(err instanceof Error ? err : new Error(String(err)), null, null);
+			});
+			return function () {};
+		};
 	}
 
 	/* G3：老记录升级 —— 站点主页缺省取脚本头 @homepage，注入头缺省按主页生成，走代流默认开 */
@@ -938,7 +997,7 @@ export default class Sources extends Component {
 		var self = this;
 		var host;
 		try {
-			host = new LxHost(rec.script, {});
+			host = new LxHost(rec.script, {transport: this.lxTransport()});
 		} catch (err) {
 			rec.status = 'failed';
 			rec.lastError = err.message;
@@ -1082,10 +1141,18 @@ export default class Sources extends Component {
 	onPlaySourceSelect(e) {
 		var key = e.target.value;
 		var quality = this.qualityOptions(key)[0] || '';
+		var self = this;
 		// UI-5：切平台只清结果与红字（搜索词留在输入框，本来就不落盘；平台选择在 save() 里持久化）
 		this.setState({
 			playSource: key, playQuality: quality, playError: '',
 			kuwoItems: [], kuwoTotal: null, kuwoPn: 1, kuwoBusy: false, kuwoPlayBusy: '', kuwoError: ''
+		}, function () {
+			// 2026-12-30：选完立刻落盘 + 广播给另一个 Sources 实例（原来只在别的操作里 save()，
+			// 且主区实例看不到设置页的选择 ⇒ 点播仍走内置酷我）
+			self.save();
+			if (self.props.events) self.props.events.publish({
+				event: 'lxPlaySource', data: {from: self, source: key, quality: quality}
+			});
 		});
 	}
 	onPlayQualitySelect(e) { this.setState({playQuality: e.target.value, playError: ''}); }
