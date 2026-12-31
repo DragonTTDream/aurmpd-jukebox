@@ -4,6 +4,7 @@ import {IconMessage,CoverArt} from './common'
 import {Messages} from './app'
 import {sendCommand} from '../mpdws'
 import {getLanguage, t} from '../i18n'
+import {API} from '../api.js'
 
 // i18n 词条存在就用它，否则回退到内置文案（避免为两句话改字典，也避免键缺失时显示裸键名）
 function tOr(key, fallback) {
@@ -377,7 +378,7 @@ export class Library extends Component {
 	}
 
 	loadAlbums() {
-		fetch("/api/library")
+		fetch(API.LIBRARY)
 		.then(response =>{
 			if (!response.ok) {
 				throw new Error(t('errors.httpFailed', {status: response.status}));
@@ -530,7 +531,7 @@ export class Library extends Component {
 	fetchAlbum(id) {
 		if (this.albumCache[id]) return Promise.resolve(this.albumCache[id]);
 
-		return fetch("/api/library", {
+		return fetch(API.LIBRARY, {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/json',

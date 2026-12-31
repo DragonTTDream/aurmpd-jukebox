@@ -7,6 +7,7 @@ import {t} from '../i18n'
 import {isOnline, qualityKey, uriOf} from './nowplaying'
 import {isFavorite, toggleFavorite, subscribeFavorites, loadFavorites, getFavorites} from './favStore'
 import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
+import {API} from '../api.js'
 
 /* Queue rows carry no platform id; keep title/artist/album/duration so the
  * favorite can be replayed by searching the same title when needed. */
@@ -159,7 +160,7 @@ export default class PlayerQueue extends Component {
 				this.reportCount(Number(event.data.queueLength) || 0);
 				break;
 			case "playerEnqueued":
-				fetch("/api/queue")
+				fetch(API.QUEUE)
 				.then(response =>{
 					if (!response.ok) {
 						throw new Error(t('errors.httpFailed', {status: response.status}));

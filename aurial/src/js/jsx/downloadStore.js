@@ -9,9 +9,11 @@
  *   GET      /api/download/status {"tasks":[{id,state,path,bytes,error,ts}]}
  */
 
+import {API} from '../api.js';
+
 export function fetchDownloadDirs() {
 	if (typeof fetch !== 'function') return Promise.resolve({dirs: [], default: ''});
-	return fetch('/api/download/dirs').then(function (r) {
+	return fetch(API.DOWNLOAD_DIRS).then(function (r) {
 		if (!r || !r.ok) throw new Error('http ' + (r ? r.status : '?'));
 		return r.json();
 	}).then(function (payload) {
@@ -43,7 +45,7 @@ function errorText(r) {
 
 export function saveDownloadDirs(payload) {
 	if (typeof fetch !== 'function') return Promise.reject(new Error('fetch unavailable'));
-	return fetch('/api/download/dirs', {
+	return fetch(API.DOWNLOAD_DIRS, {
 		method: 'POST',
 		headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
 		body: JSON.stringify(payload || {dirs: [], default: ''})
@@ -55,7 +57,7 @@ export function saveDownloadDirs(payload) {
 
 export function startDownload(payload) {
 	if (typeof fetch !== 'function') return Promise.reject(new Error('fetch unavailable'));
-	return fetch('/api/download', {
+	return fetch(API.DOWNLOAD, {
 		method: 'POST',
 		headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
 		body: JSON.stringify(payload || {})
@@ -67,7 +69,7 @@ export function startDownload(payload) {
 
 export function fetchDownloadStatus() {
 	if (typeof fetch !== 'function') return Promise.resolve([]);
-	return fetch('/api/download/status').then(function (r) {
+	return fetch(API.DOWNLOAD_STATUS).then(function (r) {
 		if (!r || !r.ok) throw new Error('http ' + (r ? r.status : '?'));
 		return r.json();
 	}).then(function (payload) {

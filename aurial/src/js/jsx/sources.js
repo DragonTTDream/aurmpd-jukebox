@@ -6,6 +6,7 @@ import {queueCacheRequest, postQueueCache} from './queueCacheStore'
 import {entityTrack, resolveEntityTracks, entityShouldFetchNextPage, MAX_ENTITY_SONGS, MAX_ENTITY_PAGES} from './entityQueue'
 import {UniqueID} from '../util'
 import {t} from '../i18n'
+import {API} from '../api.js'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH, fetchTransport} from './lxhost'
 import {
 	KUWO_SOURCE, KUWO_HOMEPAGE, KUWO_REFERER, KUWO_USER_AGENT, SEARCH_RN,
@@ -46,7 +47,7 @@ const UI_KEY = 'lxSourcesUi';      // 启用状态与顺序（与记录分离，
    lxSources/lxSourcesUi、notifications/backgroundArt/trackBuffer/lang 都不撞名）。
    逻辑只读这个键；RELAY_DEFAULT_BASE 是设置页默认值字符串，不参与任何判断。 */
 export const RELAY_KEY = 'lxRelayBase';
-export const RELAY_DEFAULT_BASE = '/api/proxy';   // G7-S3：代流做进点歌机本体，同源相对基址
+export const RELAY_DEFAULT_BASE = API.PROXY;   // G7-S3：代流做进点歌机本体，同源相对基址（常量在 api.js）
 // 代流缺 h 时注入的固定 UA（与 work/g3/relay/jukebox-relay.py 里的常量逐字一致）
 export const RELAY_DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 

@@ -40,6 +40,7 @@ extern char **environ;
 #include "proxy.hpp"   // G7-S3 同源转发
 #include "queue_play_logic.h"
 #include "settings_store.h"   /* 端口设置：.mpd/aurmpd-settings.json（C 单元，extern "C" 已包好） */
+#include "api_paths.h"        /* C-11：/api/* 路径常量的唯一权威定义（逐字节等于原字面量） */
 
 
 using json = nlohmann::json;
@@ -2664,26 +2665,26 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
        （main.cpp 的 c->send.buf + 9）→ 越界读 → SIGSEGV。
        局域网内任何一次错误方法的请求（甚至浏览器预取）都能把服务打崩。 */
     {
-        bool is_post_route = mg_match(hm->uri, mg_str("/api/queue/add/*"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/queue/replace/*"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/queue/del"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/library"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/sources"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/download/dirs"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/favorites"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/download"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/queue/cache"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/settings/port"), NULL);
-        bool is_get_route  = mg_match(hm->uri, mg_str("/api/hello"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/queue"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/library"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/sources"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/download/dirs"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/favorites"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/download/status"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/cache/stats"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/proxy"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/settings/port"), NULL) ||
+        bool is_post_route = mg_match(hm->uri, mg_str(API_QUEUE_ADD_STAR), NULL) ||
+                             mg_match(hm->uri, mg_str(API_QUEUE_REPLACE_STAR), NULL) ||
+                             mg_match(hm->uri, mg_str(API_QUEUE_DEL), NULL) ||
+                             mg_match(hm->uri, mg_str(API_LIBRARY), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SOURCES), NULL) ||
+                             mg_match(hm->uri, mg_str(API_DOWNLOAD_DIRS), NULL) ||
+                             mg_match(hm->uri, mg_str(API_FAVORITES), NULL) ||
+                             mg_match(hm->uri, mg_str(API_DOWNLOAD), NULL) ||
+                             mg_match(hm->uri, mg_str(API_QUEUE_CACHE), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL);
+        bool is_get_route  = mg_match(hm->uri, mg_str(API_HELLO), NULL) ||
+                             mg_match(hm->uri, mg_str(API_QUEUE), NULL) ||
+                             mg_match(hm->uri, mg_str(API_LIBRARY), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SOURCES), NULL) ||
+                             mg_match(hm->uri, mg_str(API_DOWNLOAD_DIRS), NULL) ||
+                             mg_match(hm->uri, mg_str(API_FAVORITES), NULL) ||
+                             mg_match(hm->uri, mg_str(API_DOWNLOAD_STATUS), NULL) ||
+                             mg_match(hm->uri, mg_str(API_CACHE_STATS), NULL) ||
+                             mg_match(hm->uri, mg_str(API_PROXY), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL) ||
                              mg_match(hm->uri, mg_str("/stream"), NULL);  // G7-S3b：/stream 为同源转发的兼容别名（同语义）
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
                          (is_get_route  && mg_match(hm->method, mg_str("GET"), NULL));
@@ -2694,9 +2695,9 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
         }
     }
 
-    if (mg_match(hm->uri, mg_str("/api/hello"), NULL)) {              // REST API call?
+    if (mg_match(hm->uri, mg_str(API_HELLO), NULL)) {              // REST API call?
         mg_http_reply(c, 200, "", "{%m:%d}\n", MG_ESC("status"), 1);    // Yes. Respond JSON
-    }else if(mg_match(hm->uri, mg_str("/api/queue/add/*"), NULL)) {//将浏览器发送的json转成song并加入mpd queue
+    }else if(mg_match(hm->uri, mg_str(API_QUEUE_ADD_STAR), NULL)) {//将浏览器发送的json转成song并加入mpd queue
         if(mg_match(hm->method, mg_str("POST"),NULL)){
             //printf("POST request body: %.*s\n", (int) hm->body.len, hm->body.buf);
              bool ok = false;
@@ -2707,13 +2708,13 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 replyBadRequest(c);
                 return;
             }
-            if(mg_match(hm->uri, mg_str("/api/queue/add/play"), NULL))
+            if(mg_match(hm->uri, mg_str(API_QUEUE_ADD_PLAY), NULL))
                SQ.playSid(queue_sid);//播放
             std::string qj = SQ.toJson();
             mpd_unlock();
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", qj.c_str());
         }
-    }else if(mg_match(hm->uri, mg_str("/api/queue/replace/*"), NULL)) {//将浏览器发送的json转成song并替换mpd queue
+    }else if(mg_match(hm->uri, mg_str(API_QUEUE_REPLACE_STAR), NULL)) {//将浏览器发送的json转成song并替换mpd queue
         if(mg_match(hm->method, mg_str("POST"),NULL)){
             //printf("POST request body: %.*s\n", (int) hm->body.len, hm->body.buf);
             bool ok = false;
@@ -2727,13 +2728,13 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 replyBadRequest(c);
                 return;
             }
-            if(mg_match(hm->uri, mg_str("/api/queue/replace/play"), NULL))
+            if(mg_match(hm->uri, mg_str(API_QUEUE_REPLACE_PLAY), NULL))
                 SQ.playPos(0);
             std::string qj = SQ.toJson();
             mpd_unlock();
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", qj.c_str());
         }
-    }else if(mg_match(hm->uri, mg_str("/api/queue/del"), NULL)) { //删除某歌曲
+    }else if(mg_match(hm->uri, mg_str(API_QUEUE_DEL), NULL)) { //删除某歌曲
         if(mg_match(hm->method, mg_str("POST"),NULL)){
             //printf("POST request body: %.*s\n", (int) hm->body.len, hm->body.buf);
             mpd_lock();//与轮询线程的队列同步串行化
@@ -2746,19 +2747,19 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", qj.c_str());
         }                      
-    }else if(mg_match(hm->uri, mg_str("/api/queue/cache"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_QUEUE_CACHE), NULL)) {
         if(mg_match(hm->method, mg_str("POST"), NULL)){
             handleQueueCachePost(c, hm);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/cache/stats"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_CACHE_STATS), NULL)) {
         if(mg_match(hm->method, mg_str("GET"), NULL)){
             replyCacheStats(c);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/queue"), NULL)) { //查询队列
+    }else if(mg_match(hm->uri, mg_str(API_QUEUE), NULL)) { //查询队列
         if(mg_match(hm->method, mg_str("GET"),NULL)){
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", queueJson().c_str());
         }
-    }else if(mg_match(hm->uri, mg_str("/api/library"), NULL)) { //查询专辑列表
+    }else if(mg_match(hm->uri, mg_str(API_LIBRARY), NULL)) { //查询专辑列表
         if(mg_match(hm->method, mg_str("GET"),NULL)){
             // 只回快照并置刷新（下一 tick 由 mpd 轮询线程扫全库）；不再在事件线程里持锁 list_all_meta
             s_libDirty.store(true);
@@ -2777,7 +2778,7 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", albumJson.c_str());
         }
-    }else if(mg_match(hm->uri, mg_str("/api/sources"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_SOURCES), NULL)) {
         // 2026-12-31：音源（lx 自定义源脚本 + 点歌来源偏好）存这台机器上，跨设备共享。
         // 文件与队列元数据同目录：.mpd/aurmpd-sources.json；GET 取原文，POST 覆盖写。
         const char *sfile = ".mpd/aurmpd-sources.json";
@@ -2815,34 +2816,34 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"status\":1}\n");
         }
-    }else if(mg_match(hm->uri, mg_str("/api/download/dirs"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_DOWNLOAD_DIRS), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {
             replyDownloadDirs(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveDownloadDirs(c, hm);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/settings/port"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL)) {
         /* 端口设置：GET 读形状，POST 写文件（写 + 重启生效，不改本机任何监听） */
         if (mg_match(hm->method, mg_str("GET"), NULL)) {
             replySettingsPort(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveSettingsPort(c, hm);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/favorites"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_FAVORITES), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {
             replyFavorites(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveFavorites(c, hm);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/download/status"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_DOWNLOAD_STATUS), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {
             replyDownloadStatus(c);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/download"), NULL)) {
+    }else if(mg_match(hm->uri, mg_str(API_DOWNLOAD), NULL)) {
         if (mg_match(hm->method, mg_str("POST"), NULL)) {
             handleDownloadPost(c, hm);
         }
-    }else if(mg_match(hm->uri, mg_str("/api/proxy"), NULL)
+    }else if(mg_match(hm->uri, mg_str(API_PROXY), NULL)
              || mg_match(hm->uri, mg_str("/stream"), NULL)) { // G7-S3b 同源转发（GET）；/stream 为兼容别名，同一调用点
         if(mg_match(hm->method, mg_str("GET"),NULL)){
             proxy_handle(c, hm);   // 全部回包（含 400/403/502/504 拒绝）在 proxy.cpp 里做

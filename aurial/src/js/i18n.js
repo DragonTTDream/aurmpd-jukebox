@@ -10,6 +10,8 @@
  * - `onLanguageChange(fn)` lets the UI re-render immediately on a switch.
  */
 
+import {API} from './api.js';
+
 export const STORAGE_KEY = 'lang';
 
 const en = {
@@ -191,7 +193,7 @@ const en = {
 	'settings.audioFailedDetail': 'Could not change the audio output: {error}',
 	'settings.relaySection': 'Relay streaming (G3)',
 	'settings.relayBase': 'Relay base URL',
-	'settings.relayBasePlaceholder': '/api/proxy',
+	'settings.relayBasePlaceholder': API.PROXY,
 	'settings.relayHint': 'Online links are rewritten to <relay base>?u=<encoded link>&h=<base64 headers> before mpd ever sees them, so the relay injects the Referer and User-Agent a source demands: this mpd build has no header option in its curl plugin, so hotlink-protected URLs fail on a direct connection. The jukebox serves the relay itself at /api/proxy, so the default is a same-origin path and nothing else has to run; a base written only as scheme://host:port gets /stream appended, a path starting with / is used as it is.',
 	'settings.relayBadBase': 'The relay base URL must start with http:// or https://, so it was not saved.',
 	'settings.portSection': 'Listening port',
@@ -656,7 +658,7 @@ const zhCN = {
 	'settings.audioFailedDetail': '无法修改音频输出：{error}',
 	'settings.relaySection': '代流（同源转发）',
 	'settings.relayBase': '代流基址',
-	'settings.relayBasePlaceholder': '/api/proxy',
+	'settings.relayBasePlaceholder': API.PROXY,
 	'settings.relayHint': '在线直链在交给 mpd 之前会先改写成 <代流基址>?u=<编码后的直链>&h=<base64 头>，由代流替 mpd 注入站点要求的 Referer 与 User-Agent（mpd 该 build 的 curl 插件没有任何 header 项，防盗链直链直连必挂）。点歌机本体就在 /api/proxy 提供代流，默认是同源相对路径，不需要另外跑一台机器；只写到 scheme://主机:端口 时会自动补上 /stream，以 / 开头的路径原样使用。',
 	'settings.relayBadBase': '代流基址必须以 http:// 或 https:// 开头，本次未保存。',
 	'settings.portSection': '监听端口',

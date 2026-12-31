@@ -23,6 +23,9 @@
 
 /* ---------------- 取证常量（逐字，不许自扩） ---------------- */
 
+/* C-12：路径常量收进 api.js（本地纯常量模块，CommonJS 引用，零外部包） */
+var API = require('../api').API;
+
 var KUWO_HOST = 'https://wapi.kuwo.cn';
 var KUWO_SOURCE = 'kuwo';
 var KUWO_HOMEPAGE = 'https://www.kuwo.cn';
@@ -31,7 +34,7 @@ var KUWO_REFERER = 'https://www.kuwo.cn/';
 var KUWO_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 
 var SEARCH_PATH = '/openapi/v1/www/search/searchMusicBykeyWord';
-var PLAYURL_PATH = '/api/v1/www/music/playUrl';
+var PLAYURL_PATH = API.KUWO_PLAYURL;
 var LYRIC_PATH = '/openapi/v1/www/lyric/getlyric';
 
 // 取证未测 rn/pn 上限 ⇒ 本批 rn 固定 20，"下一页"无上限保护（spec §六.1，写进结论）
@@ -140,23 +143,14 @@ function playlistSongsTargetUrl(playlistId, pn, rn) {
 /* ---------------- 多平台搜索目标 URL（2026-12-30 实测：酷狗 mobilecdn 200、网易云 music.163 200；QQ search 500 没做） ---------------- */
 
 var KUGOU_SEARCH_HOST = 'http://mobilecdn.kugou.com';
-var KUGOU_SEARCH_PATH = '/api/v3/search/song';
-var KUGOU_SEARCH_PATHS = {
-	music: '/api/v3/search/song',
-	artist: '/api/v3/search/singer',
-	album: '/api/v3/search/album',
-	playlist: '/api/v3/search/special'
-};
-var KUGOU_ENTITY_PATHS = {
-	artist: '/api/v3/singer/song',
-	album: '/api/v3/album/song',
-	playlist: '/api/v3/special/song'
-};
+var KUGOU_SEARCH_PATH = API.KUGOU_SEARCH_PATH;
+var KUGOU_SEARCH_PATHS = API.KUGOU_SEARCH_PATHS;
+var KUGOU_ENTITY_PATHS = API.KUGOU_ENTITY_PATHS;
 var KUGOU_ENTITY_ID_KEYS = { artist: 'singerid', album: 'albumid', playlist: 'specialid' };
 var NETEASE_SEARCH_HOST = 'https://music.163.com';
-var NETEASE_SEARCH_PATH = '/api/search/get/web';
+var NETEASE_SEARCH_PATH = API.NETEASE_SEARCH_PATH;
 var NETEASE_HTTP_HOST = 'http://music.163.com';
-var NETEASE_PLAYLIST_DETAIL_PATH = '/api/playlist/detail';
+var NETEASE_PLAYLIST_DETAIL_PATH = API.NETEASE_PLAYLIST_DETAIL_PATH;
 var NETEASE_SEARCH_TYPES = { music: 1, artist: 100, album: 10, playlist: 1000 };
 
 /** 酷狗搜索 URL（page 从 1 起；ft 缺省 music，与旧行为逐字同形） */

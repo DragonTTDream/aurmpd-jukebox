@@ -172,12 +172,17 @@ step('kw-source-has-no-localStorage',
 	srcText.indexOf('localStorage') < 0,
 	'localStorage hits=' + (srcText.match(/localStorage/g) || []).length);
 
-/* 13. kw.js 源码不含直连 wapi.kuwo.cn 的 fetch（只允许经代流包装的构造） */
+/* 13. kw.js 源码不含直连 wapi.kuwo.cn 的 fetch（只允许经代流包装的构造）
+ *     C-12（2026-12-31）：路径字面量搬进 api.js 后，kw.js 多了一条本地常量引用
+ *     require('../api')。原「源码不含 require(」改成「源码里的 require 只许是
+ *     require('../api')」——意图不变：不发网络、不引任何外部包与 node 核心模块。 */
+var requireSites = srcText.match(/require\([^)]*\)/g) || [];
+var foreignRequires = requireSites.filter(function (r) { return r !== "require('../api')"; });
 step('kw-source-has-no-direct-wapi-fetch',
 	srcText.indexOf('fetch(') < 0 && srcText.indexOf('fetch (') < 0 &&
 	srcText.indexOf('XMLHttpRequest') < 0 && srcText.indexOf('navigator.sendBeacon') < 0 &&
-	srcText.indexOf('http.get') < 0 && srcText.indexOf('require(') < 0,
-	'fetch/XMLHttpRequest/sendBeacon 必须全部为 0');
+	srcText.indexOf('http.get') < 0 && foreignRequires.length === 0,
+	'fetch/XMLHttpRequest/sendBeacon 必须全部为 0; 外来 require=' + JSON.stringify(foreignRequires));
 
 /* 14. 三个端点路径逐字（spec §二.2 与 brief §2，只允许出现在经代流包装的目标构造里） */
 step('endpoint-paths-verbatim',

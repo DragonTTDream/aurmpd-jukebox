@@ -18,6 +18,8 @@
  * module for settings.test.js (node >= 22 require(esm)).
  */
 
+import {API} from '../api.js';
+
 export const PORT_MIN = 1024;
 export const PORT_MAX = 65535;
 export const PORT_MPD = 6600;
@@ -37,7 +39,7 @@ export function fetchPort() {
 	if (typeof fetch !== 'function') {
 		return Promise.resolve({saved: 0, effective: PORT_DEFAULT, restart_needed: false, source: 'default'});
 	}
-	return fetch('/api/settings/port').then(function (r) {
+	return fetch(API.SETTINGS_PORT).then(function (r) {
 		if (!r || !r.ok) throw new Error('http ' + (r ? r.status : '?'));
 		return r.json();
 	}).then(function (payload) {
@@ -66,7 +68,7 @@ function errorText(r) {
 
 export function savePort(port) {
 	if (typeof fetch !== 'function') return Promise.reject(new Error('fetch unavailable'));
-	return fetch('/api/settings/port', {
+	return fetch(API.SETTINGS_PORT, {
 		method: 'POST',
 		headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
 		body: JSON.stringify({port: port})

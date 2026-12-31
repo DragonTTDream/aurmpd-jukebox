@@ -10,6 +10,9 @@
  * CommonJS exports (like kw.js) so node can require this module for fav2.test.js.
  */
 
+/* C-12：路径常量收进 api.js（CommonJS 写法，node 22 可 require(ESM)） */
+var API = require('../api').API;
+
 var DEFAULT_FOLDER_ID = 'default';
 var DEFAULT_FOLDER_NAME = '默认收藏夹';
 
@@ -211,7 +214,7 @@ function isFavorite(item, folder) {
 
 function loadFavorites() {
 	if (typeof fetch !== 'function') return Promise.resolve(getFavorites());
-	return fetch('/api/favorites').then(function (r) {
+	return fetch(API.FAVORITES).then(function (r) {
 		if (!r || !r.ok) throw new Error('http ' + (r ? r.status : '?'));
 		return r.json();
 	}).then(function (payload) {
@@ -223,7 +226,7 @@ function loadFavorites() {
 }
 
 function postJson(body) {
-	return fetch('/api/favorites', {
+	return fetch(API.FAVORITES, {
 		method: 'POST',
 		headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
 		body: JSON.stringify(body)

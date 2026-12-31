@@ -5,9 +5,11 @@
  * 单独放一个模块是为了不动 sources.js 里被单测固定数目的 fetch( 调用点（4 处）。
  */
 
+import {API} from '../api.js';
+
 export function loadServerSources() {
 	if (typeof fetch !== 'function') return Promise.resolve(null);
-	return fetch('/api/sources').then(function (r) {
+	return fetch(API.SOURCES).then(function (r) {
 		if (!r || !r.ok) throw new Error('http ' + (r ? r.status : '?'));
 		return r.json();
 	}).then(function (payload) {
@@ -19,7 +21,7 @@ export function loadServerSources() {
 
 export function saveServerSources(payload) {
 	if (typeof fetch !== 'function') return Promise.resolve(null);
-	return fetch('/api/sources', {
+	return fetch(API.SOURCES, {
 		method: 'POST',
 		headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
 		body: JSON.stringify(payload || {})

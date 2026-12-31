@@ -6,6 +6,7 @@ import {Messages} from './app'
 import {t, getLanguage, setLanguage} from '../i18n'
 import {APP_VERSION, UPSTREAM_NAME} from '../version'
 import {queueCacheRequest} from './queueCacheStore'
+import {API} from '../api.js'
 
 
 // socket 与带队列的发送函数统一在 ../mpdws 中管理（连上之前会排队，不会抛异常）
@@ -266,7 +267,7 @@ export default class Player extends Component {
 
 		//track添加至mpd
 		if(action === 'REPLACE'){
-			fetch("/api/queue/replace/play",{ //replace the queue and play
+			fetch(API.QUEUE_REPLACE_PLAY,{ //replace the queue and play
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
@@ -328,7 +329,7 @@ export default class Player extends Component {
 		}
 
 		if(action === 'DEL'){ // remove a track from queue
-			fetch("/api/queue/del",{
+			fetch(API.QUEUE_DEL,{
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
@@ -448,7 +449,7 @@ export class PlaybackBar extends Component {
 
 	fetchQueue() {
 		var reqId = ++this._queueReq;
-		fetch("/api/queue")
+		fetch(API.QUEUE)
 		.then(response => {
 			if (!response.ok) {
 				throw new Error(t('errors.httpFailed', {status: response.status}));

@@ -11,6 +11,11 @@
  * unchanged (hard assertion in sources.test.js).
  */
 
+/* C-12：路径常量收进 api.js（CommonJS 写法，node 22 可 require(ESM)） */
+var apiMod = require('../api');
+var API = apiMod.API;
+var queueAddEndpoint = apiMod.queueAddEndpoint;
+
 function isCacheableOnlineTrack(track) {
 	if (!track || typeof track !== 'object') return false;
 	var src = String(track.source == null ? '' : track.source).trim();
@@ -19,7 +24,7 @@ function isCacheableOnlineTrack(track) {
 	if (url === '') return false;
 	if (/^https?:\/\//i.test(url)) return true;
 	if (url.charAt(0) === '/' &&
-		(url.indexOf('/api/proxy') === 0 || url.indexOf('/api/stream') === 0)) return true;
+		(url.indexOf(API.PROXY) === 0 || url.indexOf(API.STREAM) === 0)) return true;
 	return false;
 }
 
@@ -39,7 +44,7 @@ function queueCacheRequest(action, tracks) {
 	var online = list.length > 0 && list.every(isCacheableOnlineTrack);
 	if (online) {
 		return {
-			url: '/api/queue/cache',
+			url: API.QUEUE_CACHE,
 			options: {
 				method: 'POST',
 				headers: {
@@ -54,7 +59,7 @@ function queueCacheRequest(action, tracks) {
 		};
 	}
 	/* Local / Subsonic / already-downloaded playlists stay on the old endpoints. */
-	var endpoint = (action === 'add') ? '/api/queue/add/' : '/api/queue/add/play';
+	var endpoint = queueAddEndpoint(action);
 	return {
 		url: endpoint,
 		options: {

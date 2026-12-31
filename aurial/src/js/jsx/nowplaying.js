@@ -4,6 +4,7 @@ import {t} from '../i18n'
 import {CoverArt} from './common'
 import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton, PlayerPriorButton, PlayerPlayToggleButton, PlayerNextButton} from './player'
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
+import {API} from '../api.js'
 
 const fetch = require('node-fetch');
 
@@ -15,7 +16,7 @@ const fetch = require('node-fetch');
  *     字段来自后端 src/mpd_client.c:1180-1183（state/volume/repeat/single/
  *     crossfade/consume/random/songpos/elapsedTime/totalTime/currentsongid/
  *     queueLength/queueVersion）。音量当前值就是这里的 volume（0..100 整数）。
- *   - 队列：与 queue.js:29 完全相同的一次 fetch("/api/queue")（URL、请求形状逐字
+ *   - 队列：与 queue.js:29 完全相同的一次 fetch(API.QUEUE)（URL、请求形状逐字
  *     保留），起手式也与 queue.js:13 一样——mount 时广播一次 "playerEnqueued"。
  *   - 当前播放曲目：队列条目里 queue_sid == state.currentsongid 的那一条；
  *     tracklist.js:38 广播的 "songchange" 同样接受，作为队列还没拉出来时的补充。
@@ -216,7 +217,7 @@ export default class NowPlaying extends Component {
 
 	fetchQueue() {
 		var reqId = ++this._queueReq;
-		fetch("/api/queue")
+		fetch(API.QUEUE)
 		.then(response => {
 			if (!response.ok) {
 				throw new Error(t('errors.httpFailed', {status: response.status}));
