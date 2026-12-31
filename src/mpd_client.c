@@ -579,6 +579,12 @@ static int audio_read_restart_result(char *out, size_t outlen)
     return -1;
 }
 
+/* 洗牌标志在公共路径里被读写（MPD_API_TOGGLE_RANDOM 的 case、重启恢复、
+ * 1 Hz 状态广播），Windows 侧声明在上面那块里；非 Windows 侧必须也要有，
+ * 否则本文件在 Linux 下编译不过（2026-12-31 容器闸门实测：
+ * mpd_client.c:845/1275/1454 's_shuffle_mode' undeclared）。 */
+static int s_shuffle_mode = 0;
+
 #endif /* _WIN32 */
 
 static int mpd_api_set_audio_device(const char *cmd, char *buffer)
