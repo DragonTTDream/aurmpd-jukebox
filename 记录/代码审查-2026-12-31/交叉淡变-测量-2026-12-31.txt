@@ -1,0 +1,35 @@
+# 交叉淡变（B4）测量与交付决定 — 2026-12-31
+
+现场：生产机 192.168.1.12（`C:\jukebox-1.0.3-win64\jukebox-1.0.3-win64\`），托盘 5296 / mpd **1872** 全程未动，队列 20 首完好。
+
+## 结论（三条，全部可复算）
+
+1. **状态时间戳测不出交叉淡变**。同一对 12 秒正弦 mp3（440Hz/880Hz），crossfade 开/关，mpd 报"当前曲目"切换时间：
+   - 容器 mpd 0.24.4 + null 出声：`OFF_SWITCH_MS=12029` / `ON(cf=6000)=12029`（`/tmp/v110-cf.txt`）
+   - buffer 131072：`cf0=12029` / `cf2000=12029`；buffer 4194304：`cf0=12029` / `cf2000=12029`（`/tmp/v110-cf4.txt`）
+   → 差别 0。**我前四版的测量方法本身无效**（淡变发生在音频流里重叠，mpd 状态里当前曲目的切换时刻不变）。
+2. **源码层面**（mpd 0.23.5 官方源码，`https://musicpd.org/download/mpd/0.23/mpd-0.23.5.tar.xz`，解包在 `/tmp/cfwork/mpd-0.23.5`）：
+   - 出声插件结构体只有 4 个字段，**没有任何淡变能力位**：`src/output/plugins/WinmmOutputPlugin.cxx` 尾部
+     `const struct AudioOutputPlugin winmm_output_plugin = { "winmm", winmm_output_test_default_device, WinmmOutput::Create, &winmm_mixer_plugin };`
+   - 淡变实现在**播放线程**：`src/player/Thread.cxx:1046-1067`（`CrossFadeSettings::Calculate(..., buffer.GetSize() - buffer_before_play)`，算出 0 ⇒ `CrossFadeState::DISABLED`）。
+   - 读法（**未实测**）：淡变时长要装得进出声缓冲；生产 mpd 的 winmm 出声未配 `buffer_size` ⇒ 默认 128KB，6 秒淡变需 ≈1.06MB ⇒ 会被 `Calculate` 判 0。
+3. **生产 `mpc save` 失败**：`save_rc=1`（`/tmp/v110-cf.txt`）⇒ 生产 mpd 的 playlist_directory 不可用，**队列不能靠 mpd 存/还**（部署时保队列靠"只换 aurmpd、不碰 mpd"，实测 20 首存活）。
+
+## 试过的路与其结果
+
+- 独立测试 mpd（6601，winmm，SYSTEM 会话）：**起不来**（30 秒内 6601 不监听，`/tmp/v110-cf2.txt`）。候选机理：winmm 取声卡要交互式窗口站，SYSTEM 会话没有 —— 未证实，**不写成根因**。
+- 第 5 版（mpd `fifo` 出声收 PCM + 频谱判 440/880 重叠，分析器 `/tmp/cfwork/analyze.py`）：作业空转（护栏连报静默 180–300 秒 ×12 轮），**用户授权后 proc_kill 杀掉**，未出结果。
+
+## 交付决定（B4）
+
+前端**发命令 + 显示服务端回显真值**：设置页 `TOGGLE_CROSSFADE,<ms>`（预设 0/2000/5000/10000ms），显示服务端 `state.crossfade`。**淡变听感：未实测**，界面文案不得声称"听得到淡变"。已提交 `ddb25bd`（9 份单测全绿）。
+
+## 复算命令
+
+```
+bash /tmp/v110-cf4.sh                # buffer 对照（已跑成，marker=cf4-done）
+bash /tmp/v110-cf3.sh                # 源码下载+grep（已跑成）
+tar -xf /tmp/cfwork/mpd.tar.xz -C /tmp/cfwork
+sed -n '1038,1070p' /tmp/cfwork/mpd-0.23.5/src/player/Thread.cxx
+bash /tmp/v110-cf5.sh                # PCM 频谱法（未跑成，作业被杀）
+```

@@ -265,6 +265,224 @@ async function main() {
 	step('no-fetch-fetchport-resolves-with-default', g4.effective === 8600 && g4.saved === 0, JSON.stringify(g4));
 	step('no-fetch-saveport-rejects', r4 === 'rejected', String(r4));
 
+	/* ---- 7. B8/B5/B6（2027-01-01）：契约表逐字节 + 三个新 store 的请求形状 ---- */
+	var capStore = require('./capabilityStore');
+	var bmStore = require('./bookmarkStore');
+	var lyStore = require('./localLyricStore');
+	var API = require('../api.js').API;
+
+	var pathsSrc = fs.readFileSync(path.resolve(__dirname, '../../../../src/api_paths.h'), 'utf8');
+	var pairRe = /constexpr const char \*([A-Z0-9_]+)\s*=\s*"([^"]*)"/g;
+	/* 两个带 '*' 的常量在前端是前缀（末尾 '*' 写作 '/'，后端按 mg_match 的 '*' 通配匹配）：
+	   这是既有约定（api.js:28,30 的注释），其余常量必须逐字节相等。 */
+	var STAR_PAIRS = {API_QUEUE_ADD_STAR: 'QUEUE_ADD', API_QUEUE_REPLACE_STAR: 'QUEUE_REPLACE'};
+	var pair, pairs = 0, apiMiss = [];
+	while ((pair = pairRe.exec(pathsSrc)) !== null) {
+		pairs++;
+		var key = STAR_PAIRS[pair[1]] || pair[1].replace(/^API_/, '');
+		var expect = pair[2];
+		if (STAR_PAIRS[pair[1]]) {
+			/* 后端常量以 '*' 结尾（mg_match 通配），前端是通配之前的前缀：逐字节 = 去掉末尾 '*' */
+			if (expect.charAt(expect.length - 1) !== '*') { apiMiss.push(pair[1] + ' backend suffix is not *'); continue; }
+			expect = expect.substring(0, expect.length - 1);
+		}
+		if (API[key] !== expect) apiMiss.push(pair[1] + '->' + key + '=' + JSON.stringify(API[key]) + ' vs ' + JSON.stringify(expect));
+	}
+	step('api-paths-h-constants-all-match-api-js-byte-for-byte',
+		pairs === 20 && apiMiss.length === 0, 'constants=' + pairs + ' mismatch=' + apiMiss.join(','));
+	step('three-new-endpoints-are-in-the-contract-table',
+		API.CAPABILITIES === '/api/capabilities' && API.LYRICS_LOCAL === '/api/lyrics/local' && API.BOOKMARK === '/api/bookmark',
+		JSON.stringify([API.CAPABILITIES, API.LYRICS_LOCAL, API.BOOKMARK]));
+
+	var httpSrc = fs.readFileSync(path.resolve(__dirname, '../../../../src/http_server.cpp'), 'utf8');
+	step('server-route-table-lists-the-three-new-endpoints',
+		httpSrc.indexOf('{API_CAPABILITIES,') >= 0 && httpSrc.indexOf('{API_LYRICS_LOCAL,') >= 0 &&
+		httpSrc.indexOf('{API_BOOKMARK,') >= 0, 'kApiRoutes entries missing');
+	step('server-dispatch-branches-match-the-contract-table',
+		httpSrc.indexOf('mg_str(API_CAPABILITIES)') >= 0 && httpSrc.indexOf('mg_str(API_LYRICS_LOCAL)') >= 0 &&
+		httpSrc.indexOf('mg_str(API_BOOKMARK)') >= 0, 'dispatch branches missing');
+
+	currentPayload = {ok: true, version: '1.1.0', endpoints: [
+		{method: 'GET', path: '/api/hello', pattern: false},
+		{method: 'POST', path: '/api/queue/add/*', pattern: true}
+	], ws_commands: ['MPD_API_SET_PLAY', 'MPD_API_GET_OUTPUTS']};
+	var cap = await capStore.fetchCapabilities();
+	step('capabilities-get-url-method-and-accept-header',
+		lastCall().url === '/api/capabilities' && lastCall().method === 'GET' &&
+		lastCall().rawBody === null && lastCall().headers.Accept === 'application/json',
+		JSON.stringify(lastCall()));
+	step('capabilities-normalizes-endpoints-and-ws-commands',
+		cap.version === '1.1.0' && cap.endpoints.length === 2 && cap.endpoints[1].pattern === true &&
+		cap.wsCommands.length === 2 && cap.wsCommands[1] === 'MPD_API_GET_OUTPUTS',
+		JSON.stringify(cap));
+	step('capabilities-rows-are-label-method-path-with-pattern-star',
+		capStore.capabilityRows(cap)[1].label === 'POST /api/queue/add/* *' &&
+		capStore.capabilityRows(cap)[0].key === 'GET /api/hello',
+		JSON.stringify(capStore.capabilityRows(cap)));
+	step('capabilities-normalize-drops-garbage-items',
+		capStore.normalizeCapabilities({endpoints: [null, 7, {method: 'GET', path: '/x'}], ws_commands: ['A', 3]}).endpoints.length === 1 &&
+		capStore.normalizeCapabilities(null).endpoints.length === 0,
+		'normalize shape');
+
+	currentPayload = {ok: true, version: 1, items: [
+		{id: 'b1', title: 'T1', artist: 'A1', album: 'B1', url: 'x/a.mp3', source: 'local', duration: 213}
+	]};
+	var bms = await bmStore.fetchBookmarks();
+	step('bookmark-list-get-url-and-method',
+		lastCall().url === '/api/bookmark' && lastCall().method === 'GET' && lastCall().rawBody === null,
+		JSON.stringify(lastCall()));
+	step('bookmark-list-normalizes-rows',
+		bms.length === 1 && bms[0].id === 'b1' && bms[0].url === 'x/a.mp3' && bms[0].duration === 213,
+		JSON.stringify(bms));
+	await bmStore.addBookmark({title: 'T1', artist: 'A1', album: 'B1', url: 'x/a.mp3', source: 'local', duration: 213});
+	step('bookmark-add-post-body-is-verbatim-action-add-item',
+		lastCall().url === '/api/bookmark' && lastCall().method === 'POST' &&
+		lastCall().rawBody === JSON.stringify({action: 'add', item: {
+			title: 'T1', artist: 'A1', album: 'B1', url: 'x/a.mp3', source: 'local', duration: 213
+		}}) && lastCall().headers['Content-Type'] === 'application/json',
+		JSON.stringify(lastCall()));
+	await bmStore.deleteBookmark('b1');
+	step('bookmark-delete-post-body-is-verbatim-action-delete-id',
+		lastCall().method === 'POST' && lastCall().rawBody === JSON.stringify({action: 'delete', id: 'b1'}),
+		JSON.stringify(lastCall()));
+	step('bookmark-add-title-falls-back-to-url-when-empty',
+		bmStore.makeBookmarkItem({url: 'x/a.mp3'}).title === 'x/a.mp3' &&
+		bmStore.makeBookmarkItem(null).url === '',
+		JSON.stringify(bmStore.makeBookmarkItem({url: 'x/a.mp3'})));
+	step('bookmark-normalize-empty-doc-is-empty-array',
+		bmStore.normalizeBookmarks({items: []}).length === 0 && bmStore.normalizeBookmarks(null).length === 0,
+		'normalize shape');
+
+	step('local-lyric-path-rejects-online-absolute-and-drive',
+		lyStore.localLyricPath({url: 'x/a.mp3'}) === 'x/a.mp3' &&
+		lyStore.localLyricPath({url: 'http://h/a.mp3'}) === '' &&
+		lyStore.localLyricPath({url: 'https://h/a.mp3'}) === '' &&
+		lyStore.localLyricPath({url: '/etc/passwd'}) === '' &&
+		lyStore.localLyricPath({url: 'C:/music/a.mp3'}) === '' &&
+		lyStore.localLyricPath({url: 'a\\b.mp3'}) === '' &&
+		lyStore.localLyricPath({url: ''}) === '' &&
+		lyStore.localLyricPath(null) === '',
+		'path rules');
+	step('local-lyric-url-encodes-the-path-parameter',
+		lyStore.localLyricUrl('x/赵.mp3') === '/api/lyrics/local?path=' + encodeURIComponent('x/赵.mp3') &&
+		lyStore.localLyricUrl('..') === '/api/lyrics/local?path=..',
+		lyStore.localLyricUrl('x/赵.mp3'));
+
+	var textPayload = '[00:00.10]line one\n[00:04.20]line two\n';
+	var savedFetch = global.fetch;
+	global.fetch = function (url, opts) {
+		calls.push({
+			url: String(url), method: (opts && opts.method) || 'GET',
+			rawBody: (opts && opts.body) ? String(opts.body) : null,
+			headers: (opts && opts.headers) || {}
+		});
+		if (httpFail) {
+			return Promise.resolve({
+				ok: false, status: httpFail.status,
+				json: function () { return Promise.resolve(httpFail.body); },
+				text: function () { return Promise.resolve(''); }
+			});
+		}
+		return Promise.resolve({
+			ok: true, status: 200,
+			json: function () { return Promise.resolve(currentPayload); },
+			text: function () { return Promise.resolve(textPayload); }
+		});
+	};
+
+	currentPayload = {ok: true, version: 1, items: []};
+	var bmEmpty = await bmStore.fetchBookmarks();
+	step('bookmark-list-empty-doc-renders-empty-array',
+		bmEmpty.length === 0 && lastCall().url === '/api/bookmark', JSON.stringify(bmEmpty));
+
+	var lrcText = await lyStore.fetchLocalLyric('x/a.mp3');
+	step('local-lyric-get-asks-with-encoded-path-and-reads-plain-text',
+		lastCall().url === '/api/lyrics/local?path=' + encodeURIComponent('x/a.mp3') &&
+		lastCall().method === 'GET' && lrcText === textPayload,
+		JSON.stringify(lastCall()));
+	var lyErr = '';
+	await lyStore.fetchLocalLyric('').then(function () { lyErr = 'resolved'; }, function (e) { lyErr = e.message; });
+	step('local-lyric-empty-path-asks-nothing', lyErr === 'no local file for this entry', lyErr);
+
+	httpFail = {status: 404, body: {ok: false, error: 'local lyric file not found'}};
+	var l404 = '';
+	await lyStore.fetchLocalLyric('x/b.mp3').then(function () { l404 = 'resolved'; }, function (e) { l404 = e.message; });
+	httpFail = null;
+	step('local-lyric-404-rejects-with-server-error-text', l404 === 'local lyric file not found', l404);
+
+	httpFail = {status: 400, body: {ok: false, error: 'path must be relative to mpd music_directory: no \'..\' and no absolute path'}};
+	var esc400 = '';
+	await lyStore.fetchLocalLyric('a/../../etc/passwd').then(function () { esc400 = 'resolved'; }, function (e) { esc400 = e.message; });
+	httpFail = null;
+	step('local-lyric-escape-path-400-carries-server-reason',
+		esc400.indexOf('no \'..\'') >= 0, esc400);
+
+	httpFail = {status: 400, body: {ok: false, error: 'item.url is required (a bookmark must be playable)'}};
+	var addErr = '';
+	await bmStore.addBookmark({title: 'no url'}).then(function () { addErr = 'resolved'; }, function (e) { addErr = e.message; });
+	httpFail = null;
+	step('bookmark-add-without-url-carries-server-reason',
+		addErr.indexOf('item.url is required') >= 0, addErr);
+
+	httpFail = {status: 404, body: {ok: false, error: 'bookmark id not found'}};
+	var delErr = '';
+	await bmStore.deleteBookmark('b9').then(function () { delErr = 'resolved'; }, function (e) { delErr = e.message; });
+	httpFail = null;
+	step('bookmark-delete-missing-id-carries-server-reason', delErr === 'bookmark id not found', delErr);
+
+	httpFail = {status: 500, body: {ok: false, error: 'cannot read capabilities'}};
+	var capErr = '';
+	await capStore.fetchCapabilities().then(function () { capErr = 'resolved'; }, function (e) { capErr = e.message; });
+	httpFail = null;
+	step('capabilities-nonok-rejects-with-server-error', capErr === 'cannot read capabilities', capErr);
+
+	global.fetch = savedFetch;
+
+	/* i18n：本轮新增键必须成对，且都被引用（B8/B6 在 settings.js，B5 在 nowplaying.js） */
+	var i18nSrc2 = fs.readFileSync(path.resolve(__dirname, '../i18n.js'), 'utf8');
+	var enBlock2 = block(i18nSrc2, "const en = {", "const zhCN = {");
+	var zhBlock2 = block(i18nSrc2, "const zhCN = {", "const dictionaries");
+	var NEW568_KEYS = [
+		'settings.capabilitiesHeader', 'settings.capabilitiesLoading', 'settings.capabilitiesVersion',
+		'settings.capabilitiesEmpty', 'settings.capabilitiesFailed', 'settings.capabilitiesHint',
+		'settings.capEndpoints', 'settings.capWsCommands',
+		'settings.bookmarksHeader', 'settings.bookmarksHint', 'settings.bookmarksEmpty',
+		'settings.bookmarksSaveCurrent', 'settings.bookmarksDelete', 'settings.bookmarksFailed',
+		'settings.bookmarkSaveNone', 'settings.bookmarkSaved', 'settings.bookmarkDeleted',
+		'settings.bookmarkSaveFailed', 'settings.bookmarkDeleteFailed',
+		'lyric.local', 'lyric.localTitle', 'lyric.localLoading', 'lyric.localOnlineSkip',
+		'lyric.localNone', 'lyric.localOk'
+	];
+	var enMiss = [], zhMiss = [];
+	for (var k568 = 0; k568 < NEW568_KEYS.length; k568++) {
+		if (enBlock2.indexOf("'" + NEW568_KEYS[k568] + "'") < 0) enMiss.push(NEW568_KEYS[k568]);
+		if (zhBlock2.indexOf("'" + NEW568_KEYS[k568] + "'") < 0) zhMiss.push(NEW568_KEYS[k568]);
+	}
+	step('b568-i18n-keys-are-paired-in-en-and-zh', enMiss.length === 0 && zhMiss.length === 0,
+		'en missing=' + enMiss.join(',') + ' zh missing=' + zhMiss.join(','));
+
+	var nowSrc = fs.readFileSync(path.join(__dirname, 'nowplaying.js'), 'utf8');
+	var refMiss = [];
+	for (var r568 = 0; r568 < NEW568_KEYS.length; r568++) {
+		var key = NEW568_KEYS[r568];
+		if (key.indexOf('settings.') === 0 && settingsSrc.indexOf("'" + key + "'") < 0) refMiss.push(key);
+		if (key.indexOf('lyric.') === 0 && nowSrc.indexOf("'" + key + "'") < 0) refMiss.push(key);
+	}
+	step('b568-i18n-keys-are-all-referenced', refMiss.length === 0, 'unreferenced=' + refMiss.join(','));
+	step('b568-settings-js-still-has-no-fetch-call-site',
+		(settingsSrc.match(/fetch\(/g) || []).length === 0 &&
+		(fs.readFileSync(path.join(__dirname, 'settingsStore.js'), 'utf8').match(/fetch\(/g) || []).length === 2,
+		'settings.js fetch sites=' + (settingsSrc.match(/fetch\(/g) || []).length);
+	/* 本轮新增的取数封装只在 store 模块里出现 fetch 调用点：
+	   nowplaying.js 的计数 2 = 1 个真调用点（fetch(API.QUEUE)）+ 1 处注释里提到（源码第 23 行），
+	   本轮没有给它增加调用点（基线 2，动手前后一致） */
+	step('b568-new-fetch-sites-are-in-store-modules-only',
+		(fs.readFileSync(path.join(__dirname, 'capabilityStore.js'), 'utf8').match(/fetch\(/g) || []).length === 1 &&
+		(fs.readFileSync(path.join(__dirname, 'bookmarkStore.js'), 'utf8').match(/fetch\(/g) || []).length === 2 &&
+		(fs.readFileSync(path.join(__dirname, 'localLyricStore.js'), 'utf8').match(/fetch\(/g) || []).length === 1 &&
+		(nowSrc.match(/fetch\(/g) || []).length === 2,
+		'cap/bm/ly/nowplaying counts');
+
 	console.log('SETTINGS-TEST passed=' + passed + ' failed=' + failed);
 	if (failed > 0) process.exit(1);
 }

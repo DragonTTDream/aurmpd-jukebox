@@ -11,6 +11,10 @@ import {RELAY_KEY, RELAY_DEFAULT_BASE} from './sources'
 import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
 // 端口设置卡：保存端口（服务端 .mpd/aurmpd-settings.json，写入 + 重启生效）
 import {fetchPort, savePort, validatePort, PORT_DEFAULT} from './settingsStore'
+// B8 能力自报 + B6 书签（2027-01-01）：取数封装各自一个文件（照 settingsStore.js 的形状），
+// 本文件保持 0 个 fetch 调用点（settings.test.js 有 fetch 调用点计数锁）
+import {fetchCapabilities, capabilityRows} from './capabilityStore'
+import {fetchBookmarks, addBookmark, deleteBookmark} from './bookmarkStore'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
 // 自动启停开关通过它接收 type=autostart 的回包（WS 协议词汇常量表见 ../wsProtocol.js）
 import {sendCommand, socket} from '../mpdws'
@@ -62,7 +66,14 @@ export default class Settings extends Component {
 		outputs: [],
 		// B4 交叉淡变：crossfade=服务端 state 广播里的真值（秒），crossfadePending=最后一次点下的预设
 		crossfade: null,
-		crossfadePending: null
+		crossfadePending: null,
+		// B8 能力自报：GET /api/capabilities 的原文，纯展示（本地不拼列表）
+		capabilities: null,
+		capabilityError: '',
+		// B6 书签：服务端 GET /api/bookmark 的列表 + 当前播放（songchange 带来，用来「收藏当前播放」）
+		bookmarks: [],
+		bookmarksError: '',
+		current: null
 	};
 
 	constructor(props, context) {
@@ -98,6 +109,12 @@ export default class Settings extends Component {
 		this.setCrossfade = this.setCrossfade.bind(this);
 		this.installStateListener = this.installStateListener.bind(this);
 		this.removeStateListener = this.removeStateListener.bind(this);
+		// B8 / B6
+		this.loadCapabilities = this.loadCapabilities.bind(this);
+		this.loadBookmarks = this.loadBookmarks.bind(this);
+		this.saveCurrentBookmark = this.saveCurrentBookmark.bind(this);
+		this.deleteBookmarkRow = this.deleteBookmarkRow.bind(this);
+		this.playBookmarkRow = this.playBookmarkRow.bind(this);
 
 		// B1 合并缓存（不进 state：只有合并结果变化时才渲染，避免每秒一条 outputs 广播白渲染）
 		this.outputOrder = [];
@@ -107,7 +124,7 @@ export default class Settings extends Component {
 
 		this._eventSub = {
 			subscriber: this,
-			event: ["mpdMessage"]
+			event: ["mpdMessage", "songchange"]
 		};
 		props.events.subscribe(this._eventSub);
 	}
@@ -120,6 +137,9 @@ export default class Settings extends Component {
 		this.queryOutputs();
 		this.loadDownloadDirs();
 		this.loadPort();
+		// B8/B6：打开设置页就看到服务端当前申报与当前书签列表（服务端是唯一真相）
+		this.loadCapabilities();
+		this.loadBookmarks();
 		this.installStateListener();
 		this.autostartTab = document.querySelector('a.item[data-tab="settings"]');
 		if (this.autostartTab) {
@@ -154,6 +174,8 @@ export default class Settings extends Component {
 
 	receive(event) {
 		if (event.event == "mpdMessage") this.mpdMessage(event.data);
+		// B6：书签「收藏当前播放」用当前曲目，与播放条同源 = tracklist.js 广播的 songchange
+		else if (event.event == "songchange") this.setState({current: event.data});
 	}
 
 	// 服务端回包：type=autostart，data:{supported,enabled}
@@ -342,6 +364,74 @@ export default class Settings extends Component {
 		if (this._onSocketMessage) {
 			socket.removeEventListener('message', this._onSocketMessage);
 			this._onSocketMessage = null;
+		}
+	}
+
+	/* ---- B8 能力自报 / B6 书签（2027-01-01）---- */
+
+	loadCapabilities() {
+		var self = this;
+		fetchCapabilities().then(function (caps) {
+			self.setState({capabilities: caps, capabilityError: ''});
+		}, function (err) {
+			self.setState({capabilityError: (err && err.message) ? err.message : String(err)});
+		});
+	}
+
+	loadBookmarks() {
+		var self = this;
+		fetchBookmarks().then(function (rows) {
+			self.setState({bookmarks: rows, bookmarksError: ''});
+		}, function (err) {
+			self.setState({bookmarksError: (err && err.message) ? err.message : String(err)});
+		});
+	}
+
+	/* 「收藏当前播放为书签」：当前曲目来自 songchange（tracklist.js 广播，与播放条同源） */
+	saveCurrentBookmark() {
+		var self = this;
+		var track = this.state.current;
+		if (!track || !track.url) {
+			Messages.message(this.props.events, t('settings.bookmarkSaveNone'), 'info', 'info circle');
+			return;
+		}
+		addBookmark(track).then(function (rows) {
+			self.setState({bookmarks: rows, bookmarksError: ''});
+			Messages.message(self.props.events, t('settings.bookmarkSaved'), 'success', 'checkmark');
+		}, function (err) {
+			var detail = (err && err.message) ? err.message : String(err);
+			self.setState({bookmarksError: detail});
+			Messages.message(self.props.events,
+				t('settings.bookmarkSaveFailed', {error: detail}), 'error', 'warning sign');
+		});
+	}
+
+	deleteBookmarkRow(row) {
+		var self = this;
+		if (!row || !row.id) return;
+		deleteBookmark(row.id).then(function (rows) {
+			self.setState({bookmarks: rows, bookmarksError: ''});
+			Messages.message(self.props.events, t('settings.bookmarkDeleted'), 'success', 'checkmark');
+		}, function (err) {
+			var detail = (err && err.message) ? err.message : String(err);
+			self.setState({bookmarksError: detail});
+			Messages.message(self.props.events,
+				t('settings.bookmarkDeleteFailed', {error: detail}), 'error', 'warning sign');
+		});
+	}
+
+	/* 点一行 = 现有队列 API：发 playerEnqueue ADDPLAY，由 player.js 走 POST /api/queue/add/play；
+	   本文件不新增 fetch 调用点（settings.test.js 的 fetch 计数锁） */
+	playBookmarkRow(row) {
+		if (!row || !row.url) return;
+		if (this.props.events) {
+			this.props.events.publish({
+				event: 'playerEnqueue',
+				data: {action: 'ADDPLAY', tracks: [{
+					artist: row.artist, album: row.album, title: row.title,
+					url: row.url, source: row.source, duration: row.duration
+				}]}
+			});
 		}
 	}
 
@@ -743,6 +833,70 @@ export default class Settings extends Component {
 						{(this.state.portBad === false && this.state.portSaved > 0 && this.state.portEffective > 0 && this.state.portSaved !== this.state.portEffective) ? (
 							<div className="ui pointing label port-restart">{t('settings.portRestartNeeded', {saved: this.state.portSaved, effective: this.state.portEffective})}</div>
 						) : null}
+					</div>
+
+					{/* B8 能力自报：GET /api/capabilities 的原文（服务端由代码事实导出），纯展示 */}
+					<h3 className="ui dividing header capabilities-header">{t('settings.capabilitiesHeader')}</h3>
+					<div className="field capabilities-field">
+						<div className="capabilities-hint">{t('settings.capabilitiesHint')}</div>
+						{this.state.capabilityError ? (
+							<div className="capabilities-error">{t('settings.capabilitiesFailed', {error: this.state.capabilityError})}</div>
+						) : null}
+						{this.state.capabilities ? (
+							<div>
+								<div className="capabilities-version">
+									{t('settings.capabilitiesVersion', {version: this.state.capabilities.version})}
+								</div>
+								<div className="capabilities-endpoints">
+									<div className="capabilities-subhead">{t('settings.capEndpoints')}</div>
+									{(this.state.capabilities.endpoints || []).length === 0 ? (
+										<div className="capabilities-empty">{t('settings.capabilitiesEmpty')}</div>
+									) : (this.state.capabilities.endpoints || []).map(function (row) {
+										return (
+											<div className="capability-row" key={row.method + ' ' + row.path}>
+												<span className="capability-method">{row.method}</span>
+												<span className="capability-path">{row.path}</span>
+											</div>
+										);
+									})}
+								</div>
+								<div className="capabilities-ws">
+									<div className="capabilities-subhead">{t('settings.capWsCommands')}</div>
+									{(this.state.capabilities.wsCommands || []).map(function (cmd) {
+										return <span className="capability-ws-cmd" key={cmd}>{cmd}</span>;
+									})}
+								</div>
+							</div>
+						) : (
+							<div className="capabilities-loading">{t('settings.capabilitiesLoading')}</div>
+						)}
+					</div>
+
+					{/* B6 书签：GET /api/bookmark 列表；点一行 = 现有队列 API 入队并播放；「收藏当前播放」= POST add */}
+					<h3 className="ui dividing header bookmarks-header">{t('settings.bookmarksHeader')}</h3>
+					<div className="field bookmarks-field">
+						<button className="ui mini blue button bookmark-save-current" type="button"
+							onClick={this.saveCurrentBookmark}>{t('settings.bookmarksSaveCurrent')}</button>
+						<div className="bookmarks-hint">{t('settings.bookmarksHint')}</div>
+						{this.state.bookmarksError ? (
+							<div className="bookmarks-error">{t('settings.bookmarksFailed', {error: this.state.bookmarksError})}</div>
+						) : null}
+						<div className="bookmarks-list">
+							{(this.state.bookmarks || []).length === 0 ? (
+								<div className="bookmarks-empty">{t('settings.bookmarksEmpty')}</div>
+							) : (this.state.bookmarks || []).map(function (row) {
+								return (
+									<div className="bookmark-row" key={row.id}>
+										<button className="ui mini basic button bookmark-title" type="button"
+											onClick={function () { this.playBookmarkRow(row); }.bind(this)}
+											title={row.url}>{row.title}</button>
+										<button className="ui mini basic red button bookmark-del" type="button"
+											onClick={function () { this.deleteBookmarkRow(row); }.bind(this)}
+										>{t('settings.bookmarksDelete')}</button>
+									</div>
+								);
+							}.bind(this))}
+						</div>
 					</div>
 
 					{/* Step 3：下载目录（可保存多个，默认目录可改；改动即 POST /api/download/dirs） */}

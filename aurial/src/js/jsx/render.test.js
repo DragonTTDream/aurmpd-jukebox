@@ -121,8 +121,23 @@ function makeSocket() {
 var fakeSocket = makeSocket();
 var fetchCalls = [];
 var queuePayload = [];
+/* B8/B6（2027-01-01）新增：按 "URL 方法" 键给特定端点定制应答；
+   没有登记的端点保持原应答（{ok:1} / queuePayload），所以既有断言不受影响。 */
+var stubPayloads = {};
+var stubText = '';
 function fakeFetch(url, opts) {
-	fetchCalls.push({ url: String(url), method: (opts && opts.method) || 'GET' });
+	fetchCalls.push({
+		url: String(url), method: (opts && opts.method) || 'GET',
+		rawBody: (opts && opts.body) ? String(opts.body) : null
+	});
+	var keyed = String(url).split('?')[0] + ' ' + ((opts && opts.method) || 'GET');
+	if (stubPayloads[keyed]) {
+		return Promise.resolve({
+			ok: true, status: 200,
+			json: function () { return Promise.resolve(stubPayloads[keyed]); },
+			text: function () { return Promise.resolve(stubText); }
+		});
+	}
 	return Promise.resolve({
 		ok: true, status: 200,
 		json: function () { return Promise.resolve(url === '/api/queue' ? queuePayload : { ok: 1 }); }
@@ -147,6 +162,10 @@ stubModule(MPDWS_PATH, { socket: fakeSocket, sendCommand: function (c) { sent.pu
 var messages = [];
 stubModule(APP_PATH, { Messages: { message: function (text) { messages.push(String(text)); } } });
 stubModule(NODEFETCH_PATH, fakeFetch);
+/* 各 *Store.js（settingsStore/capabilityStore/bookmarkStore/localLyricStore）用的是全局 fetch
+   （带 typeof 守卫，照 settingsStore.js 的形状）⇒ 全局也换成同一个桩：设置页挂载时的取数
+   才落得进 fetchCalls，也不会真去连网络。 */
+global.fetch = fakeFetch;
 
 /* ---------------- require 钩子：仓库自带 babel6 编译 src/js 下的 jsx 源码 ---------------- */
 var babel = require(nmResolve('babel-core'));
@@ -505,6 +524,117 @@ function main() {
 		step('crossfade-zero-shown-as-off',
 			settingsBox.querySelector('.crossfade-current').textContent === i18nT('settings.cfOff'),
 			'current=' + JSON.stringify(settingsBox.querySelector('.crossfade-current').textContent));
+
+		/* ---- 4c) B8 能力自报 + B6 书签（2027-01-01，挂载在 settings-box 里的那棵 Settings） ---- */
+		var settingsInst = (events.subscribers['songchange'] || []).filter(function (s) {
+			return typeof s.loadBookmarks === 'function' && typeof s.loadCapabilities === 'function';
+		})[0];
+		step('settings-instance-found-for-b568', !!settingsInst, 'not found among songchange subscribers');
+
+		// 挂载时 GET /api/capabilities 与 GET /api/bookmark 各发一次（fakeFetch 未登记 ⇒ {ok:1} ⇒ 空态）
+		step('settings-mount-asks-capabilities-and-bookmarks',
+			fetchCalls.some(function (f) { return f.url === '/api/capabilities' && f.method === 'GET'; }) &&
+			fetchCalls.some(function (f) { return f.url === '/api/bookmark' && f.method === 'GET'; }),
+			fetchCalls.map(function (f) { return f.method + ' ' + f.url; }).join('|'));
+		step('bookmarks-empty-shown-before-any-bookmark-exists',
+			!!settingsBox.querySelector('.bookmarks-empty') &&
+			settingsBox.querySelector('.bookmarks-empty').textContent === i18nT('settings.bookmarksEmpty'),
+			'empty=' + (settingsBox.querySelector('.bookmarks-empty') ? JSON.stringify(settingsBox.querySelector('.bookmarks-empty').textContent) : 'none'));
+
+		stubPayloads['/api/capabilities GET'] = {
+			ok: true, version: '1.1.0',
+			endpoints: [
+				{method: 'GET', path: '/api/hello', pattern: false},
+				{method: 'POST', path: '/api/queue/add/*', pattern: true},
+				{method: 'GET', path: '/api/capabilities', pattern: false},
+				{method: 'GET', path: '/api/lyrics/local', pattern: false},
+				{method: 'GET', path: '/api/bookmark', pattern: false},
+				{method: 'POST', path: '/api/bookmark', pattern: false}
+			],
+			ws_commands: ['MPD_API_SET_PLAY', 'MPD_API_GET_OUTPUTS', 'MPD_API_TOGGLE_CROSSFADE']
+		};
+		if (settingsInst) settingsInst.loadCapabilities();
+		await tick();
+		await tick();
+		var capRows = settingsBox.querySelectorAll('.capability-row');
+		step('capabilities-renders-one-row-per-endpoint',
+			capRows.length === 6, 'rows=' + capRows.length);
+		step('capabilities-version-shown-from-server-payload',
+			!!settingsBox.querySelector('.capabilities-version') &&
+			settingsBox.querySelector('.capabilities-version').textContent ===
+			i18nT('settings.capabilitiesVersion', {version: '1.1.0'}),
+			'version=' + (settingsBox.querySelector('.capabilities-version') ? JSON.stringify(settingsBox.querySelector('.capabilities-version').textContent) : 'none'));
+		var wsChips = settingsBox.querySelectorAll('.capability-ws-cmd');
+		step('capabilities-ws-chips-are-the-server-list',
+			wsChips.length === 3 && wsChips[1].textContent === 'MPD_API_GET_OUTPUTS',
+			'chips=' + wsChips.length);
+		step('capabilities-empty-state-gone-after-payload',
+			!settingsBox.querySelector('.capabilities-empty'), 'empty still shown');
+
+		stubPayloads['/api/bookmark GET'] = {
+			ok: true, version: 1, items: [
+				{id: 'b1', title: '第一首', artist: 'Ar', album: 'Al', url: 'a/one.mp3', source: 'local', duration: 100},
+				{id: 'b2', title: '第二首', artist: 'Br', album: 'Bl', url: 'a/two.mp3', source: 'local', duration: 200}
+			]
+		};
+		stubPayloads['/api/bookmark POST'] = {
+			ok: true, version: 1, items: [
+				{id: 'b2', title: '第二首', artist: 'Br', album: 'Bl', url: 'a/two.mp3', source: 'local', duration: 200}
+			]
+		};
+		if (settingsInst) settingsInst.loadBookmarks();
+		await tick();
+		await tick();
+		var bmRows = settingsBox.querySelectorAll('.bookmark-row');
+		step('bookmarks-render-one-row-per-item-with-title',
+			bmRows.length === 2 && bmRows[0].querySelector('.bookmark-title').textContent === '第一首',
+			'rows=' + bmRows.length + ' t0=' + (bmRows[0] ? JSON.stringify(bmRows[0].querySelector('.bookmark-title').textContent) : '-'));
+		step('bookmarks-empty-gone-after-data', !settingsBox.querySelector('.bookmarks-empty'), 'empty still shown');
+
+		// 点一行标题 ⇒ 现有队列事件 playerEnqueue ADDPLAY（player.js 之后才发 POST /api/queue/add/play）
+		var enq = [];
+		var enqSub = {event: ['playerEnqueue'], subscriber: {receive: function (e) { enq.push(e.data); }}};
+		events.subscribe(enqSub);
+		sent.length = 0;
+		bmRows[0].querySelector('.bookmark-title').click();
+		await tick();
+		events.unsubscribe(enqSub);
+		step('bookmark-row-click-enqueues-and-plays-that-url',
+			enq.length === 1 && enq[0].action === 'ADDPLAY' &&
+			enq[0].tracks.length === 1 && enq[0].tracks[0].url === 'a/one.mp3' &&
+			enq[0].tracks[0].title === '第一首',
+			JSON.stringify(enq));
+
+		// 「收藏当前播放」：先广播 songchange 给出当前曲目 ⇒ POST add，body 逐字带 item.url
+		events.publish({event: 'songchange', data: {artist: 'Zk', title: '当前首', album: 'ZAl', url: 'z/now.mp3', source: 'local', duration: 300}});
+		await tick();
+		var sentAtBookmark = fetchCalls.length;
+		var saveBtn = settingsBox.querySelector('.bookmark-save-current');
+		step('bookmark-save-current-button-exists',
+			!!saveBtn && saveBtn.textContent === i18nT('settings.bookmarksSaveCurrent'),
+			'btn=' + (saveBtn ? JSON.stringify(saveBtn.textContent) : 'none'));
+		if (saveBtn) saveBtn.click();
+		await tick();
+		await tick();
+		var addCall = fetchCalls.slice(sentAtBookmark).filter(function (f) { return f.method === 'POST'; })[0];
+		step('bookmark-save-current-posts-add-with-current-song-url',
+			!!addCall && addCall.url === '/api/bookmark' &&
+			addCall.rawBody === JSON.stringify({action: 'add', item: {
+				title: '当前首', artist: 'Zk', album: 'ZAl', url: 'z/now.mp3', source: 'local', duration: 300
+			}}),
+			addCall ? JSON.stringify(addCall.rawBody) : 'no POST call');
+
+		// 点删除 ⇒ POST delete，body 逐字带 id；应答的列表（只剩 b2）就是界面显示
+		var delAt = fetchCalls.length;
+		bmRows[0].querySelector('.bookmark-del').click();
+		await tick();
+		await tick();
+		var delCall = fetchCalls.slice(delAt).filter(function (f) { return f.method === 'POST'; })[0];
+		step('bookmark-delete-posts-id-and-list-follows-server-answer',
+			!!delCall && delCall.rawBody === JSON.stringify({action: 'delete', id: 'b1'}) &&
+			settingsBox.querySelectorAll('.bookmark-row').length === 1,
+			(delCall ? JSON.stringify(delCall.rawBody) : 'no POST') +
+			' rows=' + settingsBox.querySelectorAll('.bookmark-row').length);
 
 		/* ---- 5) 原型恢复 ---- */
 		Object.keys(protoWrap).forEach(function (lab) {

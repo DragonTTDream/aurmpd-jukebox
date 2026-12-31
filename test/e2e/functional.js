@@ -22,6 +22,10 @@
  *      （容器实测：mpd 只把解码器认得出的文件入库，脚本写的文本假 mp3 不入库 ⇒ mpc add 失败 ⇒ 队列为空。
  *       真 mp3 由主会话的容器闸门用 `sox -n -r 44100 songN.mp3 synth 6 sine` + `lame` 灌入；
  *       本脚本不再自己造文件，测试曲目名由 39 号断言从 `mpc ls` 现场发现）
+ *   7) 起服务端之前，在服务端 exe 同目录（= --cwd）写一份 mpd.conf，正文含
+ *      `music_directory "<--music 的值>"`。B5 的本地歌词端点按「先问在线 mpd、再解析
+ *      exe 同目录 mpd.conf」的顺序取根（取证 src/http_server.cpp 的 lyric_music_root），
+ *      容器里的 libmpdclient 没有该字段 ⇒ 第 2 条必须命中，62 号正例才能真跑。
  *
  * 参数：
  *   --base   必填，形如 http://127.0.0.1:8123（http:// 前缀必需）
@@ -40,6 +44,8 @@
  *       细节里不打印任何凭据（本脚本也不涉及凭据）。
  *
  * 断言编号 1..48 与任务清单一一对应；49..52 是本轮额外补的真实端点断言。
+ * 53..62 = 2027-01-01 的 F 段（B8 能力自报 / B6 书签 / B5 本地歌词），
+ * 63 = 同轮补的「能力位 localLyrics 与根解析一致」对拍；F 段取证见 phaseF 头注释。
  * 任务清单里若干端点名（/api/mpdstats、/api/mpdstatus、/api/mpdqueue、/api/mpdqueue-meta、
  * /api/cache-list、/api/cache-list-dir、/api/cache-music-dir、/api/favorite-dir）
  * 在本仓 REST 白名单里不存在——白名单见 src/http_server.cpp:2667-2687，
@@ -1253,13 +1259,270 @@ function phaseE() {
   return chain;
 }
 
+/* ============================================================ 断言 F 段 ==
+ * B8 能力自报 / B6 书签 / B5 本地歌词（2027-01-01 本轮新增的三条端点）。
+ * 取证：src/api_paths.h 新增的 API_CAPABILITIES / API_LYRICS_LOCAL / API_BOOKMARK；
+ *       src/http_server.cpp 的 replyCapabilities() / replyBookmarks()+saveBookmark() /
+ *       replyLocalLyric()（含 lyric_path_is_relative() 的越界拒绝）。
+ * 编号 53..62 接在既有 1..52 之后；既有条目一条都不改。
+ * ======================================================================== */
+
+/* mpd 的 music_directory 的**带外**取得（两条独立通道，用来与能力位对拍）：
+ *  1) rootFromServerConf(): 解析服务端 exe 同目录的 mpd.conf（服务端 B5 的第 2 条根来源；
+ *     这里是 harness 自己的 JS 解析实现，与服务端 C 解析不是同一份代码 ⇒ 两者相等才是对拍）。
+ *  2) mpdMusicRoot(): 老通道 `mpc stats`（mpd 直接报的根）。
+ * 2027-01-01：62 号正例改用 --music 传入的目录当曲库根（闸门在起服务端之前把
+ * music_directory "<--music>" 写进服务端 cwd 的 mpd.conf ⇒ 服务端解析到同一个根），
+ * 不再以 `mpc stats` 为唯一前提。 */
+function rootFromServerConf(cwdDir) {
+  var f = path.join(String(cwdDir), 'mpd.conf');
+  var txt, lines, i, p, rest, m, v;
+  try { txt = fs.readFileSync(f, 'utf8'); } catch (e) { return ''; }
+  lines = String(txt).split(/\r?\n/);
+  for (i = 0; i < lines.length; i++) {
+    p = String(lines[i]).replace(/^[ \t]+/, '');
+    if (p.charAt(0) === '#') continue;                              /* comment line */
+    if (p.indexOf('music_directory') !== 0) continue;
+    rest = p.slice(15);
+    if (!/^[ \t]/.test(rest)) continue;                             /* keyword must be a word */
+    m = /^[ \t]*"([^"]*)"/.exec(rest);
+    if (!m) continue;                                               /* value must be quoted */
+    v = m[1].replace(/\\/g, '/').replace(/\/+$/, '');
+    if (v !== '') return v;
+  }
+  return '';
+}
+
+/* 能力位带外读取：GET /api/capabilities 的 localLyrics（布尔）。
+ * flag=布尔，已知与否由 known 标；读不到 ⇒ known=false（不许把读不到当成 true）。 */
+function capLocalLyrics() {
+  return probe('GET', '/api/capabilities', null, 4000).then(function (r) {
+    var j = r.json;
+    var raw = (j && typeof j.localLyrics !== 'undefined') ? j.localLyrics : null;
+    return {
+      known: (raw === true || raw === false),
+      flag: (raw === true),
+      raw: raw,
+      status: r.status
+    };
+  });
+}
+
+function mpdMusicRoot() {
+  return mpc(['stats'], 1500).then(function (r) {
+    var m = /Music Directory:\s*(\S+)/i.exec(String(r.out || ''));
+    return (r.ok && m) ? m[1].replace(/\/+$/, '') : '';
+  });
+}
+
+function phaseF() {
+  var chain = Promise.resolve();
+  var addedId = '';
+
+  /* 53: GET /api/capabilities 200 + 形状（版本三段 + 端点数组 + WS 命令数组） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(53, 'rest-capabilities-shape'); return Promise.resolve(); }
+    return probe('GET', '/api/capabilities', null, 4000).then(function (r) {
+      var j = r.json;
+      var good = r.status === 200 && !!j && j.ok === true &&
+        typeof j.version === 'string' && /^\d+\.\d+\.\d+$/.test(j.version) &&
+        Array.isArray(j.endpoints) && Array.isArray(j.ws_commands);
+      gate(53, 'rest-capabilities-shape', good, brief(r, 110));
+    });
+  });
+
+  /* 54: 自报里必须包含本轮新加的三条端点（自报漏了就说明自报不可信） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(54, 'rest-capabilities-lists-new-endpoints'); return Promise.resolve(); }
+    return probe('GET', '/api/capabilities', null, 4000).then(function (r) {
+      var j = r.json;
+      var eps = (j && Array.isArray(j.endpoints)) ? j.endpoints : [];
+      var has = {};
+      for (var i = 0; i < eps.length; i++) {
+        if (eps[i] && typeof eps[i].method === 'string' && typeof eps[i].path === 'string') {
+          has[eps[i].method + ' ' + eps[i].path] = 1;
+        }
+      }
+      var good = !!has['GET /api/capabilities'] && !!has['GET /api/lyrics/local'] &&
+        !!has['GET /api/bookmark'] && !!has['POST /api/bookmark'];
+      gate(54, 'rest-capabilities-lists-new-endpoints', good,
+        'endpoints=' + eps.length + ' 需要 GET /api/capabilities、GET /api/lyrics/local、GET+POST /api/bookmark');
+    });
+  });
+
+  /* 55: WS 命令自报只列服务端认得的名字（MPD_API_ 前缀，含最基础的 SET_PLAY） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(55, 'rest-capabilities-ws-names'); return Promise.resolve(); }
+    return probe('GET', '/api/capabilities', null, 4000).then(function (r) {
+      var j = r.json;
+      var cmds = (j && Array.isArray(j.ws_commands)) ? j.ws_commands : [];
+      var allPrefixed = cmds.length > 0;
+      for (var i = 0; i < cmds.length; i++) if (String(cmds[i]).indexOf('MPD_API_') !== 0) allPrefixed = false;
+      var good = r.status === 200 && allPrefixed && cmds.indexOf('MPD_API_SET_PLAY') >= 0;
+      gate(55, 'rest-capabilities-ws-names', good,
+        'ws_commands=' + cmds.length + ' 首样=' + cmds.slice(0, 3).join(','));
+    });
+  });
+
+  /* 56: GET /api/bookmark 200 + items 是数组（空库也要有数组） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(56, 'rest-bookmarks-list'); return Promise.resolve(); }
+    return probe('GET', '/api/bookmark', null, 4000).then(function (r) {
+      var j = r.json;
+      var good = r.status === 200 && !!j && Array.isArray(j.items);
+      gate(56, 'rest-bookmarks-list', good, brief(r, 90));
+    });
+  });
+
+  /* 57: POST /api/bookmark {action:"add",item:{…}} ⇒ 200 且新条目在返回的列表里
+     取证 saveBookmark()：add 必须有 item.url，id 与 createdAt 由服务端自己发 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(57, 'rest-bookmarks-add'); return Promise.resolve(); }
+    var body = JSON.stringify({
+      action: 'add',
+      item: {title: 'E2E bookmark', artist: 'gate', album: 'gate', url: 'e2e/bookmark-target.mp3', source: 'local', duration: 123}
+    });
+    return probe('POST', '/api/bookmark', body, 4000).then(function (r) {
+      var j = r.json;
+      var items = (j && Array.isArray(j.items)) ? j.items : [];
+      for (var i = 0; i < items.length; i++) {
+        if (items[i] && items[i].url === 'e2e/bookmark-target.mp3') addedId = String(items[i].id || '');
+      }
+      var good = r.status === 200 && addedId !== '' && items.length >= 1 &&
+        items[items.length - 1].title === 'E2E bookmark';
+      gate(57, 'rest-bookmarks-add', good, brief(r, 110) + ' 新 id=' + addedId);
+    });
+  });
+
+  /* 58: POST {action:"delete",id} ⇒ 200 且列表里不再有该 id（再 GET 一次核对落盘） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(58, 'rest-bookmarks-delete'); return Promise.resolve(); }
+    if (addedId === '') { skip(58, 'rest-bookmarks-delete', '57 号没拿到 id，无条目可删'); return Promise.resolve(); }
+    var body = JSON.stringify({action: 'delete', id: addedId});
+    return probe('POST', '/api/bookmark', body, 4000).then(function (r) {
+      var j = r.json;
+      var items = (j && Array.isArray(j.items)) ? j.items : [];
+      var gone = true;
+      for (var i = 0; i < items.length; i++) if (String(items[i].id) === addedId) gone = false;
+      return probe('GET', '/api/bookmark', null, 4000).then(function (r2) {
+        var j2 = r2.json;
+        var items2 = (j2 && Array.isArray(j2.items)) ? j2.items : [];
+        var gone2 = true;
+        for (var k = 0; k < items2.length; k++) if (String(items2[k].id) === addedId) gone2 = false;
+        gate(58, 'rest-bookmarks-delete', r.status === 200 && gone && r2.status === 200 && gone2,
+          '删的 id=' + addedId + ' POST后条数=' + items.length + ' GET后条数=' + items2.length);
+      });
+    });
+  });
+
+  /* 59（负例）: 未知 action ⇒ 400 + JSON 里有 error 文本
+     取证 saveBookmark() 末尾的 replyBookmarkError(c, 400, "unknown action: " + action) */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(59, 'rest-bookmarks-bad-action-400'); return Promise.resolve(); }
+    return probe('POST', '/api/bookmark', JSON.stringify({action: 'nope'}), 4000).then(function (r) {
+      var j = r.json;
+      var good = r.status === 400 && !!j && j.ok === false &&
+        typeof j.error === 'string' && j.error.indexOf('unknown action') >= 0;
+      gate(59, 'rest-bookmarks-bad-action-400', good, brief(r, 110));
+    });
+  });
+
+  /* 60（负例，硬要求）: 越界路径 ⇒ 必须非 200，并给出 JSON 原因
+     取证 lyric_path_is_relative()：'..' 段与绝对路径一律拒绝（400） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(60, 'rest-lyrics-local-escape-rejected'); return Promise.resolve(); }
+    return probe('GET', '/api/lyrics/local?path=' + encodeURIComponent('a/../../../etc/passwd'), null, 4000)
+      .then(function (r) {
+        var j = r.json;
+        var good = r.status === 400 && !!j && j.ok === false && typeof j.error === 'string';
+        gate(60, 'rest-lyrics-local-escape-rejected', good, brief(r, 120));
+      });
+  });
+
+  /* 61（负例）: 曲库里没有同名 .lrc ⇒ 404 + JSON 原因（取证 replyLocalLyric 的 404 分支）
+     收口（2027-01-01）：判据看服务端自己的根解析能力位 localLyrics——
+       能力位 true（根已知）⇒ 必须 404（不许 200、不许 503）；
+       能力位 false（根未知）⇒ 允许 503（服务端不许猜根，取证 http_server.cpp 的 503 分支）。
+     能力位读不到 ⇒ 本条 FAIL（自报不可信就是要红）。 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(61, 'rest-lyrics-local-missing-404'); return Promise.resolve(); }
+    return capLocalLyrics().then(function (cap) {
+      return probe('GET', '/api/lyrics/local?path=' + encodeURIComponent('e2e/__no_such_song__.mp3'), null, 4000)
+        .then(function (r) {
+          var j = r.json;
+          var hasErr = !!j && j.ok === false && typeof j.error === 'string';
+          var mode = cap.known ? (cap.flag ? 'root-known=>404' : 'root-unknown=>503-allowed')
+                               : 'capabilities-flag-missing';
+          var good = cap.known ? (r.status === (cap.flag ? 404 : 503) && hasErr) : false;
+          gate(61, 'rest-lyrics-local-missing-404', good,
+            brief(r, 120) + ' localLyrics=' + String(cap.raw) + ' 判据=' + mode);
+        });
+    });
+  });
+
+  /* 62（正例 + 响应形状）: 在曲库根里放一个同名 .lrc，端点必须回 200 纯文本，
+     且正文与文件内容逐字节一致（2027-01-01 收口：本条不许 SKIP，必须真跑）。
+     曲库根 = --music 传入的目录（闸门在起服务端之前把 music_directory "<--music>"
+     写进服务端 exe 同目录的 mpd.conf ⇒ 服务端按 B5 顺序解析到同一个根；
+     取证 src/http_server.cpp 的 lyric_music_root/lyric_root_from_conf）。
+     曲名用 39 号现场发现的真实入库曲目（假 mp3 不入库，见 39 号注释），
+     .lrc 的名字由该曲名换扩展名得到；写完即 unlink 自己刚写的那一个。 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(62, 'rest-lyrics-local-sidecar-read'); return Promise.resolve(); }
+    var root = String(MUSIC_DIR).replace(/\/+$/, '');
+    var rel = TEST_FILES.length ? String(TEST_FILES[0]) : 'song1.mp3';
+    var base = rel.replace(/\.[^.]*$/, '');
+    var sidecarAbs = root + '/' + base + '.lrc';
+    var lrcBody = '[00:00.20]e2e-local-lrc-mark\n[00:05.00]second line\n';
+    if (root === '') { bad(62, 'rest-lyrics-local-sidecar-read', '--music 传入的目录为空，无法作为曲库根'); return Promise.resolve(); }
+    try {
+      var dir = require('path').dirname(sidecarAbs);
+      try { fs.mkdirSync(dir, {recursive: true}); } catch (e0) {}
+      fs.writeFileSync(sidecarAbs, lrcBody);
+    } catch (e) {
+      bad(62, 'rest-lyrics-local-sidecar-read', '写不进曲库根 ' + sidecarAbs + ': ' + e.message);
+      return Promise.resolve();
+    }
+    return probe('GET', '/api/lyrics/local?path=' + encodeURIComponent(rel), null, 4000)
+      .then(function (r) {
+        var good = r.status === 200 && r.text === lrcBody;
+        gate(62, 'rest-lyrics-local-sidecar-read', good,
+          '根=' + root + ' 请求=' + rel + ' 期望文件=' + base + '.lrc 文件字节=' + Buffer.byteLength(lrcBody) +
+          ' 正文字节=' + Buffer.byteLength(r.text || '') + ' 逐字节相等=' + (r.text === lrcBody) + ' ' + brief(r, 90));
+        try { fs.unlinkSync(sidecarAbs); } catch (e2) {}
+      });
+  });
+
+  /* 63（新增，2027-01-01）: B8 自报里的 localLyrics 布尔位必须与"根解析是否成功"一致。
+     带外判定 = 两条独立通道取到的根（服务端 exe 同目录 mpd.conf 的 JS 解析 / `mpc stats`），
+     任一条取到 ⇒ 期望 true，两条都取不到 ⇒ 期望 false。不许把 false 写成 true。 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(63, 'rest-capabilities-locallyrics-bit'); return Promise.resolve(); }
+    var confRoot = rootFromServerConf(SERVER_CWD);
+    return mpdMusicRoot().then(function (statsRoot) {
+      return capLocalLyrics().then(function (cap) {
+        var expected = (confRoot !== '' || statsRoot !== '');
+        var good = cap.known && (cap.flag === expected);
+        gate(63, 'rest-capabilities-locallyrics-bit', good,
+          'localLyrics=' + String(cap.raw) + ' 期望=' + expected +
+          ' conf根=' + (confRoot || '(无)') + ' stats根=' + (statsRoot || '(无)') +
+          ' 服务端cwd=' + SERVER_CWD + ' status=' + cap.status);
+      });
+    });
+  });
+
+  return chain;
+}
+
 /* ----------------------------------------------------------------- 主流程 */
 
 function summarize() {
   clearTimeout(hardKiller);
-  /* 编号保底：1..52 每个编号必须恰好一行；没走到的一律补一行 SKIP（不计入断言判定，
-     只说明「前置未达成/链路提前返回」，避免任何断言被静默丢掉） */
-  for (var n = 1; n <= 52; n++) {
+  /* 编号保底：1..63 每个编号必须恰好一行；没走到的一律补一行 SKIP（不计入断言判定，
+      只说明「前置未达成/链路提前返回」，避免任何断言被静默丢掉）。
+      53..62 = 2027-01-01 新增的 F 段（B8 能力自报 / B6 书签 / B5 本地歌词）；
+      63 = 同轮补的 B8 localLyrics 布尔位对拍。 */
+  for (var n = 1; n <= 63; n++) {
     if (!PRINTED[n]) skip(n, 'not-reached', '链路未到达该断言（前置断言未达成或提前 return）');
   }
   if (ws && typeof ws.close === 'function') { try { ws.close(); } catch (e) {} }
@@ -1282,6 +1545,7 @@ function main() {
     .then(function () { return phaseC(); })
     .then(function () { return phaseD(); })
     .then(function () { return phaseE(); })
+    .then(function () { return phaseF(); })
     .then(function () { summarize(); })
     .catch(function (e) {
       console.log('FAIL 100 runner-exception ' + String(e && e.message ? e.message : e).slice(0, 160));

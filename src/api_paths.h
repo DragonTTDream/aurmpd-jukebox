@@ -44,4 +44,13 @@ constexpr const char *API_CACHE_STATS = "/api/cache/stats";
 /* --- same-origin relay (GET); /stream is the compatibility alias in http_server.cpp --- */
 constexpr const char *API_PROXY = "/api/proxy";
 
+/* --- B8 / B5 / B6 (2027-01-01, approved scope) ---
+ * API_CAPABILITIES  GET  only : self-report built from code facts (see kApiRoutes in http_server.cpp)
+ * API_LYRICS_LOCAL  GET  only : ?path=<relative path inside mpd music_directory>, .lrc sidecar
+ * API_BOOKMARK      GET  list + POST add/delete, stored like favorites under .mpd/
+ */
+constexpr const char *API_CAPABILITIES = "/api/capabilities";
+constexpr const char *API_LYRICS_LOCAL = "/api/lyrics/local";
+constexpr const char *API_BOOKMARK = "/api/bookmark";
+
 #endif /* API_PATHS_H */

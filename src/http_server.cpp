@@ -41,6 +41,7 @@ extern char **environ;
 #include "queue_play_logic.h"
 #include "settings_store.h"   /* 端口设置：.mpd/aurmpd-settings.json（C 单元，extern "C" 已包好） */
 #include "api_paths.h"        /* C-11：/api/* 路径常量的唯一权威定义（逐字节等于原字面量） */
+#include "config.h"           /* B8 能力自报：YMPD_VERSION_* 与 WITH_MPD_HOST_CHANGE / HAVE_MPD_MUSIC_DIRECTORY 探测位 */
 
 
 using json = nlohmann::json;
@@ -817,6 +818,582 @@ static void saveFavorites(struct mg_connection *c, struct mg_http_message *hm) {
     }
 
     replyFavError(c, 400, "unknown action: " + action);
+}
+
+/* ---------------- bookmarks (B6, 2027-01-01) ----------------
+ * Storage follows favorites exactly: same metadata directory (.mpd/) and the
+ * same atomic replace helper writeTextFileAtomic() (see kFavoritesFile and
+ * favWriteDoc() above); no new location, no new write style.
+ * File shape:  .mpd/aurmpd-bookmarks.json
+ *   {"version":1,"items":[{id,title,artist,album,url,source,duration,createdAt}]}
+ * Endpoints (API_BOOKMARK in src/api_paths.h, dispatch chain in callback_http):
+ *   GET  /api/bookmark                              -> {"ok":true,"version":1,"items":[...]}
+ *   POST /api/bookmark  {"action":"add","item":{...}}
+ *   POST /api/bookmark  {"action":"delete","id":"b1"}
+ * Both writes answer with the stored document, so the client re-reads the truth
+ * from the server instead of assembling its own view.
+ */
+
+static const char *kBookmarksFile = ".mpd/aurmpd-bookmarks.json";
+static const size_t kBookmarksMaxBytes = 1024UL * 1024UL;
+static const size_t kBookmarksMaxItems = 500;
+
+static void replyBookmarkError(struct mg_connection *c, int status, const std::string &msg) {
+    json err;
+    err["ok"] = false;
+    err["error"] = msg;
+    replyJsonObj(c, status, err);
+}
+
+/* Canonical (empty) document: {"version":1,"items":[]} plus whatever was stored. */
+static json bookmarksLoadDoc(void) {
+    json stored;
+    json doc;
+    doc["version"] = 1;
+    doc["items"] = json::array();
+    if (readJsonObjectFile(kBookmarksFile, stored) &&
+        stored.contains("items") && stored["items"].is_array()) {
+        for (const auto &it : stored["items"])
+            if (it.is_object()) doc["items"].push_back(it);
+    }
+    return doc;
+}
+
+static std::string bookmarkNewId(const json &doc) {
+    std::set<std::string> ids;
+    for (const auto &it : doc["items"]) {
+        if (it.is_object()) ids.insert(favText(it, "id"));
+    }
+    for (int n = 1; n < 1000000; ++n) {
+        std::string id = "b" + std::to_string(n);
+        if (!ids.count(id)) return id;
+    }
+    return "b" + std::to_string((long long) time(NULL));
+}
+
+/* Integer field of an item, 0 when absent/not an integer. get<> on a huge
+ * unsigned can throw, so the read is guarded (this callback must not throw). */
+static long long bookmarkNumber(const json &j, const char *key) {
+    try {
+        if (j.is_object() && j.contains(key) && j[key].is_number_integer())
+            return (long long) j[key].get<long long>();
+    } catch (const json::exception&) {
+        return 0;
+    }
+    return 0;
+}
+
+static bool bookmarksWriteDoc(struct mg_connection *c, const json &doc) {
+    std::string body = doc.dump();
+    if (body.size() > kBookmarksMaxBytes) {
+        replyBookmarkError(c, 400, "bookmarks file would exceed 1MB limit");
+        return false;
+    }
+    if (!writeTextFileAtomic(kBookmarksFile, body)) {
+        replyBookmarkError(c, 500, "cannot write bookmarks file");
+        return false;
+    }
+    return true;
+}
+
+static void bookmarksReplyDoc(struct mg_connection *c, const json &doc) {
+    json out = doc;
+    out["ok"] = true;
+    out["status"] = 1;
+    replyJsonObj(c, 200, out);
+}
+
+static void replyBookmarks(struct mg_connection *c) {
+    json doc = bookmarksLoadDoc();
+    json out = doc;
+    out["ok"] = true;
+    replyJsonObj(c, 200, out);
+}
+
+static void saveBookmark(struct mg_connection *c, struct mg_http_message *hm) {
+    if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
+    if (hm->body.len > kBookmarksMaxBytes) {
+        replyBookmarkError(c, 400, "bookmarks payload too large");
+        return;
+    }
+    json in;
+    if (!parseJsonObjectText(std::string(hm->body.buf, (size_t) hm->body.len), in)) { replyBadRequest(c); return; }
+
+    std::string action = favText(in, "action");
+    json doc = bookmarksLoadDoc();
+
+    if (action == "add") {
+        if (!in.contains("item") || !in["item"].is_object()) {
+            replyBookmarkError(c, 400, "add needs an item object");
+            return;
+        }
+        const json &it = in["item"];
+        std::string url = favText(it, "url");
+        if (url.empty()) {
+            replyBookmarkError(c, 400, "item.url is required (a bookmark must be playable)");
+            return;
+        }
+        if (doc["items"].size() >= kBookmarksMaxItems) {
+            replyBookmarkError(c, 400, "bookmark limit is 500 items");
+            return;
+        }
+        std::string title = favText(it, "title");
+        json nb;
+        nb["id"] = bookmarkNewId(doc);
+        nb["title"] = title.empty() ? url : title;
+        nb["artist"] = favText(it, "artist");
+        nb["album"] = favText(it, "album");
+        nb["url"] = url;
+        nb["source"] = favText(it, "source");
+        nb["duration"] = bookmarkNumber(it, "duration");
+        nb["createdAt"] = (long long) time(NULL);
+        doc["items"].push_back(nb);
+        if (!bookmarksWriteDoc(c, doc)) return;
+        bookmarksReplyDoc(c, doc);
+        return;
+    }
+
+    if (action == "delete") {
+        std::string id = favText(in, "id");
+        if (id.empty()) {
+            replyBookmarkError(c, 400, "delete needs an id");
+            return;
+        }
+        for (size_t i = 0; i < doc["items"].size(); ++i) {
+            if (doc["items"][i].is_object() && favText(doc["items"][i], "id") == id) {
+                doc["items"].erase(doc["items"].begin() + (long) i);
+                if (!bookmarksWriteDoc(c, doc)) return;
+                bookmarksReplyDoc(c, doc);
+                return;
+            }
+        }
+        replyBookmarkError(c, 404, "bookmark id not found");
+        return;
+    }
+
+    replyBookmarkError(c, 400, "unknown action: " + action);
+}
+
+/* ---------------- capabilities self-report (B8, 2027-01-01) ----------------
+ * Every value here is exported from code facts of THIS build; nothing that this
+ * server cannot do is listed.
+ *   version     : YMPD_VERSION_MAJOR/MINOR/PATCH from config.h. That header is
+ *                 generated from src/config.h.in:22-24 and the single source is
+ *                 the repository VERSION file (CMakeLists.txt:12-21).
+ *   endpoints   : kApiRoutes below. Every path is an API_* constant of
+ *                 src/api_paths.h (the one authority for /api/* paths) and every
+ *                 method agrees with the is_post_route / is_get_route check at
+ *                 the top of callback_http(); the '*' suffixes are marked.
+ *   ws_commands : MPD_CMDS(GEN_STR) (src/mpd_client.h:43-81, what this server
+ *                 accepts) intersected with the names the frontend declares in
+ *                 aurial/src/js/wsProtocol.js. The three host-change commands
+ *                 compile only inside #ifdef WITH_MPD_HOST_CHANGE
+ *                 (src/mpd_client.c:1074), so they are listed only in such a build.
+ *   localLyrics : true when GET /api/lyrics/local can resolve mpd's
+ *                 music_directory in this run (see lyric_music_root() below);
+ *                 false means that endpoint answers 503. The bit is computed by
+ *                 calling the SAME function the endpoint uses, so it can never
+ *                 report true for a build/run whose endpoint would fail.
+ */
+
+/* B5/B8 (2027-01-01): the capabilities bit is computed by the local-lyrics root
+ * resolver, which lives below in the local-lyrics section. Forward declarations
+ * only - no behaviour lives here. */
+#define LYRICS_PATH_CAP 4096
+static int lyric_music_root(char *out, size_t outlen);
+
+struct ApiRouteInfo {
+    const char *path;
+    bool is_get;
+    bool is_post;
+    bool is_pattern;   /* the constant carries '*' (mg_match wildcard suffix) */
+};
+
+static const ApiRouteInfo kApiRoutes[] = {
+    {API_HELLO,              true,  false, false},
+    {API_QUEUE,              true,  false, false},
+    {API_QUEUE_ADD_STAR,     false, true,  true},
+    {API_QUEUE_ADD_PLAY,     false, true,  false},
+    {API_QUEUE_REPLACE_STAR, false, true,  true},
+    {API_QUEUE_REPLACE_PLAY, false, true,  false},
+    {API_QUEUE_DEL,          false, true,  false},
+    {API_QUEUE_CACHE,        false, true,  false},
+    {API_CACHE_STATS,        true,  false, false},
+    {API_LIBRARY,            true,  true,  false},
+    {API_SOURCES,            true,  true,  false},
+    {API_DOWNLOAD_DIRS,      true,  true,  false},
+    {API_FAVORITES,          true,  true,  false},
+    {API_DOWNLOAD,           false, true,  false},
+    {API_DOWNLOAD_STATUS,    true,  false, false},
+    {API_SETTINGS_PORT,      true,  true,  false},
+    {API_PROXY,              true,  false, false},
+    {API_CAPABILITIES,       true,  false, false},
+    {API_LYRICS_LOCAL,       true,  false, false},
+    {API_BOOKMARK,           true,  true,  false},
+    {"/stream",              true,  false, false}   /* compatibility alias, same dispatch branch */
+};
+
+/* Names the frontend declares (aurial/src/js/wsProtocol.js, WS-cmd block). */
+static const char *kWsFrontendCommands[] = {
+    "MPD_API_GET_PLAYLISTS",
+    "MPD_API_GET_PLAYLIST_SONGS",
+    "MPD_API_SAVE_QUEUE",
+    "MPD_API_ADD_PLAYLIST",
+    "MPD_API_RM_PLAYLIST",
+    "MPD_API_UPDATE_DB",
+    "MPD_API_GET_AUTOSTART",
+    "MPD_API_SET_AUTOSTART",
+    "MPD_API_GET_AUDIO_DEVICES",
+    "MPD_API_SET_AUDIO_DEVICE",
+    "MPD_API_PLAY_TRACK",
+    "MPD_API_SET_NEXT",
+    "MPD_API_SET_PREV",
+    "MPD_API_SET_PLAY",
+    "MPD_API_SET_PAUSE",
+    "MPD_API_SET_STOP",
+    "MPD_API_SET_VOLUME",
+    "MPD_API_SET_SEEK",
+    "MPD_API_TOGGLE_RANDOM",
+    "MPD_API_TOGGLE_REPEAT",
+    "MPD_API_TOGGLE_SINGLE",
+    "MPD_API_TOGGLE_CONSUME",
+    "MPD_API_GET_OUTPUTS",
+    "MPD_API_TOGGLE_OUTPUT",
+    "MPD_API_TOGGLE_CROSSFADE"
+};
+
+static int wsCommandImplemented(const char *name) {
+    if (strcmp(name, "MPD_API_GET_MPDHOST") == 0 ||
+        strcmp(name, "MPD_API_SET_MPDHOST") == 0 ||
+        strcmp(name, "MPD_API_SET_MPDPASS") == 0) {
+#ifdef WITH_MPD_HOST_CHANGE
+        return 1;
+#else
+        return 0;   /* switch case not compiled in this build (mpd_client.c:1074) */
+#endif
+    }
+    return 1;
+}
+
+static void replyCapabilities(struct mg_connection *c) {
+    char ver[32];
+    json out;
+    snprintf(ver, sizeof ver, "%d.%d.%d",
+             (int) YMPD_VERSION_MAJOR, (int) YMPD_VERSION_MINOR, (int) YMPD_VERSION_PATCH);
+    out["ok"] = true;
+    out["version"] = ver;
+    out["version_source"] = "VERSION file -> CMakeLists.txt -> config.h YMPD_VERSION_*";
+    out["endpoints"] = json::array();
+    for (size_t i = 0; i < sizeof kApiRoutes / sizeof kApiRoutes[0]; ++i) {
+        const ApiRouteInfo &r = kApiRoutes[i];
+        if (r.is_get) {
+            json e;
+            e["method"] = "GET";
+            e["path"] = r.path;
+            e["pattern"] = r.is_pattern;
+            out["endpoints"].push_back(e);
+        }
+        if (r.is_post) {
+            json e;
+            e["method"] = "POST";
+            e["path"] = r.path;
+            e["pattern"] = r.is_pattern;
+            out["endpoints"].push_back(e);
+        }
+    }
+    out["ws_commands"] = json::array();
+    {
+        static const char *server_cmds[] = { MPD_CMDS(GEN_STR) };
+        size_t nsrv = sizeof server_cmds / sizeof server_cmds[0];
+        size_t nfront = sizeof kWsFrontendCommands / sizeof kWsFrontendCommands[0];
+        for (size_t i = 0; i < nsrv; ++i) {
+            int impl = wsCommandImplemented(server_cmds[i]);
+            for (size_t j = 0; j < nfront; ++j) {
+                if (strcmp(server_cmds[i], kWsFrontendCommands[j]) == 0) {
+                    if (impl != 0) out["ws_commands"].push_back(server_cmds[i]);
+                    break;
+                }
+            }
+        }
+    }
+    /* localLyrics: same resolver, same run as GET /api/lyrics/local.
+     * 1 = a root was resolved => the endpoint will look for the sidecar file.
+     * 0 = no root => the endpoint answers 503 (http_server.cpp 503 branch). */
+    {
+        char lroot[LYRICS_PATH_CAP];
+        lroot[0] = '\0';
+        out["localLyrics"] = (lyric_music_root(lroot, sizeof lroot) != 0);
+    }
+    replyJsonObj(c, 200, out);
+}
+
+/* ---------------- local lyrics sidecar (B5, 2027-01-01) ----------------
+ * GET /api/lyrics/local?path=<path relative to mpd music_directory>
+ * Reads the ".lrc" sidecar of the song with the same name.
+ *
+ * The root is not a config value of this server: mpd owns music_directory and
+ * the only general way to learn it is to ask the connected mpd (stats). libmpdclient
+ * exposes it as mpd_audio_info.music_directory; CMake probes that field
+ * (HAVE_MPD_MUSIC_DIRECTORY in config.h). When the field is not available the
+ * endpoint says so with 503 - it never guesses a root.
+ *
+ * Hard rules (the reason this endpoint is allowed to read files at all):
+ *   - `path` must be RELATIVE: no leading '/' or '\\', no drive letter "X:",
+ *     no UNC, no ':' at all, no backslash, no control character;
+ *   - no '.' / '..' segment, no empty segment ('//'), so the joined path cannot
+ *     climb out of the root;
+ *   - the joined path is checked to start with the root before it is opened.
+ * Anything suspicious answers 400 with a short JSON body; a missing sidecar
+ * answers 404. Success is the raw UTF-8 file as text/plain; charset=utf-8.
+ */
+
+#define LYRICS_MAX_FILE_BYTES (512UL * 1024UL)
+
+static void replyLyricError(struct mg_connection *c, int status, const char *msg, const char *path) {
+    json err;
+    err["ok"] = false;
+    err["error"] = msg;
+    if (path != NULL) err["path"] = path;
+    replyJsonObj(c, status, err);
+}
+
+/* 1 when p is a path relative to the music directory, 0 otherwise. ASCII-only logic. */
+static int lyric_path_is_relative(const char *p) {
+    size_t i, seg_start, seg_len;
+    if (p == NULL || p[0] == '\0') return 0;
+    if (strlen(p) >= LYRICS_PATH_CAP) return 0;
+    if (p[0] == '/' || p[0] == '\\') return 0;
+    for (i = 0; p[i] != '\0'; ++i) {
+        unsigned char ch = (unsigned char) p[i];
+        if (ch < 0x20 || ch == 0x7F) return 0;      /* control chars: no */
+        if (ch == ':' || ch == '\\') return 0;      /* schemes / drive letters / windows sep */
+    }
+    seg_start = 0;
+    for (i = 0; ; ++i) {
+        if (p[i] == '/' || p[i] == '\0') {
+            seg_len = i - seg_start;
+            if (seg_len == 0) return 0;                               /* empty segment ('//' or trailing '/') */
+            if (seg_len == 1 && p[seg_start] == '.') return 0;       /* '.' segment */
+            if (seg_len == 2 && p[seg_start] == '.' && p[seg_start + 1] == '.') return 0;  /* '..' */
+            if (p[i] == '\0') break;
+            seg_start = i + 1;
+        }
+    }
+    return 1;
+}
+
+/* B5 root source 1: mpd's music_directory, asked from the live connection.
+ * 1 = wrote a root. Compiled only when this libmpdclient exposes the field
+ * (HAVE_MPD_MUSIC_DIRECTORY, CMakeLists.txt probe). */
+static int lyric_root_from_mpd(char *out, size_t outlen) {
+#ifdef HAVE_MPD_MUSIC_DIRECTORY
+    struct mpd_entity *entity;
+    int ok = 0;
+    out[0] = '\0';
+    if (mpd_conn_ready() == 0) return 0;
+    mpd_lock();
+    if (mpd_send_stats_command(mpd.conn) != 0) {
+        while ((entity = mpd_recv_entity(mpd.conn)) != NULL) {
+            if (entity->type == MPD_RESPONSE_AUDIO) {
+                const char *md = entity->entry.audio_info.music_directory;
+                if (md != NULL && md[0] != '\0') {
+                    strncpy(out, md, outlen - 1);
+                    out[outlen - 1] = '\0';
+                    ok = 1;
+                }
+            }
+            mpd_entity_free(entity);
+        }
+        mpd_response_finish(mpd.conn);
+    }
+    if (ok == 0) mpd_connection_clear_error(mpd.conn);
+    mpd_unlock();
+    /* strip trailing separators so the containment check has one shape to compare */
+    while (ok != 0 && outlen > 1) {
+        size_t len = strlen(out);
+        if (len == 0) { ok = 0; break; }
+        if (out[len - 1] == '/' || out[len - 1] == '\\') out[len - 1] = '\0';
+        else break;
+    }
+    return ok;
+#else
+    (void) out;
+    (void) outlen;
+    return 0;
+#endif
+}
+
+/* Directory that holds this executable. Defined further below (see exeDirPath);
+ * it is the same helper the cache dir uses (cacheDirPath), so "next to the exe"
+ * has one meaning in this file. Forward declaration only.
+ * Source chosen: /proc/self/exe (Linux) + GetModuleFileNameW (Windows), NOT
+ * argv[0]. argv[0] is whatever the caller typed: a tray launcher / scheduled
+ * task starts "aurmpd.exe" by bare name resolved through PATH, so argv[0] does
+ * not reliably name the binary's folder, while the OS-filled image path does.
+ * That folder is also where the shipped mpd keeps its config (observed
+ * production fact: mpd.exe and mpd.conf sit in the same directory). */
+static std::string exeDirPath(void);
+
+/* B5 root source 2: parse music_directory out of <exe dir>/mpd.conf.
+ * 1 = wrote a root. ASCII-only parsing rules:
+ *   - a line whose first non-blank char is '#' is a comment: skipped;
+ *   - 'music_directory' must start the trimmed line and must be followed by
+ *     whitespace, so 'music_directoryX' is not a match;
+ *   - the value must sit inside double quotes (mpd.conf quoting); a line whose
+ *     quote is not closed is not a match;
+ *   - '\' separators are folded to '/', so the root and the joined path have
+ *     ONE shape (Windows APIs accept '/', Linux requires it);
+ *   - on Windows '%NAME%' tokens are expanded with ExpandEnvironmentStringsA
+ *     (a shipped mpd.conf may well spell its path with %LOCALAPPDATA%-style
+ *     variables); expansion failure leaves the raw value;
+ *   - trailing separators are stripped; an empty value is not a match.
+ * The file is read per request (small file; edits take effect without restart). */
+static int lyric_root_from_conf(char *out, size_t outlen) {
+    std::string conf = exeDirPath() + "/mpd.conf";
+    FILE *f = fopen(conf.c_str(), "rb");
+    char line[4096];
+    char value[LYRICS_PATH_CAP];
+    size_t k, len;
+    if (f == NULL) return 0;
+    value[0] = '\0';
+    while (fgets(line, sizeof line, f) != NULL) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#') continue;
+        if (strncmp(p, "music_directory", 15) != 0) continue;
+        p += 15;
+        if (*p != ' ' && *p != '\t') continue;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '"') continue;
+        p++;
+        k = 0;
+        while (*p != '\0' && *p != '"' && k + 1 < sizeof value) { value[k++] = *p++; }
+        if (*p != '"') continue;
+        value[k] = '\0';
+        if (value[0] != '\0') break;
+    }
+    fclose(f);
+    if (value[0] == '\0') return 0;
+#ifdef _WIN32
+    if (strchr(value, '%') != NULL) {
+        char exp[LYRICS_PATH_CAP];
+        DWORD n = ExpandEnvironmentStringsA(value, exp, (DWORD) sizeof exp);
+        if (n > 0 && n < (DWORD) sizeof exp) {
+            size_t el = strlen(exp);
+            if (el >= sizeof value) el = sizeof value - 1;
+            memcpy(value, exp, el);
+            value[el] = '\0';
+        }
+    }
+#endif
+    for (k = 0; value[k] != '\0'; ++k) {
+        if (value[k] == '\\') value[k] = '/';
+    }
+    len = strlen(value);
+    while (len > 1 && value[len - 1] == '/') { value[--len] = '\0'; }
+    if (value[0] == '\0') return 0;
+    len = strlen(value);
+    if (len >= outlen) len = outlen - 1;
+    memcpy(out, value, len);
+    out[len] = '\0';
+    return 1;
+}
+
+/* mpd's music_directory for this run, in the order the B5 contract fixes:
+ *   1) ask the live mpd (libmpdclient field, only when this build has it);
+ *   2) parse music_directory out of the mpd.conf sitting next to this exe;
+ *   3) neither => 0, and the caller answers 503. The server never guesses a
+ *      root and never reads outside a root it actually read. */
+static int lyric_music_root(char *out, size_t outlen) {
+    if (out == NULL || outlen < 2) return 0;
+    out[0] = '\0';
+    if (lyric_root_from_mpd(out, outlen) != 0 && out[0] != '\0') return 1;
+    out[0] = '\0';
+    return lyric_root_from_conf(out, outlen);
+}
+
+/* root + "/" + rel, with the last extension replaced by ".lrc". 1 on success. */
+static int lyric_target_path(const char *root, const char *rel, char *out, size_t outlen) {
+    size_t rootlen = strlen(root);
+    size_t rellen = strlen(rel);
+    size_t i, cut, n;
+    if (rootlen == 0 || rellen == 0) return 0;
+    if (rootlen + rellen + 8 >= outlen) return 0;
+    memcpy(out, root, rootlen);
+    n = rootlen;
+    out[n++] = '/';
+    memcpy(out + n, rel, rellen);
+    n += rellen;
+    out[n] = '\0';
+    /* extension: last '.' after the last '/', if any */
+    cut = n;
+    for (i = 0; i < n; ++i) {
+        if (out[i] == '/') cut = i + 1;
+    }
+    for (i = n; i > cut; --i) {
+        if (out[i - 1] == '.') { cut = i - 1; break; }
+    }
+    if (strcmp(out + cut, ".lrc") == 0) return 1;   /* already the sidecar itself */
+    if (cut + 4 < outlen) {
+        memcpy(out + cut, ".lrc", 5);
+        return 1;
+    }
+    return 0;
+}
+
+static void replyLocalLyric(struct mg_connection *c, struct mg_http_message *hm) {
+    char rel[LYRICS_PATH_CAP];
+    char root[LYRICS_PATH_CAP];
+    char target[2 * LYRICS_PATH_CAP + 8];
+    FILE *f;
+    std::string body;
+    char buf[4096];
+    size_t got;
+    int n = mg_http_get_var(&hm->query, "path", rel, sizeof rel);
+    if (n <= 0 || rel[0] == '\0') {
+        replyLyricError(c, 400, "path query parameter is required", NULL);
+        return;
+    }
+    if (lyric_path_is_relative(rel) == 0) {
+        replyLyricError(c, 400, "path must be relative to mpd music_directory: no '..' and no absolute path", rel);
+        return;
+    }
+    if (lyric_music_root(root, sizeof root) == 0) {
+        replyLyricError(c, 503, "this server cannot read mpd music_directory, local lyrics are unavailable", rel);
+        return;
+    }
+    if (lyric_target_path(root, rel, target, sizeof target) == 0) {
+        replyLyricError(c, 400, "path is too long", rel);
+        return;
+    }
+    if (strncmp(target, root, strlen(root)) != 0) {
+        replyLyricError(c, 400, "path escapes the music directory", rel);
+        return;
+    }
+    f = fopen(target, "rb");
+    if (f == NULL) {
+        replyLyricError(c, 404, "local lyric file not found", rel);
+        return;
+    }
+    while ((got = fread(buf, 1, sizeof buf, f)) > 0) {
+        if (body.size() + got > LYRICS_MAX_FILE_BYTES) {
+            fclose(f);
+            replyLyricError(c, 413, "local lyric file is larger than 512KB", rel);
+            return;
+        }
+        body.append(buf, got);
+    }
+    fclose(f);
+    if (body.empty()) {
+        replyLyricError(c, 404, "local lyric file is empty", rel);
+        return;
+    }
+    if (strlen(body.c_str()) != body.size()) {
+        replyLyricError(c, 415, "local lyric file is not plain text", rel);
+        return;
+    }
+    mg_http_reply(c, 200, "Content-Type: text/plain; charset=utf-8\r\n", "%.*s",
+                  (int) body.size(), body.c_str());
 }
 
 /* ---------------- background downloads (curl.exe, no blocking of mongoose) ---------------- */
@@ -2674,7 +3251,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str(API_FAVORITES), NULL) ||
                              mg_match(hm->uri, mg_str(API_DOWNLOAD), NULL) ||
                              mg_match(hm->uri, mg_str(API_QUEUE_CACHE), NULL) ||
-                             mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL);
+                             mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL) ||
+                             mg_match(hm->uri, mg_str(API_BOOKMARK), NULL);   /* B6: POST add/delete */
         bool is_get_route  = mg_match(hm->uri, mg_str(API_HELLO), NULL) ||
                              mg_match(hm->uri, mg_str(API_QUEUE), NULL) ||
                              mg_match(hm->uri, mg_str(API_LIBRARY), NULL) ||
@@ -2685,6 +3263,9 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str(API_CACHE_STATS), NULL) ||
                              mg_match(hm->uri, mg_str(API_PROXY), NULL) ||
                              mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL) ||
+                             mg_match(hm->uri, mg_str(API_CAPABILITIES), NULL) ||   /* B8 */
+                             mg_match(hm->uri, mg_str(API_LYRICS_LOCAL), NULL) ||   /* B5 */
+                             mg_match(hm->uri, mg_str(API_BOOKMARK), NULL) ||       /* B6: list */
                              mg_match(hm->uri, mg_str("/stream"), NULL);  // G7-S3b：/stream 为同源转发的兼容别名（同语义）
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
                          (is_get_route  && mg_match(hm->method, mg_str("GET"), NULL));
@@ -2834,6 +3415,23 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             replyFavorites(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveFavorites(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_BOOKMARK), NULL)) {
+        /* B6 书签：与收藏同一存储方式（.mpd/ + 原子替换），GET 列、POST 增删 */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replyBookmarks(c);
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            saveBookmark(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_CAPABILITIES), NULL)) {
+        /* B8 能力自报：只由代码事实导出（版本常量 + 已实现端点 + 已实现 WS 命令） */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replyCapabilities(c);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_LYRICS_LOCAL), NULL)) {
+        /* B5 本地歌词：?path= 相对 mpd music_directory，同名 .lrc，纯文本返回 */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replyLocalLyric(c, hm);
         }
     }else if(mg_match(hm->uri, mg_str(API_DOWNLOAD_STATUS), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {

@@ -56,6 +56,19 @@ if(WIN32)
     enable_language(RC)  # 启用对资源文件的支持
 endif()
 
+# B5 (2027-01-01): mpd 的 music_directory 不是本服务的配置值（归 mpd 所有），唯一通用
+# 来源是问在线的 mpd：libmpdclient 把它报成 mpd_audio_info.music_directory（该字段
+# 2.11 起才有，本机闸门用 Debian 的 libmpdclient，Windows 侧用 2.28 自 builds）。
+# 探测放在 configure_file 之前，探测不到时 GET /api/lyrics/local 回 503，绝不猜根目录。
+include(CheckCSourceCompiles)
+set(CMAKE_REQUIRED_INCLUDES "${LIBMPDCLIENT_INCLUDE_DIR}")
+check_c_source_compiles("
+#include <mpd/client.h>
+int main(void) { struct mpd_audio_info ai; (void) ai.music_directory; return 0; }
+" HAVE_MPD_MUSIC_DIRECTORY)
+set(CMAKE_REQUIRED_INCLUDES "")
+message(STATUS "libmpdclient mpd_audio_info.music_directory = ${HAVE_MPD_MUSIC_DIRECTORY}")
+
 configure_file(src/config.h.in ${PROJECT_BINARY_DIR}/config.h)
 include_directories(${PROJECT_BINARY_DIR} ${PROJECT_SOURCE_DIR}	${LIBMPDCLIENT_INCLUDE_DIR})
 

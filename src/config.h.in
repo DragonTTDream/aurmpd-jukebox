@@ -24,4 +24,7 @@
 #define YMPD_VERSION_PATCH ${CPACK_PACKAGE_VERSION_PATCH}
 #cmakedefine WITH_MPD_HOST_CHANGE
 #cmakedefine WITH_DYNAMIC_ASSETS
+/* B5 (2027-01-01): set when this libmpdclient exposes mpd_audio_info.music_directory,
+   i.e. the server can ask mpd for music_directory (see CMakeLists.txt probe). */
+#cmakedefine HAVE_MPD_MUSIC_DIRECTORY
 #endif

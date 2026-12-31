@@ -6,6 +6,9 @@ import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton, PlayerPriorButt
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
 import {API} from '../api.js'
 import {EVENTS} from '../wsProtocol.js'
+// B5 本地歌词（2027-01-01）：取数封装在 localLyricStore.js（照 settingsStore.js 形状），
+// 本文件不新增 fetch 调用点 —— 唯一的 fetch 仍是下面那一条 API.QUEUE
+import {localLyricPath, fetchLocalLyric} from './localLyricStore'
 
 const fetch = require('node-fetch');
 
@@ -170,6 +173,7 @@ export default class NowPlaying extends Component {
 		this.setPlaying = this.setPlaying.bind(this);
 		this.applyLyricResult = this.applyLyricResult.bind(this);
 		this.onSearchLyric = this.onSearchLyric.bind(this);
+		this.onLocalLyric = this.onLocalLyric.bind(this);
 		this.onApplyPaste = this.onApplyPaste.bind(this);
 		this.onOffsetPick = this.onOffsetPick.bind(this);
 		this.onFontPick = this.onFontPick.bind(this);
@@ -412,6 +416,42 @@ export default class NowPlaying extends Component {
 			key: key, status: 'loading', raw: [], offset: 0, ktvRaw: null, tlines: [],
 			hasLx: false, ktvUnparsed: false, message: t('lyric.loading')
 		}});
+	}
+
+	/** B5 本地歌词：向服务端要当前条目同名的 .lrc（服务端自己解析曲库根，UI 不碰文件系统路径）。
+	 *  在线直链没有本地文件 ⇒ 直说，不发请求（localLyricPath 对 http(s) URI 回空串）。 */
+	onLocalLyric() {
+		var playing = this.state.playing;
+		if (!playing) return;
+		var key = uriOf(playing);
+		var self = this;
+		var path = localLyricPath(playing);
+		if (path === '') {
+			this.setState({lyric: {
+				key: key, status: 'none', raw: [], offset: 0, ktvRaw: null, tlines: [],
+				hasLx: false, ktvUnparsed: false, message: t('lyric.localOnlineSkip')
+			}});
+			return;
+		}
+		this.setState({lyric: {
+			key: key, status: 'loading', raw: [], offset: 0, ktvRaw: null, tlines: [],
+			hasLx: false, ktvUnparsed: false, message: t('lyric.localLoading')
+		}});
+		fetchLocalLyric(path).then(function (text) {
+			self.applyLyricResult({url: key, lyric: text});
+			var cur = self.state.lyric;
+			var count = (cur && cur.key === key && cur.raw) ? cur.raw.length : 0;
+			if (self.props.events) self.props.events.publish({
+				event: 'message',
+				data: {text: t('lyric.localOk', {count: count}), type: 'success', icon: 'music'}
+			});
+		}, function (err) {
+			var detail = (err && err.message) ? err.message : String(err);
+			self.setState({lyric: {
+				key: key, status: 'none', raw: [], offset: 0, ktvRaw: null, tlines: [],
+				hasLx: false, ktvUnparsed: false, message: t('lyric.localNone', {error: detail})
+			}});
+		});
 	}
 
 	/** 粘贴歌词：只在内存里解析、显示（spec §一.5：不写浏览器本地存储、不写文件、不发网络） */
@@ -687,6 +727,11 @@ export default class NowPlaying extends Component {
 							<button className={"ui6-mini" + (playing != null ? "" : " disabled")}
 								title={t('lyric.searchTitle')} onClick={this.onSearchLyric}>
 								<i className="search icon"></i>{t('lyric.search')}
+							</button>
+							{/* B5：本地歌词 = 向服务端要同名 .lrc（GET /api/lyrics/local?path=） */}
+							<button className={"ui6-mini ui6-lyr-local" + (playing != null ? "" : " disabled")}
+								title={t('lyric.localTitle')} onClick={this.onLocalLyric}>
+								<i className="file text outline icon"></i>{t('lyric.local')}
 							</button>
 							<textarea className="ui6-lyr-paste" rows="3"
 								placeholder={t('lyric.pastePlaceholder')} value={this.state.paste}

@@ -40,7 +40,11 @@ export const API = {
 	DOWNLOAD_STATUS: '/api/download/status',
 	PROXY: '/api/proxy',
 	STREAM: '/api/stream',                    /* 代流的兼容别名（与 PROXY 同语义） */
-	SETTINGS_PORT: '/api/settings/port'
+	SETTINGS_PORT: '/api/settings/port',
+	/* B8/B5/B6（2027-01-01，逐字节 = src/api_paths.h 里的同名常量）*/
+	CAPABILITIES: '/api/capabilities',        /* 服务端能力自报（GET） */
+	LYRICS_LOCAL: '/api/lyrics/local',        /* 本地同名 .lrc（GET，?path= 相对曲库根） */
+	BOOKMARK: '/api/bookmark'                 /* 书签：GET 列 / POST 增删 */
 
 	/* 上游平台路径不在本表：见同级 vendorPaths.js（只被 jsx/kw.js 用） */
 };
