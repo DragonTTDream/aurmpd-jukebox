@@ -12,15 +12,6 @@
 	.clickable-text {
 		cursor: pointer;
 	}
-	
-	.browser-frame {
-		position: absolute;
-		top: 0; bottom: 0; left: 0;
-		width: 380px;
-		overflow: auto;
-
-		background-color: #1B1C1D;
-	}
 
 	.browser-frame .segment {
 		padding:0.25em;
@@ -41,12 +32,6 @@
 		background-size: 100% auto;
 		opacity: 0.3;
 		filter: blur(20px);
-	}
-
-	.player-frame {
-		position: absolute;
-		top: 0; right: 0; left: 380px;
-		height: 100px;
 	}
 
 	.player-frame .player {
@@ -78,26 +63,6 @@
 		cursor: pointer;
 	}
 
-	.playlist-frame {
-		position: absolute;
-		top: 100px; right: 0; bottom: 0; left: 380px;
-	}
-
-	.playlist-menu {
-		position: absolute;
-		top: 0; right: 0; bottom: 0; left: 0;
-	}
-
-	.playlist-content {
-		position: absolute;
-		top: 45px; right: 0; bottom: 0; left: 0;
-	}
-
-	.playlist-selection {
-		position: absolute;
-		top: 0; right: 0; bottom: 0; left: 0;
-	}
-
 	.playlist-selection .selectionView {
 		position: absolute;
 		top: 0; right: 0; bottom: 0; left: 0;
@@ -112,11 +77,6 @@
 
 	.playlist-selection .selectionView .item .meta div {
 		line-height: 1.2em;
-	}
-
-	.playlist-playlists {
-		position: absolute;
-		top: 0; right: 0; bottom: 0; left: 0;
 	}
 
 	.playlist-playlists, .playlist-playlists .playlistManager {
@@ -341,11 +301,6 @@
 	user-select: none;
 }
 
-.player-progress {
-	position: relative;
-	cursor: pointer;
-}
-
 .player-progress.disabled {
 	cursor: default;
 	opacity: 0.55;
@@ -548,17 +503,6 @@
 		display: none;
 	}
 
-	.browser-frame {
-		padding: 8px;
-		border-bottom: 1px solid #2b2b2b;
-	}
-
-	/* tabs scroll horizontally instead of widening the page */
-	.playlist-menu {
-		overflow-x: auto;
-		-webkit-overflow-scrolling: touch;
-	}
-
 	.playlist-menu .menu {
 		flex-wrap: nowrap;
 	}
@@ -682,16 +626,6 @@
 .audio-output-controls .ui.button { margin: 0; }
 .audio-output-field .audio-output-hint { display: block; margin-top: .6em; white-space: normal; }
 
-/* ── 主播放视图（UI-1）：现在播放 + 队列缩略 + 音量 ──────────────────
- * 与其它标签页同口径：面板绝对定位铺满 .playlist-content，内部自身滚动。
- * 左栏是播放主体（状态/来源/音质徽标 + 大字歌词位 + 进度与时间 + 控制 + 音量），
- * 右栏是队列缩略列表（前 6 条，当前播放条目高亮，每条带来源标记）。
- */
-.playlist-nowplaying {
-	position: absolute;
-	top: 0; right: 0; bottom: 0; left: 0;
-}
-
 .playlist-nowplaying .nowplaying {
 	position: absolute;
 	top: 0; right: 0; bottom: 0; left: 0;
@@ -702,123 +636,23 @@
 	align-items: flex-start;
 	gap: 16px;
 }
-
-.nowplaying-main { flex: 1 1 340px; min-width: 0; }
 .nowplaying-queue { flex: 0 1 320px; min-width: 200px; }
-
-.nowplaying-head {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: .5em;
-	margin-bottom: .6em;
-}
-
-.nowplaying-state { font-weight: 700; }
 .nowplaying-state .icon { margin-right: .3em; }
 .nowplaying-state.playing { color: #db2828; }
 .nowplaying-state.paused { color: #fbbd08; }
 .nowplaying-state.stopped { opacity: .6; }
-
-.nowplaying-badge {
-	font-size: .82em;
-	border: 1px solid rgba(0, 0, 0, .18);
-	border-radius: .4em;
-	padding: .15em .55em;
-	white-space: nowrap;
-}
 
 .nowplaying-badge .icon { margin-right: .3em; }
 .nowplaying-badge.online { color: #2185d0; border-color: rgba(33, 133, 208, .45); }
 .nowplaying-badge.local { color: #21ba45; border-color: rgba(33, 186, 69, .45); }
 .nowplaying-badge.quality { color: #a5673f; border-color: rgba(165, 103, 63, .45); }
 
-/* 歌词区（取词属后续批次）：没有歌词数据时这里就是歌名/艺术家大字，永不空面板 */
-.nowplaying-lyrics { margin: .2em 0 .8em; }
-.nowplaying-title {
-	font-size: 1.6em;
-	font-weight: 700;
-	line-height: 1.25;
-	word-break: break-word;
-}
-
-.nowplaying-artist {
-	font-size: 1.05em;
-	opacity: .78;
-	margin-top: .25em;
-	word-break: break-word;
-}
-
-.nowplaying-progress {
-	display: flex;
-	align-items: center;
-	gap: .6em;
-	touch-action: none;
-	-webkit-user-select: none;
-	user-select: none;
-}
-
 .nowplaying-progress .ui.progress { flex: 1 1 auto; min-width: 0; margin: 0; }
 .nowplaying-progress .ui.progress .bar { border-radius: 5px 5px 0 0; }
-.nowplaying-time {
-	white-space: nowrap;
-	opacity: .8;
-	font-variant-numeric: tabular-nums;
-}
-
-.nowplaying-controls { margin-top: .6em; }
 .nowplaying-controls .ui.button { min-width: 2.6em; }
 
-.nowplaying-volume {
-	display: flex;
-	align-items: center;
-	gap: .5em;
-	cursor: pointer;
-	margin-top: .6em;
-	touch-action: none;
-	-webkit-user-select: none;
-	user-select: none;
-}
-
 .nowplaying-volume .ui.progress { flex: 1 1 auto; min-width: 0; margin: 0; }
-.nowplaying-volume-value {
-	min-width: 3.2em;
-	text-align: right;
-	opacity: .85;
-	font-variant-numeric: tabular-nums;
-}
-
-.nowplaying-queue-head { font-weight: 700; margin-bottom: .4em; }
 .nowplaying-queue-head .icon { margin-right: .35em; }
-
-.nowplaying-queue-item {
-	display: flex;
-	align-items: baseline;
-	gap: .5em;
-	padding: .35em .45em;
-	border-radius: .35em;
-	cursor: pointer;
-}
-
-.nowplaying-queue-item:nth-child(odd) { background: rgba(0, 0, 0, .045); }
-.nowplaying-queue-idx { flex: 0 0 auto; width: 1.3em; text-align: center; opacity: .55; }
-.nowplaying-queue-title-text {
-	flex: 1 1 auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.nowplaying-queue-artist {
-	flex: 0 1 auto;
-	min-width: 0;
-	max-width: 40%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	opacity: .7;
-}
 
 .nowplaying-queue-source { flex: 0 0 auto; font-size: .78em; opacity: .75; }
 .nowplaying-queue-source.online { color: #2185d0; }
@@ -831,17 +665,11 @@
 }
 
 .nowplaying-queue-item.current .nowplaying-queue-idx { opacity: 1; color: #db2828; }
-.nowplaying-queue-empty { opacity: .65; padding: .4em 0; }
 
 @media screen and (max-width: 999px) {
 	.playlist-nowplaying .nowplaying { gap: 10px; }
 	.nowplaying-queue { flex: 1 1 100%; }
-	.nowplaying-title { font-size: 1.3em; }
-	.nowplaying-queue-artist { display: none; }
 }
-
-/* ---- G2a 音源管理（sources.js） ---- */
-.lx-sources { display: flex; flex-direction: column; gap: 10px; }
 
 .lx-safety {
 	display: flex; align-items: baseline; gap: .5em;
@@ -891,12 +719,6 @@
 .lx-card-relay-base { font-size: .74em; opacity: .7; word-break: break-all; }
 .relay-field .relay-hint { font-size: .78em; opacity: .75; margin-top: .35em; line-height: 1.45; }
 .relay-field .relay-base-bad { margin-top: .45em; }
-
-/* ============ UI-4 歌词面板（spec/ui4.md §一） ============ */
-/* 歌词区 = 以当前行为中心的 5 行窗口随进度滑动（进度只用现成 mpdstate 的 elapsedTime，
-   不自起计时器）：桌面档隐藏最外两行 = 3 行（上一行淡 / 当前行大字高亮 / 下一行常规），
-   竖屏档 5 行全显。见 nowplaying.js 的 currentLines(LYRIC_WINDOW=2)。 */
-.nowplaying-lyric-panel { margin: .1em 0 .5em; }
 .nowplaying-lyric { overflow: hidden; max-height: 5.6em; }
 .nowplaying-lyric-row { display: flex; align-items: baseline; gap: .45em; line-height: 1.5; opacity: .55; transition: opacity .18s linear; }
 .nowplaying-lyric-row.prev { opacity: .4; }
@@ -918,12 +740,7 @@
 .nowplaying-lyric-fb-title { font-size: 1.9em; font-weight: 700; line-height: 1.2; overflow-wrap: break-word; }
 .nowplaying-lyric-fb-artist { font-size: 1.1em; opacity: .8; margin-bottom: .25em; }
 .nowplaying-lyric-fb-note { font-size: .8em; opacity: .75; margin-bottom: .3em; }
-.nowplaying-lyric-fb-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
-.nowplaying-lyric-paste { flex: 1 1 12em; min-width: 8em; min-height: 3.2em; font-size: .8em; font-family: monospace; }
-.nowplaying-lyric-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .55em; font-size: .8em; margin-top: .25em; }
-.nowplaying-lyric-group { display: inline-flex; align-items: center; gap: .3em; }
 .nowplaying-lyric-bar .ui.button { padding: .35em .6em; }
-.nowplaying-lyric-toggle { display: inline-flex; align-items: center; gap: .3em; }
 
 /* 手机 / iPad 竖屏档（面板 5，390×844 一类）：歌词 5 行、当前行高亮、控件收成一行。
    Wyse 800×480 一档本批不做（spec §一.8）。 */
@@ -933,47 +750,15 @@
 	.nowplaying-lyric-row.prev { opacity: .5; }
 	.nowplaying-lyric-row.next { opacity: .8; }
 	.nowplaying-lyric-row.current { color: #db2828; }
-	.nowplaying-lyric-bar { flex-wrap: nowrap; overflow-x: auto; }
-	.nowplaying-lyric-group { flex: 0 0 auto; }
-	.nowplaying-lyric-toggle { flex: 0 0 auto; }
 	.nowplaying-lyric-bar .ui.button { padding: .3em .45em; margin: 0; }
 	.nowplaying-lyric-fb-title { font-size: 1.5em; }
-	.nowplaying-lyric-fb-actions { flex-wrap: nowrap; }
-	.nowplaying-lyric-paste { min-height: 2.4em; }
 }
-
-/* ---------------- UI-5 / G2b 酷我在线搜索播放（结果区在 G2a 输入区下方） ---------------- */
-.kuwo-zone { margin-top: .5em; }
-.kuwo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; font-size: .82em; }
 .kuwo-bar .ui.button { padding: .3em .6em; }
-.kuwo-total { font-weight: bold; }
-.kuwo-page { opacity: .8; }
-.kuwo-base { margin-left: auto; opacity: .6; font-size: .92em; }
 .kuwo-empty { opacity: .65; font-size: .85em; padding: .4em 0; }
-.kuwo-results {
-	max-height: 18em; overflow-y: auto; margin-top: .35em;
-	border: 1px solid rgba(140,140,140,.18); border-radius: 4px;
-}
-.kuwo-row {
-	display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em;
-	padding: .3em .5em; font-size: .88em; cursor: pointer;
-	border-bottom: 1px solid rgba(140,140,140,.12);
-}
-.kuwo-row:last-child { border-bottom: 0; }
-.kuwo-row:hover { background: rgba(200,200,200,.16); }
 .kuwo-row.busy { opacity: .6; cursor: progress; }
-.kuwo-row-name { flex: 1 1 10em; }
-.kuwo-row-artist { flex: 0 1 8em; opacity: .85; }
-.kuwo-row-album { flex: 0 1 8em; opacity: .7; }
-.kuwo-row-time { flex: 0 0 auto; font-family: monospace; opacity: .8; }
-.kuwo-row-act { flex: 0 0 auto; color: #2185d0; }
 
 /* 竖屏档（延用 UI-4 的 420px 断点）：列表更矮、专辑列让位给歌名 */
 @media (max-width: 420px) {
-	.kuwo-results { max-height: 14em; }
-	.kuwo-row { font-size: .82em; gap: .35em; }
-	.kuwo-row-album { display: none; }
-	.kuwo-base { margin-left: 0; }
 	.kuwo-bar .ui.button { padding: .28em .5em; margin: 0; }
 }
 
@@ -1093,26 +878,6 @@ body {
 	box-sizing: border-box;
 
 	flex: 1 0 auto;}
-
-/* ---------------- 方案 B/3b：播放队列与搜索结果共处一张卡，工具栏左双标题、右队列工具 ---------------- */
-.ui6-panel-tabs {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	gap: 8px;
-	flex-wrap: wrap;
-	padding: 0 12px;
-	background: #232830;
-	border: 1px solid #2f3640;
-	border-radius: 8px;
-	box-sizing: border-box;
-}
-.ui6-panel-tabset {
-	display: flex;
-	align-items: center;
-	gap: 0;
-	min-width: 0;
-}
 .ui6-panel-tools {
 	display: flex;
 	align-items: center;
@@ -1193,12 +958,6 @@ body {
 }
 .ui6-card-head .icon {
 	color: #4a9eff;
-}
-.ui6-card-note {
-	color: #9aa4ae;
-	font-size: 12px;
-	line-height: 1.45;
-	margin-top: 8px;
 }
 
 /* ---------------- 现在播放卡（spec:40，中列上卡片） ---------------- */
@@ -1474,12 +1233,6 @@ body {
 .ui6-q-idx {
 	flex: 0 0 18px;
 }
-.ui6-q-main {
-	flex: 1 1 auto;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-}
 .ui6-q-title {
 	white-space: nowrap;
 	overflow: hidden;
@@ -1492,19 +1245,10 @@ body {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.ui6-q-tags {
-	flex: 0 0 auto;
-	display: flex;
-	gap: 6px;
-	font-size: 11px;
-}
 .ui6-q-src.online {
 	color: #4a9eff;
 }
 .ui6-q-src.local {
-	color: #9aa4ae;
-}
-.ui6-q-quality {
 	color: #9aa4ae;
 }
 .ui6-q-empty {
@@ -1881,11 +1625,6 @@ body {
 .ui6-out-level {
 	font-family: monospace;
 	color: #e8eaed;
-}
-.ui6-out-modes {
-	flex-wrap: wrap;
-	gap: 6px;
-	margin-top: 6px;
 }
 /* 方案C（2026-12-30）：播放模式控制移进主页现在播放卡（原在设置里的输出与状态卡） */
 .ui6-np-modes {
