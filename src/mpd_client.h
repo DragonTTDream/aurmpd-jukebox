@@ -20,14 +20,18 @@
 #define __MPD_CLIENT_H__
 
 #include "mongoose.h"
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
 
+/* 错误回包走有界写入（jb_error_json 定义在 mpd_client.c 顶部）：长度恒 <= MAX_SIZE */
 #define RETURN_ERROR_AND_RECOVER(X) do { \
+    int _mpd_err_len; \
     fprintf(stderr, "MPD X: %s\n", mpd_connection_get_error_message(mpd.conn)); \
-    cur += snprintf(cur, end  - cur, "{\"type\":\"error\",\"data\":\"%s\"}", \
-    mpd_connection_get_error_message(mpd.conn)); \
+    _mpd_err_len = jb_error_json(buffer, mpd_connection_get_error_message(mpd.conn)); \
     if (!mpd_connection_clear_error(mpd.conn)) \
         mpd.conn_state = MPD_FAILURE; \
-    return cur - buffer; \
+    return _mpd_err_len; \
 } while(0)
 
 
@@ -117,6 +121,23 @@ static inline int mpd_conn_ready(void) {
 }
 
 extern char dirble_api_token[28];
+
+/* 2026-12-30: helpers shared with C++ units (queue snapshot / uri encode). */
+#ifdef __cplusplus
+extern "C" {
+#endif
+void mpd_uri_encode(const char *uri, char *out, size_t outlen);
+int queue_write_restart_snapshot(void);
+/* 2026-12-31 cache scheduler hooks (defined in http_server.cpp). */
+void cache_poll_tick(int state, int song_pos, int queue_len, int repeat,
+                     int single, int song_id, int shuffle);
+bool cache_request_play_by_sid(unsigned int song_id);
+bool cache_request_play_by_pos(unsigned int pos);
+/* Reset the random-next draw state (bag + last choice), defined in http_server.cpp. */
+void random_state_reset(void);
+#ifdef __cplusplus
+}
+#endif
 
 struct t_mpd_client_session {
     int song_id ;

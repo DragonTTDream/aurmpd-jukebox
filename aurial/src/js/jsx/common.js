@@ -19,22 +19,28 @@ export class CoverArt extends Component {
 	}
 
 	componentWillReceiveProps(nextProps) {
-		this.setState({error: false});
+		// 只有图片标识/尺寸/后端实例变化才重置错误态；父组件普通重渲染不重复重试坏图
+		if (nextProps.id !== this.props.id || nextProps.size !== this.props.size ||
+			nextProps.subsonic !== this.props.subsonic) {
+			this.setState({error: false});
+		}
 	}
 
 	popup() {
-		if (this.props.events) this.props.events.publish({
+		var subsonic = this.props.subsonic;
+		if (this.props.events && subsonic && typeof subsonic.getUrl === 'function') this.props.events.publish({
 			event: "showImage",
-			data: this.props.subsonic.getUrl("getCoverArt", {id: this.props.id})
+			data: subsonic.getUrl("getCoverArt", {id: this.props.id})
 		});
 	}
 
 	render() {
 		var style = {maxHeight: this.props.size + "px", maxWidth: this.props.size + "px"};
 
-		var src = this.state.error
+		var subsonic = this.props.subsonic;
+		var src = (this.state.error || !subsonic || typeof subsonic.getUrl !== 'function')
 			? "css/aurial_200.png"
-			: this.props.subsonic.getUrl("getCoverArt", {id: this.props.id, size: this.props.size});
+			: subsonic.getUrl("getCoverArt", {id: this.props.id, size: this.props.size});
 
 		return (
 			<img className="ui image" src={src} style={style}
@@ -352,12 +358,20 @@ export class ImageViewer extends Component {
 			iamge: ""
 		};
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["showImage"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		this.show = this.show.bind(this);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {

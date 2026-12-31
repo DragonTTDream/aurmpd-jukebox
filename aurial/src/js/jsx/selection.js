@@ -12,10 +12,18 @@ export default class Selection extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["browserSelected"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {

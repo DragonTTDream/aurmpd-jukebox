@@ -57,16 +57,18 @@ void signal_handler(int signum) {
     }
 }
 
-static void start_thread(void *(*f)(void *), void *p) {
+static bool start_thread(void *(*f)(void *), void *p) {
     #ifdef _WIN32
-      _beginthread((void(__cdecl *)(void *)) f, 0, p);
+      uintptr_t th = _beginthread((void(__cdecl *)(void *)) f, 0, p);
+      return th != 0 && th != (uintptr_t) -1;
     #else   
       pthread_t thread_id = (pthread_t) 0;
       pthread_attr_t attr;
       (void) pthread_attr_init(&attr);
       (void) pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-      pthread_create(&thread_id, &attr, f, p);
+      int rc = pthread_create(&thread_id, &attr, f, p);
       pthread_attr_destroy(&attr);
+      return rc == 0;
     #endif
 }
     
@@ -115,10 +117,18 @@ static void server_callback(struct mg_connection *c, int ev, void *ev_data) {
             if(c->is_listening){
                 // Start worker thread
                 struct thread_data *data = ( thread_data *)calloc(1, sizeof(*data));  // Worker owns it
+                if (data == NULL) {
+                    MG_ERROR(("Failed to allocate mpd poll thread data"));
+                    break;
+                }
                 data->conn_id = c->id;
                 data->mgr = c->mgr;
                 c->fn_data = data;
-                start_thread(thread_poll_function, data);  // Start thread and pass data        
+                if (!start_thread(thread_poll_function, data)) {
+                    MG_ERROR(("Failed to start mpd poll thread"));
+                    c->fn_data = NULL;
+                    free(data);
+                }
             }
             break;
         case MG_EV_HTTP_MSG:
@@ -198,7 +208,9 @@ int main(int argc, char **argv)
     
     mg_mgr_init(&mgr);  // 初始化事件管理器
     #ifdef _WIN32
-        start_thread(thread_pipe_function, NULL);
+        if (!start_thread(thread_pipe_function, NULL)) {
+            MG_ERROR(("Failed to start pipe thread"));
+        }
     #endif
 
     // 注册信号处理函数

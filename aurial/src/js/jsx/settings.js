@@ -71,10 +71,11 @@ export default class Settings extends Component {
 		this.removeDownloadDir = this.removeDownloadDir.bind(this);
 		this.persistDownloadDirs = this.persistDownloadDirs.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdMessage"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentDidMount() {
@@ -96,6 +97,10 @@ export default class Settings extends Component {
 		if (this.autostartTab && this.autostartTabHandler) {
 			this.autostartTab.removeEventListener('click', this.autostartTabHandler);
 		}
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	clearAutostartTimer() {
@@ -131,8 +136,13 @@ export default class Settings extends Component {
 			// 应用失败：回显服务端给的原因，不静默
 			this.clearAudioTimer();
 			this.setState({audioPending: false});
+			var detail = msg.data;
+			if (typeof detail !== 'string') {
+				if (detail && typeof detail.message === 'string') detail = detail.message;
+				else detail = t('download.unknown');
+			}
 			Messages.message(this.props.events,
-				t('settings.audioFailedDetail', {error: msg.data}), "error", "warning sign");
+				t('settings.audioFailedDetail', {error: detail}), "error", "warning sign");
 		}
 	}
 

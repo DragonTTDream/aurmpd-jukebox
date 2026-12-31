@@ -237,6 +237,7 @@ function fetchTransport(url, options, callback) {
  * options:
  *   transport      —— 注入的 HTTP 传输层（单测注入 fake；默认 fetchTransport）
  *   requestTimeout —— 单次取链超时 ms（默认 20000；单测注入小值加速，规范默认值不变）
+ *   initTimeout    —— 等待脚本 inited 的超时 ms（默认 20000，可用 init(options) 覆盖）
  */
 function LxHost(rawScript, options) {
 	options = options || {};
@@ -249,6 +250,8 @@ function LxHost(rawScript, options) {
 	this.transport = (typeof options.transport == 'function') ? options.transport : fetchTransport;
 	this.requestTimeout = (typeof options.requestTimeout == 'number' && options.requestTimeout > 0)
 		? options.requestTimeout : REQUEST_TIMEOUT;
+	this._initTimeoutExplicit = (typeof options.initTimeout == 'number' && options.initTimeout > 0);
+	this.initTimeout = this._initTimeoutExplicit ? options.initTimeout : REQUEST_TIMEOUT;
 
 	this.isInited = false;
 	this.initedInfo = null;       // 白名单过滤后的源声明 { sources: {...} }
@@ -260,6 +263,7 @@ function LxHost(rawScript, options) {
 	this._initPromise = null;
 	this._initResolve = null;
 	this._initReject = null;
+	this._initTimer = null;
 	this._currentCancels = null;  // 本次 handleRequest 期间脚本发起的 HTTP 取消函数
 	this.lx = this._createLx();
 }
@@ -391,16 +395,36 @@ LxHost.prototype._createLx = function () {
 /**
  * 执行脚本并等待 inited。返回 Promise：
  *   resolve(过滤后的源信息)      —— 脚本 send(inited) 成功
- *   reject(初始化失败原因)        —— 脚本头部缺失（构造已抛）/ 执行中抛错 / inited 前任何错误
- * 脚本执行后未上报 inited 时 Promise 保持 pending（UI 侧记录“未初始化”）。
+ *   reject(初始化失败原因)        —— 脚本头部缺失（构造已抛）/ 执行中抛错 / inited 前任何错误 / 超时
+ * 可用 init({timeout: ms}) 覆盖默认 20 秒的初始化超时。
  */
-LxHost.prototype.init = function () {
+LxHost.prototype.init = function (options) {
 	if (this._initPromise) return this._initPromise;
+	options = options || {};
 	var self = this;
+	var timeout = this.initTimeout;
+	var timeoutExplicit = this._initTimeoutExplicit;
+	if (typeof options.timeout == 'number' && options.timeout > 0) {
+		timeout = options.timeout;
+		timeoutExplicit = true;
+	} else if (typeof options.initTimeout == 'number' && options.initTimeout > 0) {
+		timeout = options.initTimeout;
+		timeoutExplicit = true;
+	}
 	this._initPromise = new Promise(function (resolve, reject) {
 		self._initResolve = resolve;
 		self._initReject = reject;
 	});
+	this._initTimer = setTimeout(function () {
+		if (self._initState !== 0) return;
+		self._initState = 2;
+		self._initTimer = null;
+		self._initReject(new Error('script init timeout after ' + timeout + 'ms'));
+	}, timeout);
+	// 默认 20 秒超时在 Node 下不吊住进程（老单测有故意不 await init 的）；
+	// 显式注入小超时用于验证超时机制时保留 ref，确保测试能观察到 reject。
+	if (this._initTimer && !timeoutExplicit && typeof this._initTimer.unref == 'function')
+		this._initTimer.unref();
 	var sandbox = { lx: this.lx };
 	sandbox.globalThis = sandbox;
 	this.sandbox = sandbox;
@@ -415,6 +439,10 @@ LxHost.prototype.init = function () {
 
 LxHost.prototype._markInited = function () {
 	if (this._initState !== 0) return;
+	if (this._initTimer) {
+		clearTimeout(this._initTimer);
+		this._initTimer = null;
+	}
 	this._initState = 1;
 	this._initResolve(this.initedInfo);
 };
@@ -422,6 +450,10 @@ LxHost.prototype._markInited = function () {
 /** 浏览器侧把脚本运行期（inited 之前）的异步错误反馈给宿主；inited 之后忽略 */
 LxHost.prototype.reportScriptError = function (message) {
 	if (this.isInited || this._initState !== 0) return;
+	if (this._initTimer) {
+		clearTimeout(this._initTimer);
+		this._initTimer = null;
+	}
 	this._initState = 2;
 	this._initReject(new Error('script init failed: ' + String(message).substring(0, 1024)));
 };

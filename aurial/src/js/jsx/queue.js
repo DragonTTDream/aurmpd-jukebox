@@ -46,6 +46,10 @@ export default class PlayerQueue extends Component {
 	}
 	componentWillUnmount(){
 		if (this.unsubFav) { this.unsubFav(); this.unsubFav = null; }
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 	onFav(list) {
 		this.setState({favorites: list || []});
@@ -125,10 +129,11 @@ export default class PlayerQueue extends Component {
 	}
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerEnqueued", "mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		this.clear = this.clear.bind(this);
 		this.playlist = this.playlist.bind(this);

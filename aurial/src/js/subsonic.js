@@ -54,16 +54,17 @@ export default class Subsonic {
 		};
 
 		Object.keys(_params).forEach(function(k) {
-			result += k + "=" + _params[k] + "&";
+			result += encodeURIComponent(k) + "=" + encodeURIComponent(_params[k]) + "&";
 		});
 
 		Object.keys(params).forEach(function(k) {
+			var ek = encodeURIComponent(k);
 			if (Array.isArray(params[k])) {
 				params[k].forEach(function(v) {
-					result += k + "=" + v + "&";
+					result += ek + "=" + encodeURIComponent(v) + "&";
 				});
 			} else {
-				result += k + "=" + params[k] + "&";
+				result += ek + "=" + encodeURIComponent(params[k]) + "&";
 			}
 		});
 

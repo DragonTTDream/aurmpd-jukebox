@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <map>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 /*
@@ -47,14 +48,22 @@ static std::string metaDec(const std::string &v) {
 }
 
 /* 入队成功时把元数据追加一行：url 	 title 	 artist 	 album 	 duration（全部百分号转义） */
-static void queueMetaSave(const Song &s) {
+void queueMetaSaveFields(const std::string &url, const std::string &title, const std::string &artist,
+                         const std::string &album, int duration) {
     FILE *f = fopen(QUEUE_META_FILE, "ab");
     if (f == NULL) return;
-    std::string u = metaEnc(s.getURL()), ti = metaEnc(s.getTitle()), ar = metaEnc(s.getArtist()),
-                al = metaEnc(s.getAlbum());
-    fprintf(f, "%s\t%s\t%s\t%s\t%d\n", u.c_str(), ti.c_str(), ar.c_str(), al.c_str(),
-            s.getDuration());
-    fclose(f);
+    std::string u = metaEnc(url), ti = metaEnc(title), ar = metaEnc(artist),
+                al = metaEnc(album);
+    int written = fprintf(f, "%s\t%s\t%s\t%s\t%d\n", u.c_str(), ti.c_str(), ar.c_str(), al.c_str(),
+            duration);
+    if (written < 0)
+        std::cerr << "queueMetaSave: write failed" << std::endl;
+    if (fclose(f) != 0)
+        std::cerr << "queueMetaSave: close failed" << std::endl;
+}
+
+static void queueMetaSave(const Song &s) {
+    queueMetaSaveFields(s.getURL(), s.getTitle(), s.getArtist(), s.getAlbum(), s.getDuration());
 }
 
 /* 按 URL 查元数据（同一 URL 多行时后写覆盖先写）；文件小，逐行扫描即可 */
@@ -66,6 +75,13 @@ static bool queueMetaLookup(const std::string &url, std::string &title, std::str
     bool found = false;
     while (fgets(line, sizeof(line), f) != NULL) {
         char *nl = strchr(line, '\n');
+        if (nl == NULL && strlen(line) == sizeof(line) - 1) {
+            /* 行缓冲读满仍无换行：这条记录超长，丢掉剩余部分，避免拿半条记录去匹配 */
+            int ch;
+            while ((ch = fgetc(f)) != '\n' && ch != EOF) {}
+            std::cerr << "queueMetaLookup: overlong record skipped" << std::endl;
+            continue;
+        }
         if (nl) *nl = '\0';
         char *p1 = strchr(line, '\t');
         if (p1 == NULL) continue;
@@ -86,8 +102,20 @@ static bool queueMetaLookup(const std::string &url, std::string &title, std::str
         duration = atoi(p4);
         found = true;
     }
-    fclose(f);
+    if (ferror(f))
+        std::cerr << "queueMetaLookup: read failed" << std::endl;
+    if (fclose(f) != 0)
+        std::cerr << "queueMetaLookup: close failed" << std::endl;
     return found;
+}
+
+bool queueMetaLookupFields(const std::string &url, std::string &title,
+                           std::string &artist, std::string &album, int &duration) {
+    title = "";
+    artist = "";
+    album = "";
+    duration = 0;
+    return queueMetaLookup(url, title, artist, album, duration);
 }
 
 using json = nlohmann::json;
@@ -167,7 +195,14 @@ void Mpdqueue::clear() {
 void Mpdqueue::playPos(int pos){
     if(getSongByPos(pos)){
         mpd_lock();
-        if (mpd_conn_ready()) mpd_run_play_pos(mpd.conn,pos);
+        if (mpd_conn_ready()) {
+            /* 2026-12-31: remote url entries are cached first (worker plays when done) */
+            std::optional<Song> target = getSongByPos(pos);
+            bool handled = false;
+            if (target)
+                handled = cache_request_play_by_sid((unsigned int) target->getQueueSId());
+            if (!handled) mpd_run_play_pos(mpd.conn,pos);
+        }
         mpd_unlock();
     }
 }
@@ -176,25 +211,31 @@ void Mpdqueue::playPos(int pos){
 void Mpdqueue::playSid(int queue_sid){
     if(getSongBySId(queue_sid)){
         mpd_lock();
-        if (mpd_conn_ready()) mpd_run_play_id(mpd.conn,queue_sid);
+        if (mpd_conn_ready()) {
+            /* 2026-12-31: remote url entries are cached first (worker plays when done) */
+            bool handled = cache_request_play_by_sid((unsigned int) queue_sid);
+            if (!handled) mpd_run_play_id(mpd.conn,queue_sid);
+        }
         mpd_unlock();
     }
 }
 
 // 删除指定 queue_sid 的歌曲
 bool Mpdqueue::removeSongBySid(const int queue_sid) {
-    if(Queue::removeSongBySid(queue_sid)){
-        mpd_lock();
-        if (!mpd_conn_ready()) { mpd_unlock(); return false; }   /* conn 空：本地镜像已删，mpd 侧等重连同步 */
-        bool ok = mpd_run_delete_id(mpd.conn, queue_sid);
-        if (!ok) {
-            std::cerr << "Failed to delete song from MPD: " << mpd_connection_get_error_message(mpd.conn) << std::endl;
-            // 这里可以考虑恢复本地队列，避免数据不一致
-        }
+    mpd_lock();
+    if (!mpd_conn_ready()) {
         mpd_unlock();
-        return ok;
+        return false;   /* conn 空：不删本地镜像，等重连后 syncFromMpd 统一校准 */
     }
-    return false;
+    bool ok = mpd_run_delete_id(mpd.conn, queue_sid);
+    if (ok) {
+        Queue::removeSongBySid(queue_sid);   /* 先删 MPD，成功后再删本地镜像 */
+    } else {
+        std::cerr << "Failed to delete song from MPD: "
+                  << mpd_connection_get_error_message(mpd.conn) << std::endl;
+    }
+    mpd_unlock();
+    return ok;
 }
 
 /*

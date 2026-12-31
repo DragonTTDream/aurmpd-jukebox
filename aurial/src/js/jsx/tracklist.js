@@ -11,11 +11,20 @@ export default class TrackList extends Component {
 			queue: props.tracks,
 			currentsongid: -1
 		}
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
+	}
+
 	//当queue组件更新queue时，本地组件也同时更新queue
     componentDidUpdate(prevProps) {
         if (prevProps.tracks!== this.props.tracks) {

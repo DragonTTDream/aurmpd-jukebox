@@ -5,6 +5,7 @@ import {CoverArt} from './common'
 import {Messages} from './app'
 import {t, getLanguage, setLanguage} from '../i18n'
 import {APP_VERSION, UPSTREAM_NAME} from '../version'
+import {queueCacheRequest} from './queueCacheStore'
 
 
 // socket 与带队列的发送函数统一在 ../mpdws 中管理（连上之前会排队，不会抛异常）
@@ -32,10 +33,11 @@ export default class Player extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerToggle", "playerStop", "playerNext", "playerPrevious", "playerEnqueue", "playerVolume","songchange","playtrack","browserSelected","lxOnlineMeta"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		// UI-6 顶栏：render 里以 this.xxx 形式引用的事件处理器必须逐条绑定（先例 sources.js:174-177）
 		this.onMenuClick = this.onMenuClick.bind(this);
@@ -51,12 +53,12 @@ export default class Player extends Component {
 	}
 	componentDidMount() {
         // 监听连接建立事件
-        socket.addEventListener('open', (event) => {
+        this._onSocketOpen = (event) => {
 			console.log('ws:Connected to the server');
 			//sendCommand('Hello, server!');
-		});
-		// 监听接收到消息事件
-		socket.addEventListener('message', (event) => {
+		};
+        // 监听接收到消息事件
+        this._onSocketMessage = (event) => {
 			console.log(`ws:Received message from server: ${event.data}`);//for debug
 			var mpdrespond = null;
 			try {
@@ -78,24 +80,34 @@ export default class Player extends Component {
 				//其余消息(playlists/playlist/error等)通过事件总线广播，供本地歌单等组件消费
 				this.props.events.publish({event: "mpdMessage", data: mpdrespond});
 			}
-		});
-		// 监听连接关闭事件
-		socket.addEventListener('close', (event) => {
+		};
+        // 监听连接关闭事件
+        this._onSocketClose = (event) => {
 			console.log('ws:Connection closed');
-		});
-
-		// 监听错误事件
-		socket.addEventListener('error', (event) => {
+		};
+        // 监听错误事件
+        this._onSocketError = (event) => {
 			console.error('ws:WebSocket error:', event);
-		});
-		
+		};
+		socket.addEventListener('open', this._onSocketOpen);
+		socket.addEventListener('message', this._onSocketMessage);
+		socket.addEventListener('close', this._onSocketClose);
+		socket.addEventListener('error', this._onSocketError);
 	}
 	componentWillUnmount() {
-		// 组件卸载时清理事件监听器
-		socket.removeEventListener('open', () => {});
-		socket.removeEventListener('message', () => {});
-		socket.removeEventListener('close', () => {});
-		socket.removeEventListener('error', () => {});
+		// 组件卸载时用注册时的同一函数引用移除监听器
+		if (this._onSocketOpen) socket.removeEventListener('open', this._onSocketOpen);
+		if (this._onSocketMessage) socket.removeEventListener('message', this._onSocketMessage);
+		if (this._onSocketClose) socket.removeEventListener('close', this._onSocketClose);
+		if (this._onSocketError) socket.removeEventListener('error', this._onSocketError);
+		this._onSocketOpen = null;
+		this._onSocketMessage = null;
+		this._onSocketClose = null;
+		this._onSocketError = null;
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
     }
 	// 入队/换队完成后给出可见反馈（成功/失败），不静默
 	enqueueResult(action, tracks) {
@@ -114,7 +126,14 @@ export default class Player extends Component {
 			case "playerStop": this.stop(); break;
 			case "playerNext": this.next(); break;
 			case "playerPrevious": this.previous(); break;
-			case "playerEnqueue": this.enqueue(event.data.action, event.data.tracks); break;
+			case "playerEnqueue":
+				if (!event.data) break;
+				if (event.data.action === 'DEL') {
+					if (event.data.tracks) this.enqueue(event.data.action, event.data.tracks);
+				} else if (Array.isArray(event.data.tracks)) {
+					this.enqueue(event.data.action, event.data.tracks);
+				}
+				break;
 			case "playerVolume": this.volume(event.data); break;
 			case "songchange":this.setState({playing:event.data});break;
 			case "playtrack":sendCommand('MPD_API_PLAY_TRACK,' + event.data.queue_sid); break;
@@ -185,19 +204,38 @@ export default class Player extends Component {
 	}
 
 	enqueue(action, tracks) {
+		// 先复制 track 对象，后续补 url 不会修改调用方传入的对象
+		var copyTrack = function(track) {
+			var copy = {};
+			if (track && typeof track === 'object') {
+				for (var k in track) {
+					if (Object.prototype.hasOwnProperty.call(track, k)) copy[k] = track[k];
+				}
+			}
+			return copy;
+		};
+		var list = null;
+		if (Array.isArray(tracks)) list = tracks.map(copyTrack);
+		else if (tracks && typeof tracks === 'object') list = copyTrack(tracks);
+		if (!list) return;
+
+		if (action === 'REPLACE' || action === 'ADD' || action === 'ADDPLAY') {
+			if (!Array.isArray(list)) return;
+			for (var j = 0; j < list.length; j++) {
+				if (!('url' in list[j]))
+					list[j].url = this.props.subsonic.getStreamUrl(list[j]);
+			}
+		}
+
 		//track添加至mpd
 		if(action === 'REPLACE'){
-			for(let i =0;i<tracks.length;i++){
-				if (!('url' in tracks[i]))
-					tracks[i].url=this.props.subsonic.getStreamUrl(tracks[i]);
-			}			
 			fetch("/api/queue/replace/play",{ //replace the queue and play
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
 					'Accept': 'application/json',
 				},
-				body: JSON.stringify(tracks)
+				body: JSON.stringify(list)
 			})
 			.then(response =>{
 				if (!response.ok) {
@@ -206,7 +244,7 @@ export default class Player extends Component {
 				return response.json();//注意：返回的是JavaScript 对象
 			})
 			.then((data) => {
-				this.enqueueResult('REPLACE', tracks);
+				this.enqueueResult('REPLACE', list);
 			})
 			.catch(error => {
 				console.error('request error:', error.message);
@@ -215,18 +253,9 @@ export default class Player extends Component {
 		}
 
 		if(action === 'ADD'){
-			for(let i =0;i<tracks.length;i++){
-				if (!('url' in tracks[i]))
-					tracks[i].url=this.props.subsonic.getStreamUrl(tracks[i]);
-			}			
-			fetch("/api/queue/add/",{ //add tu queue 
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'Accept': 'application/json',
-				},
-				body: JSON.stringify(tracks)
-			})
+			// 在线曲目走「先入队再缓存」（/api/queue/cache action=add）；本地条目保持旧端点
+			var reqAdd = queueCacheRequest('add', list);
+			fetch(reqAdd.url, reqAdd.options)
 			.then(response =>{
 				if (!response.ok) {
 					throw new Error(t('errors.httpFailed', {status: response.status}));
@@ -234,7 +263,7 @@ export default class Player extends Component {
 				return response.json();//注意：返回的是JavaScript 对象
 			})
 			.then((data) => {
-				this.enqueueResult('ADD', tracks);
+				this.enqueueResult('ADD', list);
 			})
 			.catch(error => {
 				console.error('request error:', error.message);
@@ -243,18 +272,9 @@ export default class Player extends Component {
 		}
 
 		if(action === 'ADDPLAY'){ // add to queue and play
-			for(let i =0;i<tracks.length;i++){
-				if (!('url' in tracks[i]))
-					tracks[i].url=this.props.subsonic.getStreamUrl(tracks[i]);
-			}			
-			fetch("/api/queue/add/play",{
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'Accept': 'application/json',
-				},
-				body: JSON.stringify(tracks)
-			})
+			// 在线曲目走 /api/queue/cache action=play；本地条目保持旧端点
+			var reqPlay = queueCacheRequest('play', list);
+			fetch(reqPlay.url, reqPlay.options)
 			.then(response =>{
 				if (!response.ok) {
 					throw new Error(t('errors.httpFailed', {status: response.status}));
@@ -262,7 +282,7 @@ export default class Player extends Component {
 				return response.json();//注意：返回的是JavaScript 对象
 			})
 			.then((data) => {
-				this.enqueueResult('ADDPLAY', tracks);
+				this.enqueueResult('ADDPLAY', list);
 			})
 			.catch(error => {
 				console.error('request error:', error.message);
@@ -277,7 +297,7 @@ export default class Player extends Component {
 					'Content-Type': 'application/json',
 					'Accept': 'application/json',
 				},
-				body: JSON.stringify(tracks)
+				body: JSON.stringify(list)
 			})
 			.then(response =>{
 				if (!response.ok) {
@@ -344,18 +364,70 @@ export default class Player extends Component {
 *   - 进度跳转沿用 MPD_API_SET_SEEK,<songid>,<pos> 与拖动期间只本地预览的策略。
 */
 export class PlaybackBar extends Component {
+	_queueReq = 0;
 	state = {
 		mpdstate: null,
 		playing: null,
+		queue: null,
 		volume: 1.0,
 		queueLen: 0
 	}
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
-			event: ["mpdstatus", "songchange", "playerVolume"]
+			event: ["mpdstatus", "songchange", "playerVolume", "playerEnqueued"]
+		};
+		props.events.subscribe(this._eventSub);
+
+		this.fetchQueue = this.fetchQueue.bind(this);
+		this.currentTrack = this.currentTrack.bind(this);
+	}
+
+	componentDidMount() {
+		// 服务器从不发 songchange，底栏的当前曲目只能由 mpdstatus + 队列算（同 nowplaying.js:217 fetchQueue）
+		this.fetchQueue();
+	}
+
+	componentWillUnmount() {
+		this._queueReq++;
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
+	}
+
+	/** 当前播放条目 = 队列里 queue_sid 等于 state.currentsongid 的那一条（逐字沿用 nowplaying.js:260） */
+	currentTrack(queue, mpds) {
+		if (!queue || !queue.length || !mpds) return null;
+		for (var i = 0; i < queue.length; i++) {
+			if (queue[i].queue_sid != null && queue[i].queue_sid == mpds.currentsongid) {
+				return queue[i];
+			}
+		}
+		return null;
+	}
+
+	fetchQueue() {
+		var reqId = ++this._queueReq;
+		fetch("/api/queue")
+		.then(response => {
+			if (!response.ok) {
+				throw new Error(t('errors.httpFailed', {status: response.status}));
+			}
+			return response.json();
+		})
+		.then((data) => {
+			if (reqId !== this._queueReq) return;  // 并发请求只接受最新一次响应
+			var next = {queue: data, queueLen: (data && data.length) ? data.length : 0};
+			var current = this.currentTrack(data, this.state.mpdstate);
+			if (current != null) next.playing = current;
+			this.setState(next);
+		})
+		.catch(error => {
+			if (reqId !== this._queueReq) return;
+			console.error('request error:', error.message);
 		});
 	}
 
@@ -367,8 +439,15 @@ export class PlaybackBar extends Component {
 				if (event.data.volume != null && !this.volDrag) {
 					next.volume = Math.min(1, Math.max(0, Number(event.data.volume) / 100));
 				}
+				// 当前曲目：用队列里 queue_sid == currentsongid 的那一条；队列里找不到就保留上一次的
+				// （队列帧与 mpd 帧之间有抖动窗口，别把已显示的曲目抹成「未在播放」）；
+				// 但 mpd 明说没有当前歌曲（currentsongid 缺省或 <0）时才清空。
+				var current = this.currentTrack(this.state.queue, event.data);
+				if (current != null) next.playing = current;
+				else if (event.data.currentsongid == null || Number(event.data.currentsongid) < 0) next.playing = null;
 				this.setState(next);
 				break;
+			case "playerEnqueued": this.fetchQueue(); break;
 			case "songchange": this.setState({playing: event.data}); break;
 			case "playerVolume": this.setState({volume: event.data}); break;
 		}
@@ -466,10 +545,11 @@ class PlayerProgress extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		this.onPointerDown = this.onPointerDown.bind(this);
 		this.onPointerMove = this.onPointerMove.bind(this);
@@ -478,6 +558,10 @@ class PlayerProgress extends Component {
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -515,7 +599,9 @@ class PlayerProgress extends Component {
 	}
 
 	ratioFromEvent(event) {
-		var el = this.rootRef;
+		// 比例必须按**可视轨道**量：根节点 .ui6-progress 还含右侧时间文本（实测 688.7 vs 轨道 626.7），
+		// 用根节点算会整体偏小、点轨道右端到不了 100%
+		var el = this.trackRef;
 		if (!el) return 0;
 		var rect = el.getBoundingClientRect();
 		if (rect.width <= 0) return 0;
@@ -579,12 +665,14 @@ class PlayerProgress extends Component {
 				data-songid={this.state.songId}
 				data-total={this.state.totalTime}
 				data-elapsed={this.state.elapsed}
-				data-percent={Math.round(percent)}
-				onPointerDown={this.onPointerDown}
-				onPointerMove={this.onPointerMove}
-				onPointerUp={this.onPointerUp}
-				onPointerCancel={this.onPointerCancel}>
-				<span className="ui6-pb-track">
+				data-percent={Math.round(percent)}>
+				{/* 指针事件只挂在可视轨道上：在右侧时间文本区点/拖不触发 seek（setPointerCapture 也用轨道元素） */}
+				<span className="ui6-pb-track"
+					ref={(r) => { this.trackRef = r; }}
+					onPointerDown={this.onPointerDown}
+					onPointerMove={this.onPointerMove}
+					onPointerUp={this.onPointerUp}
+					onPointerCancel={this.onPointerCancel}>
 					<span className="ui6-pb-load" style={loadingProgress}></span>
 					<span className="ui6-pb-fill" style={playerProgress}></span>
 					<span className="ui6-pb-head" style={headStyle}></span>
@@ -678,13 +766,18 @@ export class PlayerPlayToggleButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -745,13 +838,18 @@ export class PlayerStopButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -796,13 +894,18 @@ export class PlayerNextButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
-			event: [,"mpdstatus"]
-		});
+			event: ["mpdstatus"]
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -843,13 +946,18 @@ export class PlayerPriorButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -888,11 +996,19 @@ export class PlayerShuffleButton extends Component {
 	constructor(props, context) {
 		super(props, context);
 		this.onClick = this.onClick.bind(this);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -940,10 +1056,18 @@ export class PlayerModeButton extends Component {
 	constructor(props, context) {
 		super(props, context);
 		this.onClick = this.onClick.bind(this);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {

@@ -1,6 +1,7 @@
 #include "library.hpp"
 
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <iostream>
 
@@ -23,7 +24,8 @@ static int parseIntOr(const std::string& value, int fallback)
 
     errno = 0;
     long parsed = std::strtol(begin, &end, 10);
-    if (end == begin || errno == ERANGE)
+    if (end == begin || errno == ERANGE ||
+        parsed < static_cast<long>(INT_MIN) || parsed > static_cast<long>(INT_MAX))
         return fallback;
 
     return static_cast<int>(parsed);

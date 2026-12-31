@@ -34,6 +34,7 @@ extern "C" {
 #define PROXY_MAX_HDRS 24
 #define PROXY_CHUNK_MAX 65536      // 简报 §2：单块上限 64 KiB
 #define PROXY_TIMEOUT_MS 30000     // 简报 §2：超时 30 秒 ⇒ 504
+#define PROXY_MAX_REDIRECTS 5      // 2026-12-31：G7-S3 3xx 自动跟随上限（防环）
 #define PROXY_SEND_HI (256 * 1024) // 客户端发送缓冲高水位 ⇒ 暂停读上游（内存峰值控制）
 #define PROXY_SEND_LO (64 * 1024)  // 低水位 ⇒ 恢复读上游
 
@@ -69,6 +70,7 @@ struct ProxyCtx {
   bool terminator_written;        // G7-S4：分块输出的终止块只写一次
   bool draining;                  // 上游已结束：忽略高水位背压，把所有已收正文搬完再收尾
   int resume_count;               // 2026-12-30：上游提前结束（少于 Content-Length）时的自动续传次数
+  int redirects;                  // 2026-12-31：已跟随的 3xx 跳转次数（上限 PROXY_MAX_REDIRECTS）
   long long base_off;             // 客户端 Range 起始偏移（续传 Range 用；-1 = 不续传）
   long long content_len;          // 上游 Content-Length，-1 = 未知
   size_t in_chunk, forwarded;
@@ -158,6 +160,17 @@ static bool literal_addr(const char *host, size_t host_len, struct mg_addr *out)
     tmp[n - 2] = '\0';
   }
   return mg_aton(mg_str(tmp), out);
+}
+
+// 供其他出站路径（/api/download 的 curl 任务）复用同一套“内部目标”判定：
+// 绝对 http(s) URL 的主机是回环/私网/链路本地/元数据段（含 localhost 与 [::1]）⇒ true。
+bool proxy_url_target_denied(const char *url) {
+  struct mg_addr pre;
+  struct mg_str hoststr;
+  if (url == NULL) return true;
+  hoststr = mg_url_host(url);
+  if (hoststr.len == 0 || hoststr.len >= PROXY_HOST_MAX) return true;
+  return literal_addr(hoststr.buf, hoststr.len, &pre) && proxy_addr_denied(&pre);
 }
 
 static int hexval(int c) {
@@ -286,6 +299,7 @@ static void proxy_send_head(struct mg_connection *c, struct ProxyCtx *ctx,
   struct mg_str *cr = mg_http_get_header(hm, "Content-Range");
   struct mg_str *ar = mg_http_get_header(hm, "Accept-Ranges");
   struct mg_str *te = mg_http_get_header(hm, "Transfer-Encoding");
+  struct mg_str *loc = mg_http_get_header(hm, "Location");  // 兜底：3xx 不跟随（或非跟随路径）时别静默丢 Location
   int status = mg_http_status(hm);
   long long clen = -1;
 
@@ -304,6 +318,7 @@ static void proxy_send_head(struct mg_connection *c, struct ProxyCtx *ctx,
   }
   if (cr != NULL) mg_printf(c, "Content-Range: %.*s\r\n", (int) cr->len, cr->buf);
   if (ar != NULL) mg_printf(c, "Accept-Ranges: %.*s\r\n", (int) ar->len, ar->buf);
+  if (loc != NULL) mg_printf(c, "Location: %.*s\r\n", (int) loc->len, loc->buf);
   mg_printf(c, "Connection: close\r\n\r\n");
   c->is_resp = 1;  // 正文还在续写，别让库把连接当回包完成
   ctx->state = PROXY_ST_STREAM;
@@ -330,6 +345,110 @@ static void proxy_send_request(struct mg_connection *uc, struct ProxyCtx *ctx) {
   else if (ctx->range[0] != '\0') mg_printf(uc, "Range: %s\r\n", ctx->range);  // 透传客户端 Range
   mg_printf(uc, "Accept-Encoding: identity\r\n");
   mg_printf(uc, "Connection: close\r\n\r\n");
+}
+
+/* ---------------- 3xx 重定向跟随（2026-12-31） ---------------- */
+
+static bool proxy_is_redirect_status(int st) {
+  return st == 301 || st == 302 || st == 303 || st == 307 || st == 308;
+}
+
+// 由已解析的绝对 URL 写回 ctx：url（mg_http_connect 用）、host（Host 头）、path、https。
+// Host 头只在非默认端口时带端口（与 proxy_handle 的线上形状一致）。
+static bool proxy_set_target(struct ProxyCtx *ctx, const char *url, bool https) {
+  struct mg_str hoststr = mg_url_host(url);
+  size_t host_len = hoststr.len;
+  const char *colon, *tail;
+  int port, dflt;
+  if (host_len == 0 || host_len >= PROXY_HOST_MAX) return false;
+  if (strlen(url) >= sizeof(ctx->url)) return false;
+  snprintf(ctx->url, sizeof(ctx->url), "%s", url);
+  memcpy(ctx->host, hoststr.buf, host_len);
+  ctx->host[host_len] = '\0';
+  port = (int) mg_url_port(url);
+  dflt = https ? 443 : 80;
+  colon = (const char *) memchr(hoststr.buf, ':', host_len);
+  if (port != dflt && (port != 0 || colon != NULL))
+    snprintf(ctx->host, sizeof(ctx->host), "%.*s:%d", (int) host_len, hoststr.buf, port);
+  tail = hoststr.buf + host_len;
+  while (*tail == ':') {
+    tail++;
+    while (*tail >= '0' && *tail <= '9') tail++;
+  }
+  if (*tail == '\0')
+    snprintf(ctx->path, sizeof(ctx->path), "/");
+  else
+    snprintf(ctx->path, sizeof(ctx->path), "%s", tail);
+  ctx->https = https;
+  return true;
+}
+
+// 解析出的绝对 URL → 校验主机（私网/回环/元数据段拒）并写回 ctx。
+// 返回：0 成功；-1 解析失败；-2 命中内部目标。
+static int proxy_apply_redirect_url(struct ProxyCtx *ctx, const char *url, bool https) {
+  struct mg_str hoststr = mg_url_host(url);
+  struct mg_addr pre;
+  if (hoststr.len == 0 || hoststr.len >= PROXY_HOST_MAX) return -1;
+  if (literal_addr(hoststr.buf, hoststr.len, &pre) && proxy_addr_denied(&pre)) return -2;
+  return proxy_set_target(ctx, url, https) ? 0 : -1;
+}
+
+// Location 解析：绝对 http(s)://、协议相对 //host/path、根相对 /path。
+// 返回：0 成功；-1 缺失/不支持/解析失败；-2 命中内部目标。
+static int proxy_resolve_location(struct ProxyCtx *ctx, const struct mg_str *loc) {
+  char cand[PROXY_URL_MAX];
+  const char *p = loc->buf;
+  size_t len = loc->len, i;
+  const char *hash;
+  bool https;
+  const char *scheme;
+  size_t off = 0;
+  int n;
+  if (p == NULL || len == 0) return -1;
+  for (i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char) p[i];
+    if (ch <= 0x20 || ch == 0x7f) return -1;  // 空白/控制字符（含 CR/LF）一律拒绝
+  }
+  hash = (const char *) memchr(p, '#', len);
+  if (hash != NULL) len = (size_t) (hash - p);  // 请求行不带 fragment
+  if (len == 0) return -1;
+  if (len >= 7 && mg_strcasecmp(mg_str_n(p, 7), mg_str("http://")) == 0) {
+    https = false;
+    scheme = "http";
+    off = 7;
+  } else if (len >= 8 && mg_strcasecmp(mg_str_n(p, 8), mg_str("https://")) == 0) {
+    https = true;
+    scheme = "https";
+    off = 8;
+  } else if (len >= 2 && p[0] == '/' && p[1] == '/') {
+    https = ctx->https;  // 协议相对：沿用当前 scheme
+    scheme = https ? "https" : "http";
+    off = 2;
+  } else if (p[0] == '/') {
+    // 根相对：沿用当前 scheme 与 Host（含非默认端口）
+    n = snprintf(cand, sizeof(cand), "%s://%s%.*s",
+                 ctx->https ? "https" : "http", ctx->host, (int) len, p);
+    if (n <= 0 || (size_t) n >= sizeof(cand)) return -1;
+    return proxy_apply_redirect_url(ctx, cand, ctx->https);
+  } else {
+    return -1;  // 其余相对形态不支持
+  }
+  if (off >= len) return -1;
+  {
+    // 绝对/协议相对形式：mg_url_host 只按 '/' 切主机，`http://host?x=1` 会把 "?x=1" 算进主机。
+    // 空路径的 query 形式补一个 '/'（`http://host/?x=1`），其余原样。
+    const char *rest = p + off;
+    size_t rlen = len - off;
+    const char *q = (const char *) memchr(rest, '?', rlen);
+    const char *slash = (const char *) memchr(rest, '/', rlen);
+    if (q != NULL && (slash == NULL || q < slash))
+      n = snprintf(cand, sizeof(cand), "%s://%.*s/%.*s", scheme,
+                   (int) (q - rest), rest, (int) (rlen - (size_t) (q - rest)), q);
+    else
+      n = snprintf(cand, sizeof(cand), "%s://%.*s", scheme, (int) rlen, rest);
+  }
+  if (n <= 0 || (size_t) n >= sizeof(cand)) return -1;
+  return proxy_apply_redirect_url(ctx, cand, https);
 }
 
 // 把一段上游正文交给浏览器；块上限 64 KiB；客户端发送缓冲过高就停手（内存峰值控制）
@@ -501,6 +620,59 @@ static void proxy_up_cb(struct mg_connection *uc, int ev, void *ev_data) {
     if (c == NULL) {
       ctx->state = PROXY_ST_DONE;
       uc->is_draining = 1;
+      return;
+    }
+    if (ctx->resume_count == 0 && proxy_is_redirect_status(mg_http_status(hm))) {
+      // 2026-12-31：网易云外链 /song/media/outer/url 返回 302 + Location；
+      // 原实现只透传 Content-Type/Length/Range 头，Location 被丢弃 ⇒ 客户端收到空 302、
+      // 缓存 worker curl 拿到 0 字节。这里在服务端跟随，避免把 302 暴露给浏览器/MDP。
+      struct mg_str *loc = mg_http_get_header(hm, "Location");
+      int rr;
+      if (ctx->redirects >= PROXY_MAX_REDIRECTS)
+        rr = -3;  // 超 5 跳（防环）
+      else if (loc == NULL || loc->len == 0)
+        rr = -1;  // 3xx 但缺 Location
+      else
+        rr = proxy_resolve_location(ctx, loc);
+      if (rr != 0) {
+        const char *reason = rr == -2   ? "internal-target"
+                             : rr == -3 ? "too-many-redirects"
+                                        : "bad-redirect";
+        proxy_reject_live(uc, ctx, rr == -2 ? 403 : 502, reason);
+        ctx->state = PROXY_ST_DONE;
+        mg_iobuf_del(&uc->recv, 0, uc->recv.len);  // 动过 recv ⇒ 库 detach 旧上游
+        uc->is_draining = 1;
+        return;
+      }
+      ctx->redirects++;
+      // 新目标从响应头开始：清掉上一跳的流状态；ctx->range 保留透传、base_off 不动
+      ctx->resume_count = 0;
+      ctx->content_len = -1;
+      ctx->chunked_up = false;
+      ctx->chunked_out = false;
+      ctx->chunk_trailer = false;
+      ctx->bad_framing = false;
+      ctx->need_crlf = false;
+      ctx->terminator_written = false;
+      ctx->draining = false;
+      ctx->in_chunk = 0;
+      ctx->forwarded = 0;
+      // 旧上游：摘掉回调（其 CLOSE/ERROR 不得收尾/释放 ctx）、清缓冲、等库关连接；
+      // 只清缓冲不够——旧 uc 的 is_draining/CLOSE 若仍带 ctx 会把收尾或 free 跑两次。
+      mg_iobuf_del(&uc->recv, 0, uc->recv.len);  // 302 正文不 pump，直接丢
+      uc->fn_data = NULL;
+      uc->is_draining = 1;
+      {
+        struct mg_connection *nuc = mg_http_connect(uc->mgr, ctx->url, proxy_up_cb, ctx);
+        if (nuc == NULL) {
+          // 旧 uc 已摘回调；新连接没建起来 ⇒ ctx 只能在这里释放（先给客户端回 502）
+          proxy_reject_live(uc, ctx, 502, "redirect-failed");
+          ctx->state = PROXY_ST_DONE;
+          free(ctx);
+          return;
+        }
+      }
+      // 新上游接管 ctx；state 保持 PROXY_ST_AWAIT（不先给客户端发头）
       return;
     }
     if (ctx->resume_count > 0) {  // 续传连接：不重发响应头、不覆盖原 content_len

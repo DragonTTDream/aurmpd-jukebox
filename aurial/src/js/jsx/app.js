@@ -12,7 +12,7 @@ import {ImageViewer} from './common'
 import Settings from './settings'
 import Sources from './sources'
 import {ArrayDeleteElement, SecondsToTime} from '../util'
-import {getFavorites, subscribeFavorites, loadFavorites, removeFavorite} from './favStore'
+import {getFavorites, getFolders, subscribeFavorites, subscribeFolders, loadFavorites, removeFavorite, createFolder, renameFolder, deleteFolder} from './favStore'
 import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
 
 /*
@@ -56,11 +56,12 @@ export default class App extends Component {
 
 		this.events = new Events();
 
-		this.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			// 方案E：订阅顶栏搜索确认事件 ui6Search —— 回车才切到独立搜索视图（输入过程中不跳转）
 			event: ["appSettings", "ui6QueueInfo", "ui6Search"]
-		});
+		};
+		this.events.subscribe(this._eventSub);
 
 		// re-render the whole tree (and refresh <title>/lang) on a language switch
 		this.languageChanged = this.languageChanged.bind(this);
@@ -77,6 +78,10 @@ export default class App extends Component {
 
 	componentWillUnmount() {
 		offLanguageChange(this.languageChanged);
+		if (this._eventSub && this.events && typeof this.events.unsubscribe == 'function') {
+			this.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	languageChanged(lang) {
@@ -282,29 +287,62 @@ class NavCard extends Component {
 }
 
 /**
-* 收藏夹视图（Step 3）：列表来自 /api/favorites（服务端共享）。
-* 每行：序号 / 歌名 / 歌手 / 时长 / 来源 + 播放 / 加入队列 / 下载 / 删除。
-* 播放与下载经事件交给 Sources（取链能力在那边），删除直接写回服务端。
+* 收藏夹视图（Step 3 / 需求④ v2）：数据来自 /api/favorites（服务端共享）。
+* 左侧文件夹列表（名称+数量，可新建/重命名/删除），右侧当前夹曲目列表
+* （播放/加入队列/下载/移除沿用现有）。播放与下载经事件交给 Sources。
 */
 class FavoritesView extends Component {
 	constructor(props, context) {
 		super(props, context);
-		this.state = {items: getFavorites(), error: ''};
+		this.state = {folders: getFolders(), current: 'default', items: getFavorites(), error: '', newName: '', editing: '', editName: ''};
 		this.onFav = this.onFav.bind(this);
+		this.onFolders = this.onFolders.bind(this);
+		this.selectFolder = this.selectFolder.bind(this);
+		this.onNewFolderInput = this.onNewFolderInput.bind(this);
+		this.createFolder = this.createFolder.bind(this);
+		this.startRename = this.startRename.bind(this);
+		this.onRenameInput = this.onRenameInput.bind(this);
+		this.saveRename = this.saveRename.bind(this);
+		this.cancelRename = this.cancelRename.bind(this);
+		this.deleteFolder = this.deleteFolder.bind(this);
 	}
 
 	componentDidMount() {
 		this.unsub = subscribeFavorites(this.onFav);
+		this.foldersUnsub = subscribeFolders(this.onFolders);
 		loadFavorites();
-		this.setState({items: getFavorites()});
+		this.setState({folders: getFolders(), items: getFavorites()});
 	}
 
 	componentWillUnmount() {
 		if (this.unsub) { this.unsub(); this.unsub = null; }
+		if (this.foldersUnsub) { this.foldersUnsub(); this.foldersUnsub = null; }
 	}
 
 	onFav(list) {
-		this.setState({items: list || []});
+		this.setState({items: list || [], folders: getFolders()});
+	}
+
+	onFolders(list) {
+		var fs = (list instanceof Array) ? list : [];
+		var cur = String(this.state.current || 'default');
+		var found = false;
+		for (var i = 0; i < fs.length; i++) {
+			if (fs[i] && String(fs[i].id) === cur) { found = true; break; }
+		}
+		this.setState({folders: fs, current: found ? cur : 'default'});
+	}
+
+	currentFolder() {
+		var fs = this.state.folders || [];
+		var cur = String(this.state.current || 'default');
+		for (var i = 0; i < fs.length; i++) {
+			if (fs[i] && String(fs[i].id) === cur) return fs[i];
+		}
+		for (var j = 0; j < fs.length; j++) {
+			if (fs[j] && String(fs[j].id) === 'default') return fs[j];
+		}
+		return {id: 'default', name: '', items: []};
 	}
 
 	play(item, enqueue) {
@@ -317,14 +355,101 @@ class FavoritesView extends Component {
 
 	remove(item) {
 		var self = this;
-		removeFavorite(item.id).then(function (ok) {
+		removeFavorite(item.id, this.state.current).then(function (ok) {
 			if (!ok) self.setState({error: t('fav.failed')});
+		});
+	}
+
+	selectFolder(id) {
+		this.setState({current: String(id), error: '', editing: ''});
+	}
+
+	onNewFolderInput(e) {
+		this.setState({newName: String((e && e.target && e.target.value) || '')});
+	}
+
+	createFolder() {
+		var self = this;
+		var name = String(this.state.newName || '').trim();
+		if (name === '') return;
+		createFolder(name).then(function (folder) {
+			if (!folder || !folder.id) { self.setState({error: t('fav.failed')}); return; }
+			self.setState({newName: '', current: folder.id, error: ''});
+		});
+	}
+
+	startRename(folder) {
+		this.setState({editing: String(folder.id), editName: String(folder.name || '')});
+	}
+
+	onRenameInput(e) {
+		this.setState({editName: String((e && e.target && e.target.value) || '')});
+	}
+
+	saveRename(id) {
+		var self = this;
+		var name = String(this.state.editName || '').trim();
+		if (name === '') return;
+		renameFolder(id, name).then(function (ok) {
+			if (!ok) { self.setState({error: t('fav.failed')}); return; }
+			self.setState({editing: '', editName: '', error: ''});
+		});
+	}
+
+	cancelRename() {
+		this.setState({editing: '', editName: ''});
+	}
+
+	deleteFolder(folder) {
+		var self = this;
+		if (!folder || String(folder.id) === 'default') return;
+		if (typeof window !== 'undefined' && window.confirm &&
+			!window.confirm(t('fav.confirmDeleteFolder', {name: String(folder.name || folder.id)}))) return;
+		deleteFolder(folder.id).then(function (ok) {
+			if (!ok) { self.setState({error: t('fav.failed')}); return; }
+			if (String(self.state.current) === String(folder.id)) self.setState({current: 'default'});
 		});
 	}
 
 	render() {
 		var self = this;
-		var items = Array.isArray(this.state.items) ? this.state.items : [];
+		var folders = Array.isArray(this.state.folders) ? this.state.folders : [];
+		var cur = this.currentFolder();
+		var items = (cur && Array.isArray(cur.items)) ? cur.items : [];
+		var folderRows = folders.map(function (f) {
+			var active = String(f.id) === String(cur.id);
+			var count = (f.items instanceof Array) ? f.items.length : 0;
+			if (self.state.editing === String(f.id)) {
+				return (
+					<div className={'ui6-fav-folder' + (active ? ' active' : '')} key={f.id}>
+						<span className="ui6-fav-folder-edit">
+							<input className="ui6-fav-rename-input" type="text" value={self.state.editName}
+								onInput={self.onRenameInput} />
+							<button className="ui mini basic button"
+								onClick={function () { self.saveRename(f.id); }}>{t('fav.save')}</button>
+							<button className="ui mini basic button"
+								onClick={self.cancelRename}>{t('fav.cancel')}</button>
+						</span>
+					</div>
+				);
+			}
+			return (
+				<div className={'ui6-fav-folder' + (active ? ' active' : '')} key={f.id}>
+					<button className="ui6-fav-folder-pick" onClick={function () { self.selectFolder(f.id); }}>
+						<span className="ui6-fav-folder-name">{String(f.name || f.id)}</span>
+						<span className="ui6-fav-folder-count">{count}</span>
+					</button>
+					{String(f.id) !== 'default' ? (
+						<span className="ui6-fav-folder-ops">
+							<button className="ui mini basic button"
+								onClick={function () { self.startRename(f); }}>{t('fav.rename')}</button>
+							<button className="ui mini basic red button"
+								onClick={function () { self.deleteFolder(f); }}>{t('fav.remove')}</button>
+						</span>
+					) : null}
+				</div>
+			);
+		});
 		var rows = items.map(function (item, index) {
 			return (
 				<div className="ui6-fav-row" key={item.id || index}>
@@ -347,9 +472,22 @@ class FavoritesView extends Component {
 			);
 		});
 		return (
-			<div className="ui6-fav-list" data-count={items.length}>
-				{this.state.error ? <div className="lx-error">{this.state.error}</div> : null}
-				{rows.length === 0 ? <div className="ui6-fav-empty">{t('fav.empty')}</div> : rows}
+			<div className="ui6-fav-layout">
+				<div className="ui6-fav-folders">
+					<div className="ui6-fav-folders-head">{t('fav.folders')}</div>
+					{folderRows}
+					<div className="ui6-fav-folder-new">
+						<input className="ui6-fav-newfolder-input" type="text" placeholder={t('fav.newFolder')}
+							value={this.state.newName} onInput={this.onNewFolderInput} />
+						<button className="ui mini basic button" onClick={this.createFolder}>{t('fav.createFolder')}</button>
+					</div>
+				</div>
+				<div className="ui6-fav-main">
+					<div className="ui6-fav-list" data-count={items.length} data-folder={cur ? cur.id : ''}>
+						{this.state.error ? <div className="lx-error">{this.state.error}</div> : null}
+						{rows.length === 0 ? <div className="ui6-fav-empty">{t('fav.empty')}</div> : rows}
+					</div>
+				</div>
 			</div>
 		);
 	}
@@ -371,13 +509,21 @@ class OutputStatus extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus", "mpdMessage", "playerVolume"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 		this.onVolDown = this.onVolDown.bind(this);
 		this.onVolMove = this.onVolMove.bind(this);
 		this.onVolUp = this.onVolUp.bind(this);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -482,13 +628,21 @@ export class Messages extends Component {
 			messages: []
 		}
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["message"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		this.receive = this.receive.bind(this);
 		this.removeMessage = this.removeMessage.bind(this);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {

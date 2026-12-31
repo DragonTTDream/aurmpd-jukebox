@@ -140,6 +140,7 @@ function statusKey(code) {
 }
 
 export default class NowPlaying extends Component {
+	_queueReq = 0;
 	state = {
 		mpdstate: null,  // 最近一次 mpd status（player.js 从 WS 转发）
 		playing: null,   // 当前播放曲目（队列条目）
@@ -156,10 +157,11 @@ export default class NowPlaying extends Component {
 	constructor(props, context) {
 		super(props, context);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["mpdstatus", "songchange", "playerEnqueued", "playerVolume", "lxOnlineMeta", "lyricResult"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		this.fetchQueue = this.fetchQueue.bind(this);
 		this.mpdstatus = this.mpdstatus.bind(this);
@@ -177,6 +179,14 @@ export default class NowPlaying extends Component {
 	componentDidMount() {
 		// 与 queue.js:13 同一起手式：广播一次入队事件，把队列拉出来
 		this.props.events.publish({event: "playerEnqueued"});
+	}
+
+	componentWillUnmount() {
+		this._queueReq++;
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -205,6 +215,7 @@ export default class NowPlaying extends Component {
 	}
 
 	fetchQueue() {
+		var reqId = ++this._queueReq;
 		fetch("/api/queue")
 		.then(response => {
 			if (!response.ok) {
@@ -213,6 +224,7 @@ export default class NowPlaying extends Component {
 			return response.json();
 		})
 		.then((data) => {
+			if (reqId !== this._queueReq) return;  // 并发请求只接受最新一次响应
 			var next = {queue: data, playing: this.currentTrack(data, this.state.mpdstate)};
 			// 换曲（含队列拉出来后才知道的换曲）：缓存里有这一首的结果就用它，没有才丢弃歌词正文。
 			// G10（T-41 残留红的根因）：currentTrack 在队列里找不到 currentsongid 时返回 null（见 :224），
@@ -229,6 +241,7 @@ export default class NowPlaying extends Component {
 			this.setState(next);
 		})
 		.catch(error => {
+			if (reqId !== this._queueReq) return;
 			console.error('request error:', error.message);
 		});
 	}

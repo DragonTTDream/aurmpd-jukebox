@@ -11,6 +11,15 @@ extern "C" {
 #include "queue.hpp"
 #include "json.hpp"
 
+// 2026-12-31: append queue metadata for an arbitrary URI (used by the background
+// cache worker after swapping a remote URL entry for a local cached file).
+void queueMetaSaveFields(const std::string &url, const std::string &title,
+                         const std::string &artist, const std::string &album, int duration);
+
+// 2026-12-31: look up saved queue metadata by URI (cache play interception fallback).
+bool queueMetaLookupFields(const std::string &url, std::string &title,
+                           std::string &artist, std::string &album, int &duration);
+
 // 定义 Queue 类来管理mpd歌曲队列
 class Mpdqueue : public Queue {
 public:

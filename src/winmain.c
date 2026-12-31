@@ -269,62 +269,91 @@ BOOL GetDefaultAudioDeviceName(wchar_t* deviceName, size_t bufferSize) {
 
 // 检查并复制文件
 BOOL CheckAndCopyFiles() {
-    FILE *src, *dst;
+    FILE *src = NULL, *dst = NULL;
     char buffer[1024];
     size_t bytesRead;
     wchar_t deviceName[256];
+    BOOL ok = FALSE;
 
     // 检查 mpd.conf 文件是否存在
-    if (GetFileAttributes("mpd.conf") == INVALID_FILE_ATTRIBUTES) {
-        // 检查 mpd.conf.tmp 文件是否存在
-        if (GetFileAttributes("mpd.conf.tmp") != INVALID_FILE_ATTRIBUTES) {
-            // 打开源文件和目标文件
-            src = fopen("mpd.conf.tmp", "rb");
-            dst = fopen("mpd.conf", "wb");
-            if (src == NULL || dst == NULL) {
-                MessageBox(NULL, "Failed to open mpd.conf files", "Error", MB_OK | MB_ICONERROR);
-                return FALSE;
-            }
-            if (src && dst) {
-                // 复制文件内容
-                while ((bytesRead = fread(buffer, 1, sizeof(buffer), src)) > 0) {
-                    fwrite(buffer, 1, bytesRead, dst);
-                }
+    if (GetFileAttributes("mpd.conf") != INVALID_FILE_ATTRIBUTES) return TRUE;
+    // 检查 mpd.conf.tmp 文件是否存在
+    if (GetFileAttributes("mpd.conf.tmp") == INVALID_FILE_ATTRIBUTES) return FALSE;
 
-                // 获取默认音频播放设备名称
-                if (GetDefaultAudioDeviceName(deviceName, sizeof(deviceName) / sizeof(wchar_t))) {
-                    // 显示 deviceName 的值
-                    //MessageBoxW(NULL, deviceName, L"Default Audio Device Name", MB_OK | MB_ICONINFORMATION);
-                    const char* audio_output_start = "\naudio_output {\n    type \"winmm\"\n    name \"";
-                    fwrite(audio_output_start, strlen(audio_output_start), 1, dst);
-                    // 转换为 UTF - 8 并写入文件
-                    int len = WideCharToMultiByte(CP_UTF8, 0, deviceName, -1, NULL, 0, NULL, NULL);
-                    char* utf8DeviceName = (char*)malloc(len+1);
-                    if (utf8DeviceName) {
-                        WideCharToMultiByte(CP_UTF8, 0, deviceName, -1, utf8DeviceName, len, NULL, NULL);
-                        fwrite(utf8DeviceName, 1, len -1 , dst);
-                        free(utf8DeviceName);
-                    }
-                    const char* audio_output_end = "\"\n}\n";
-                    fwrite(audio_output_end, strlen(audio_output_end), 1, dst);                    
-                }
+    // 打开源文件和目标文件
+    src = fopen("mpd.conf.tmp", "rb");
+    dst = fopen("mpd.conf", "wb");
+    if (src == NULL || dst == NULL) {
+        MessageBox(NULL, "Failed to open mpd.conf files", "Error", MB_OK | MB_ICONERROR);
+        goto cleanup;
+    }
 
-                // 关闭文件
-                fclose(src);
-                fclose(dst);
-                // 规范化新生成的 music_directory（斜杠 + 绝对路径）
-                NormalizeMusicDirectory("mpd.conf");
-                return TRUE;
-            } else {
-                if (src) fclose(src);
-                if (dst) fclose(dst);
-                return FALSE;
-            }
-        } else {
-            return FALSE;
+    // 复制文件内容：fread/fwrite 都按实际数量校验
+    while ((bytesRead = fread(buffer, 1, sizeof(buffer), src)) > 0) {
+        if (fwrite(buffer, 1, bytesRead, dst) != bytesRead) {
+            MessageBox(NULL, "Failed to write mpd.conf", "Error", MB_OK | MB_ICONERROR);
+            goto cleanup;
         }
     }
-    return TRUE;
+    if (ferror(src)) {
+        MessageBox(NULL, "Failed to read mpd.conf.tmp", "Error", MB_OK | MB_ICONERROR);
+        goto cleanup;
+    }
+
+    // 获取默认音频播放设备名称
+    if (GetDefaultAudioDeviceName(deviceName, sizeof(deviceName) / sizeof(wchar_t))) {
+        // 显示 deviceName 的值
+        //MessageBoxW(NULL, deviceName, L"Default Audio Device Name", MB_OK | MB_ICONINFORMATION);
+        const char* audio_output_start = "\naudio_output {\n    type \"winmm\"\n    name \"";
+        if (fwrite(audio_output_start, strlen(audio_output_start), 1, dst) != 1) {
+            MessageBox(NULL, "Failed to write mpd.conf", "Error", MB_OK | MB_ICONERROR);
+            goto cleanup;
+        }
+        // 转换为 UTF - 8 并写入文件
+        int len = WideCharToMultiByte(CP_UTF8, 0, deviceName, -1, NULL, 0, NULL, NULL);
+        if (len > 1) {
+            char* utf8DeviceName = (char*)malloc((size_t)len);
+            if (utf8DeviceName == NULL) {
+                MessageBox(NULL, "Failed to write mpd.conf", "Error", MB_OK | MB_ICONERROR);
+                goto cleanup;
+            }
+            if (WideCharToMultiByte(CP_UTF8, 0, deviceName, -1, utf8DeviceName, len, NULL, NULL) == 0 ||
+                fwrite(utf8DeviceName, 1, (size_t)(len - 1), dst) != (size_t)(len - 1)) {
+                free(utf8DeviceName);
+                MessageBox(NULL, "Failed to write mpd.conf", "Error", MB_OK | MB_ICONERROR);
+                goto cleanup;
+            }
+            free(utf8DeviceName);
+        }
+        const char* audio_output_end = "\"\n}\n";
+        if (fwrite(audio_output_end, strlen(audio_output_end), 1, dst) != 1) {
+            MessageBox(NULL, "Failed to write mpd.conf", "Error", MB_OK | MB_ICONERROR);
+            goto cleanup;
+        }
+    }
+
+    // 关闭文件：fclose 也会 flush，失败要按失败处理
+    if (fclose(src) != 0) {
+        src = NULL;
+        MessageBox(NULL, "Failed to close mpd.conf.tmp", "Error", MB_OK | MB_ICONERROR);
+        goto cleanup;
+    }
+    src = NULL;
+    if (fclose(dst) != 0) {
+        dst = NULL;
+        MessageBox(NULL, "Failed to close mpd.conf", "Error", MB_OK | MB_ICONERROR);
+        goto cleanup;
+    }
+    dst = NULL;
+
+    // 规范化新生成的 music_directory（斜杠 + 绝对路径）
+    NormalizeMusicDirectory("mpd.conf");
+    ok = TRUE;
+
+cleanup:
+    if (src != NULL) fclose(src);
+    if (dst != NULL) fclose(dst);
+    return ok;
 }
 
 // 启动 mpd 子进程（首次启动与「切换音频输出后重启」共用）。

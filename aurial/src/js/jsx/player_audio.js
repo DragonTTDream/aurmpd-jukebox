@@ -26,10 +26,11 @@ export default class Player extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerPlay", "playerToggle", "playerStop", "playerNext", "playerPrevious", "playerEnqueue", "playerShuffle", "playerVolume"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 
 		if (props.persist === true) {
 			// this is (badly) delayed to allow it a chance to set up, and stuff. this is a bad idea
@@ -37,6 +38,13 @@ export default class Player extends Component {
 				props.events.publish({event: "playerEnqueue", data: {action: "ADD", tracks: JSON.parse(localStorage.getItem('queue'))}});
 			}, 500);
 		}
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	componentWillUpdate(nextProps, nextState) {
@@ -352,13 +360,18 @@ class PlayerPositionDisplay extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerUpdated"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -385,13 +398,18 @@ class PlayerProgress extends Component {
 
 	constructor(props, context) {
 		super(props, context);
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerUpdated", "playerLoading", "playerStopped"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -484,13 +502,18 @@ class PlayerPlayToggleButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerStarted", "playerStopped", "playerFinished", "playerPaused", "playerEnqueued"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -542,13 +565,18 @@ class PlayerStopButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerStarted", "playerStopped", "playerFinished"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -590,13 +618,18 @@ class PlayerNextButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerEnqueued"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -628,13 +661,18 @@ class PlayerPriorButton extends Component {
 
 		this.onClick = this.onClick.bind(this);
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playerEnqueued"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
 	}
 
 	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {

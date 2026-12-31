@@ -1,7 +1,9 @@
 import { h, Component } from 'preact';
 import {loadServerSources, saveServerSources} from './sourceStore'
-import {getFavorites, isFavorite, toggleFavorite, loadFavorites, subscribeFavorites} from './favStore'
+import {getFavorites, getFolders, isFavorite, toggleFavorite, loadFavorites, subscribeFavorites, subscribeFolders, addFavorites, createFolder} from './favStore'
 import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
+import {queueCacheRequest, postQueueCache} from './queueCacheStore'
+import {entityTrack, resolveEntityTracks, entityShouldFetchNextPage, MAX_ENTITY_SONGS, MAX_ENTITY_PAGES} from './entityQueue'
 import {UniqueID} from '../util'
 import {t} from '../i18n'
 import {LxHost, parseScriptHeader, MAX_SCRIPT_LENGTH, fetchTransport} from './lxhost'
@@ -10,9 +12,12 @@ import {
 	kuwoHeadersJson, kugouHeadersJson, neteaseHeadersJson, searchTargetUrl, searchOldTargetUrl,
 	artistSongsTargetUrl, albumSongsTargetUrl, playlistSongsTargetUrl,
 	kugouSearchTargetUrl, neteaseSearchTargetUrl,
+	kugouSingerSongsTargetUrl, kugouAlbumSongsTargetUrl, kugouPlaylistSongsTargetUrl,
+	neteasePlaylistDetailTargetUrl, neteaseArtistSongsTargetUrl, neteaseAlbumSongsTargetUrl,
 	playUrlTargetUrl, lyricTargetUrl, relayWrappedUrl, parseSearchResponse, parseOldSearchResponse,
 	parseAlbumSongsResponse, parsePlaylistSongsResponse,
 	parseKugouSearchResponse, parseNeteaseSearchResponse,
+	parseKugouEntitySongsResponse, parseNeteasePlaylistSongsResponse,
 	parsePlayUrlResponse, parseLyricResponse
 } from './kw'
 
@@ -61,6 +66,19 @@ function platformLabel(key) {
 }
 /* 搜索来源候选：内置酷我 / 酷狗 / 网易云（QQ 搜索接口实测 500、咪咕返回 HTML，未做） */
 const SEARCH_SOURCES = ['kuwo', 'kg', 'wy'];
+/* 三家内置来源都支持 4 类检索（单曲/歌手/专辑/歌单）；导入 lx 源只有单曲能力 */
+const SEARCH_TYPES = ['music', 'artist', 'album', 'playlist'];
+function searchTypeSupported(src) {
+	return SEARCH_SOURCES.indexOf(String(src || '')) >= 0;
+}
+function normalizeSearchTypeValue(type) {
+	var v = String(type || 'music');
+	return SEARCH_TYPES.indexOf(v) >= 0 ? v : 'music';
+}
+/* 行内多选/收藏菜单的行键（与 dlKey 同形，再加索引避免同曲重复行共用选中态） */
+function rowKeyOf(item, index) {
+	return dlKey(item) + '#' + String(index);
+}
 /* 点歌来源是导入源平台时，搜索来源默认跟随该平台（kw 走内置酷我搜索） */
 function searchSourceForPlaySource(key) {
 	var k = String(key == null ? '' : key).trim();
@@ -205,6 +223,12 @@ export default class Sources extends Component {
 		searchSource: 'kuwo',
 		// 收藏（服务端共享）：favStore 通知时刷新，用于搜索结果行的 ★ 已收藏状态
 		favorites: [],
+		// 收藏夹（v2 多自定义夹）：当前夹、行内 ★ 菜单与批量多选
+		favFolders: [],
+		favFolder: 'default',
+		favMenuRow: '',
+		favNewFolder: '',
+		selectedRows: {},
 		downloadBusy: {},
 		downloadStatus: ''
 	}
@@ -266,15 +290,27 @@ export default class Sources extends Component {
 		this.resolvePlayUrl = this.resolvePlayUrl.bind(this);
 		this.playFavorite = this.playFavorite.bind(this);
 		this.searchAndPlayFavorite = this.searchAndPlayFavorite.bind(this);
+		// 收藏夹 v2（多夹/批量）：追加在既有绑定之后，前 13 条顺序不动
+		this.onFavFolders = this.onFavFolders.bind(this);
+		this.openFavMenu = this.openFavMenu.bind(this);
+		this.onFavFolderSelect = this.onFavFolderSelect.bind(this);
+		this.onFavNewFolderInput = this.onFavNewFolderInput.bind(this);
+		this.addItemToFolder = this.addItemToFolder.bind(this);
+		this.createFolderAndAdd = this.createFolderAndAdd.bind(this);
+		this.toggleRowSelect = this.toggleRowSelect.bind(this);
+		this.favoriteSelected = this.favoriteSelected.bind(this);
+		this.favoriteEntity = this.favoriteEntity.bind(this);
 
 		this.hydrate();
 		this.favUnsub = subscribeFavorites(this.onFavStore);
+		this.favFoldersUnsub = subscribeFolders(this.onFavFolders);
 		loadFavorites();
-		this.setState({favorites: getFavorites()});
+		this.setState({favorites: getFavorites(), favFolders: getFolders()});
 	}
 
 	componentWillUnmount() {
 		if (this.favUnsub) { this.favUnsub(); this.favUnsub = null; }
+		if (this.favFoldersUnsub) { this.favFoldersUnsub(); this.favFoldersUnsub = null; }
 		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
 			this.props.events.unsubscribe(this._eventSub);
 		}
@@ -295,6 +331,123 @@ export default class Sources extends Component {
 				return;
 			}
 			self.logLine(t(wasFav ? 'fav.logRemoved' : 'fav.logAdded', {name: String(item.name || item.title || '')}));
+		});
+	}
+
+	/* ---------------- 收藏夹 v2（多自定义夹 / 行内选夹 / 批量收藏） ---------------- */
+
+	onFavFolders(list) {
+		var fs = (list instanceof Array) ? list : [];
+		var cur = String(this.state.favFolder || 'default');
+		var found = false;
+		for (var i = 0; i < fs.length; i++) {
+			if (fs[i] && String(fs[i].id) === cur) { found = true; break; }
+		}
+		this.setState({favFolders: fs, favFolder: found ? cur : 'default'});
+	}
+
+	folderNameOf(id) {
+		var list = this.state.favFolders || [];
+		for (var i = 0; i < list.length; i++) {
+			if (list[i] && String(list[i].id) === String(id)) return String(list[i].name || '');
+		}
+		return t('fav.folders');
+	}
+
+	openFavMenu(key) {
+		this.setState({favMenuRow: this.state.favMenuRow === key ? '' : key, favNewFolder: ''});
+	}
+
+	onFavFolderSelect(e) {
+		this.setState({favFolder: String((e && e.target && e.target.value) || 'default'), favMenuRow: '', selectedRows: {}});
+	}
+
+	onFavNewFolderInput(e) {
+		this.setState({favNewFolder: String((e && e.target && e.target.value) || '')});
+	}
+
+	addItemToFolder(item, folderId) {
+		var self = this;
+		if (!item) return;
+		var folder = String(folderId || this.state.favFolder || 'default');
+		this.setState({favMenuRow: ''});
+		addFavorites([item], folder).then(function (ok) {
+			if (!ok) { self.setState({kuwoError: t('fav.failed')}); return; }
+			self.setState({favFolder: folder});
+			self.logLine(t('fav.logAdded', {name: String(item.name || item.title || '')}));
+		});
+	}
+
+	createFolderAndAdd(item) {
+		var self = this;
+		var name = String(this.state.favNewFolder || '').trim();
+		if (name === '') return;
+		createFolder(name).then(function (folder) {
+			if (!folder || !folder.id) { self.setState({kuwoError: t('fav.failed')}); return; }
+			self.setState({favNewFolder: ''});
+			self.addItemToFolder(item, folder.id);
+		});
+	}
+
+	toggleRowSelect(key) {
+		var next = {};
+		var cur = this.state.selectedRows || {};
+		var keys = Object.keys(cur);
+		for (var i = 0; i < keys.length; i++) next[keys[i]] = true;
+		if (next[key]) delete next[key]; else next[key] = true;
+		this.setState({selectedRows: next});
+	}
+
+	selectedCount() {
+		return Object.keys(this.state.selectedRows || {}).length;
+	}
+
+	favoriteSelected() {
+		var self = this;
+		var items = this.state.kuwoItems || [];
+		var sel = this.state.selectedRows || {};
+		var picked = [];
+		for (var i = 0; i < items.length; i++) {
+			if (sel[rowKeyOf(items[i], i)]) picked.push(items[i]);
+		}
+		if (picked.length === 0) return;
+		var folder = String(this.state.favFolder || 'default');
+		addFavorites(picked, folder).then(function (ok) {
+			if (!ok) { self.setState({kuwoError: t('fav.failed')}); return; }
+			self.setState({selectedRows: {}, favMenuRow: ''});
+			self.logLine(t('fav.batchOk', {count: picked.length}));
+		});
+	}
+
+	/* 实体行〔收藏全部〕：取全量曲目（分页）→ 批量加入当前收藏夹；失败/已过滤数量提示 */
+	favoriteEntity(item, kind) {
+		var self = this;
+		if (!item) return;
+		var folder = String(this.state.favFolder || 'default');
+		var busyKey = 'entityfav:' + (item.id == null ? '' : item.id);
+		this.setState({kuwoPlayBusy: busyKey, kuwoError: ''});
+		this.fetchEntitySongs(item, kind).then(function (res) {
+			var songs = (res && res.items) || [];
+			if (songs.length === 0) {
+				var emptyText = t('kuwo.entityEmpty');
+				self.setState({kuwoPlayBusy: '', kuwoError: emptyText});
+				self.logLine(emptyText);
+				return;
+			}
+			return addFavorites(songs, folder).then(function (ok) {
+				if (!ok) {
+					self.setState({kuwoPlayBusy: '', kuwoError: t('fav.failed')});
+					return;
+				}
+				self.setState({kuwoPlayBusy: '', kuwoError: ''});
+				self.logLine(t('fav.addAllOk', {count: songs.length, folder: self.folderNameOf(folder)}));
+				if (res && res.paidCount > 0) self.logLine(t('fav.addAllSkipped', {count: res.paidCount}));
+			});
+		}, function (err) {
+			var msg = err && err.message ? err.message : String(err);
+			var failText = t('fav.addAllFailed', {error: msg});
+			self.setState({kuwoPlayBusy: '', kuwoError: failText});
+			self.logLine(failText);
 		});
 	}
 
@@ -487,21 +640,23 @@ export default class Sources extends Component {
 	/** 检索类型页签：切换即以当前关键词重搜，页码回 1（旧接口 ft 类型） */
 	onSearchType(type) {
 		var self = this;
-		var next = String(type || 'music');
+		var next = normalizeSearchTypeValue(type);
 		if (next === this.state.searchType) return;
-		this.setState({searchType: next, kuwoPn: 1, kuwoItems: [], kuwoTotal: null, kuwoError: '', kuwoFiltered: 0}, function () {
+		this.setState({searchType: next, kuwoPn: 1, kuwoItems: [], kuwoTotal: null, kuwoError: '', kuwoFiltered: 0, selectedRows: {}, favMenuRow: ''}, function () {
 			if (String(self.state.playSong || '').trim() !== '') self.kuwoSearch(1);
 		});
 	}
 
-	/** P3：切换搜索来源（内置酷我/酷狗/网易云）；非酷我只搜单曲 */
+	/** P3：切换搜索来源（内置酷我/酷狗/网易云）；三家都支持 4 类检索，保留当前检索类型 */
 	onSearchSourceSelect(e) {
 		var self = this;
 		var next = String((e && e.target && e.target.value) || 'kuwo');
 		if (SEARCH_SOURCES.indexOf(next) < 0) next = 'kuwo';
+		var keepType = searchTypeSupported(next) ? normalizeSearchTypeValue(this.state.searchType) : 'music';
 		this.setState({
-			searchSource: next, searchType: next === 'kuwo' ? this.state.searchType : 'music',
-			kuwoPn: 1, kuwoItems: [], kuwoTotal: null, kuwoError: '', kuwoFiltered: 0
+			searchSource: next, searchType: keepType,
+			kuwoPn: 1, kuwoItems: [], kuwoTotal: null, kuwoError: '', kuwoFiltered: 0,
+			selectedRows: {}, favMenuRow: ''
 		}, function () {
 			if (String(self.state.playSong || '').trim() !== '') self.kuwoSearch(1);
 		});
@@ -517,68 +672,193 @@ export default class Sources extends Component {
 		});
 	}
 
-	/** P2：实体（歌手/专辑/歌单）歌曲列表 → 过滤后的可播条目；歌单接口实测 PARAM_ERROR 时按名搜单曲兜底 */
+	/** P2：实体（歌手/专辑/歌单）歌曲列表 → 统一形状可播条目；按 item.source 支持 kuwo / kg / wy */
 	fetchEntitySongs(item, type) {
 		var self = this;
-		function tag(list, paid) {
+		var src = SEARCH_SOURCES.indexOf(String((item && item.source) || '')) >= 0
+			? String(item.source) : KUWO_SOURCE;
+		var kgHeadersB64 = b64Json(JSON.parse(kugouHeadersJson()));
+		var wyHeadersB64 = b64Json(JSON.parse(neteaseHeadersJson()));
+		function headersFor(source) {
+			if (source === 'kg') return kgHeadersB64;
+			if (source === 'wy') return wyHeadersB64;
+			return undefined;
+		}
+		function tag(list, paid, source) {
 			return {
-				items: (list || []).map(function (it) { it.source = KUWO_SOURCE; return it; }),
+				items: (list || []).map(function (it) { if (!it.source) it.source = source; return it; }),
 				paidCount: paid || 0
 			};
 		}
-		function fallbackByKeyword(keyword) {
+		/* JSON 平台响应：kuwoFetchText 返回文本，解析器吃对象（kuwo 旧接口吃伪 JSON 文本）。 */
+		function jsonTextParser(parser) {
+			return function (text) {
+				var jsonObj = null;
+				try { jsonObj = JSON.parse(text); } catch (e) { jsonObj = null; }
+				if (!jsonObj) {
+					return {ok: false, total: null, items: [], empty: true, error: t('kuwo.notJson', {text: String(text).substring(0, 60)}), paidCount: 0};
+				}
+				return parser(jsonObj);
+			};
+		}
+		/* Fetch pages until the server total (or a short/empty page) is reached; cap at
+		 * MAX_ENTITY_SONGS / MAX_ENTITY_PAGES (2026-12-31: entity lists are paged). */
+		function fetchPaged(makeUrl, parse, pageSize, cap, source) {
+			var items = [];
+			var paid = 0;
+			var page = 1;
+			var total = null;
+			var hdr = headersFor(source);
+			function step() {
+				return self.kuwoFetchText(makeUrl(page), hdr).then(function (text) {
+					var parsed = parse(text);
+					if (!parsed.ok) {
+						/* Later-page failure: keep the pages already collected. */
+						if (page > 1) return {items: items, paidCount: paid, total: total};
+						throw new Error(parsed.error);
+					}
+					if (page === 1) total = parsed.total;
+					var rawInPage = parsed.items.length + (parsed.paidCount || 0);
+					items = items.concat(parsed.items);
+					paid += parsed.paidCount || 0;
+					var collectedRaw = items.length + paid;
+					if (!entityShouldFetchNextPage(rawInPage, pageSize, total, collectedRaw, items.length, cap) ||
+						page >= MAX_ENTITY_PAGES) {
+						return {items: items, paidCount: paid, total: total};
+					}
+					page++;
+					return step();
+				});
+			}
+			return step();
+		}
+		function fallbackByKeyword(keyword, source) {
+			if (source === 'kg') {
+				return fetchPaged(function (page) { return kugouSearchTargetUrl(keyword, page, SEARCH_RN, 'music'); },
+					jsonTextParser(function (json) { return parseKugouSearchResponse(json, 'music'); }),
+					SEARCH_RN, SEARCH_RN, 'kg')
+					.then(function (res) { return tag(res.items, res.paidCount, 'kg'); });
+			}
+			if (source === 'wy') {
+				return fetchPaged(function (page) {
+					return neteaseSearchTargetUrl(keyword, (page - 1) * SEARCH_RN, SEARCH_RN, 'music');
+				}, jsonTextParser(function (json) { return parseNeteaseSearchResponse(json, 'music'); }),
+					SEARCH_RN, SEARCH_RN, 'wy')
+					.then(function (res) { return tag(res.items, res.paidCount, 'wy'); });
+			}
 			return self.kuwoFetchText(searchOldTargetUrl(keyword, 1, SEARCH_RN, 'music')).then(function (text) {
 				var parsed = parseOldSearchResponse(text, 'music');
 				if (!parsed.ok) throw new Error(parsed.error);
-				return tag(parsed.items, parsed.paidCount);
+				return tag(parsed.items, parsed.paidCount, KUWO_SOURCE);
 			});
 		}
 		var id = Number(item && item.id);
 		var keyword = String((item && item.name) || '').trim();
+		var artist = String((item && item.artist) || '').trim();
+
+		if (src === 'kg') {
+			var kgFallback = function () { return fallbackByKeyword(keyword, 'kg'); };
+			if (type === 'artist' && id > 0) {
+				return fetchPaged(function (page) { return kugouSingerSongsTargetUrl(id, page, 50); },
+					jsonTextParser(parseKugouEntitySongsResponse), 50, MAX_ENTITY_SONGS, 'kg')
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, 'kg');
+						if (tagged.items.length > 0) return tagged;
+						return kgFallback();
+					}, kgFallback);
+			}
+			if (type === 'album' && id > 0) {
+				return fetchPaged(function (page) { return kugouAlbumSongsTargetUrl(id, page, 50); },
+					jsonTextParser(parseKugouEntitySongsResponse), 50, MAX_ENTITY_SONGS, 'kg')
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, 'kg');
+						if (tagged.items.length > 0) return tagged;
+						return kgFallback();
+					}, kgFallback);
+			}
+			if (type === 'playlist' && id > 0) {
+				return fetchPaged(function (page) { return kugouPlaylistSongsTargetUrl(id, page, 50); },
+					jsonTextParser(parseKugouEntitySongsResponse), 50, MAX_ENTITY_SONGS, 'kg')
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, 'kg');
+						if (tagged.items.length > 0) return tagged;
+						return kgFallback();
+					}, kgFallback);
+			}
+			return kgFallback();
+		}
+
+		if (src === 'wy') {
+			if (type === 'playlist' && id > 0) {
+				return fetchPaged(function () { return neteasePlaylistDetailTargetUrl(id); },
+					jsonTextParser(parseNeteasePlaylistSongsResponse), 1000000, MAX_ENTITY_SONGS, 'wy')
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, 'wy');
+						if (tagged.items.length > 0) return tagged;
+						return fallbackByKeyword(keyword, 'wy');
+					}, function () { return fallbackByKeyword(keyword, 'wy'); });
+			}
+			if (type === 'album') {
+				var albumKeyword = (keyword + ' ' + artist).trim();
+				return fallbackByKeyword(albumKeyword !== '' ? albumKeyword : keyword, 'wy').then(function (r1) {
+					if (r1.items.length > 0 || artist === '') return r1;
+					return fallbackByKeyword(keyword, 'wy').then(function (r2) {
+						return (r2.items.length > 0) ? r2 : r1;
+					});
+				});
+			}
+			/* 网易云歌手歌曲接口实测为空 ⇒ 按歌手名搜单曲 */
+			return fallbackByKeyword(keyword, 'wy');
+		}
+
 		if (type === 'artist') {
 			if (id > 0) {
-				return this.kuwoFetchText(artistSongsTargetUrl(id, 1, SEARCH_RN)).then(function (text) {
-					var parsed = parseOldSearchResponse(text, 'music');
-					if (!parsed.ok) throw new Error(parsed.error);
-					if (parsed.items.length > 0 || (parsed.paidCount || 0) > 0) return tag(parsed.items, parsed.paidCount);
-					return fallbackByKeyword(keyword);
-				}, function () { return fallbackByKeyword(keyword); });
+				return fetchPaged(function (page) { return artistSongsTargetUrl(id, page, SEARCH_RN); },
+					function (text) { return parseOldSearchResponse(text, 'music'); }, SEARCH_RN, MAX_ENTITY_SONGS, KUWO_SOURCE)
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, KUWO_SOURCE);
+						if (tagged.items.length > 0 || tagged.paidCount > 0) return tagged;
+						return fallbackByKeyword(keyword, 'kuwo');
+					}, function () { return fallbackByKeyword(keyword, 'kuwo'); });
 			}
-			return fallbackByKeyword(keyword);
+			return fallbackByKeyword(keyword, 'kuwo');
 		}
 		if (type === 'album') {
 			if (id > 0) {
-				return this.kuwoFetchText(albumSongsTargetUrl(id, 1, 50)).then(function (text) {
-					var parsed = parseAlbumSongsResponse(text);
-					if (!parsed.ok) throw new Error(parsed.error);
-					// 2026-12-30：专辑整张都是付费/VIP（实测《光辉岁月 (Best Collection…)》过滤 22 首后为空）
-					// ⇒ 不能直接报「这一项没有可播放的曲目」，改用专辑名搜单曲兜底；
-					// 专辑名常带括号后缀（「光辉岁月 (Best Collection of Beyond 1983-1991)」），
-					// 全名搜不到时再去掉括号后缀用主标题再搜一次（实测主标题「光辉岁月」能搜到）。
-					if (parsed.items.length > 0) return tag(parsed.items, parsed.paidCount);
-					return fallbackByKeyword(keyword).then(function (r1) {
-						if (r1.items.length > 0) return r1;
-						var shortName = keyword.replace(/\s*[\(（\[【].*$/, '').trim();
-						if (shortName !== '' && shortName !== keyword) {
-							return fallbackByKeyword(shortName).then(function (r2) {
-								return (r2.items.length > 0) ? r2 : r1;
-							});
-						}
-						return r1;
-					});
-				}, function () { return fallbackByKeyword(keyword); });
+				return fetchPaged(function (page) { return albumSongsTargetUrl(id, page, 50); },
+					parseAlbumSongsResponse, 50, MAX_ENTITY_SONGS, KUWO_SOURCE)
+					.then(function (res) {
+						var tagged = tag(res.items, res.paidCount, KUWO_SOURCE);
+						// 2026-12-30：专辑整张都是付费/VIP（实测《光辉岁月 (Best Collection…)》过滤 22 首后为空）
+						// ⇒ 不能直接报「这一项没有可播放的曲目」，改用专辑名搜单曲兜底；
+						// 专辑名常带括号后缀（「光辉岁月 (Best Collection of Beyond 1983-1991)」），
+						// 全名搜不到时再去掉括号后缀用主标题再搜一次（实测主标题「光辉岁月」能搜到）。
+						if (tagged.items.length > 0) return tagged;
+						return fallbackByKeyword(keyword, 'kuwo').then(function (r1) {
+							if (r1.items.length > 0) return r1;
+							var shortName = keyword.replace(/\s*[\(（\[【].*$/, '').trim();
+							if (shortName !== '' && shortName !== keyword) {
+								return fallbackByKeyword(shortName, 'kuwo').then(function (r2) {
+									return (r2.items.length > 0) ? r2 : r1;
+								});
+							}
+							return r1;
+						});
+					}, function () { return fallbackByKeyword(keyword, 'kuwo'); });
 			}
-			return fallbackByKeyword(keyword);
+			return fallbackByKeyword(keyword, 'kuwo');
 		}
 		/* playlist：nplserver 接口实测 PARAM_ERROR ⇒ 解析失败/空列表都按歌单名搜单曲兜底 */
 		if (id > 0) {
-			return this.kuwoFetchText(playlistSongsTargetUrl(id, 1, 50)).then(function (text) {
-				var parsed = parsePlaylistSongsResponse(text);
-				if (parsed.ok && (parsed.items.length > 0 || (parsed.paidCount || 0) > 0)) return tag(parsed.items, parsed.paidCount);
-				return fallbackByKeyword(keyword);
-			}, function () { return fallbackByKeyword(keyword); });
+			return fetchPaged(function (page) { return playlistSongsTargetUrl(id, page, 50); },
+				parsePlaylistSongsResponse, 50, MAX_ENTITY_SONGS, KUWO_SOURCE)
+				.then(function (res) {
+					var tagged = tag(res.items, res.paidCount, KUWO_SOURCE);
+					if (tagged.items.length > 0 || tagged.paidCount > 0) return tagged;
+					return fallbackByKeyword(keyword, 'kuwo');
+				}, function () { return fallbackByKeyword(keyword, 'kuwo'); });
 		}
-		return fallbackByKeyword(keyword);
+		return fallbackByKeyword(keyword, 'kuwo');
 	}
 
 	/** P2：实体行〔播放｜加入队列〕：查歌曲列表 → 过滤付费/VIP → 走现有点播/入队链路（遵循点歌来源） */
@@ -589,25 +869,108 @@ export default class Sources extends Component {
 		this.setState({kuwoPlayBusy: busyKey, kuwoError: ''});
 		this.fetchEntitySongs(item, type).then(function (res) {
 			var songs = (res && res.items) || [];
-			self.setState({kuwoPlayBusy: '', kuwoFiltered: (res && res.paidCount) || 0});
+			self.setState({kuwoFiltered: (res && res.paidCount) || 0});
 			if (songs.length === 0) {
 				var emptyText = t('kuwo.entityEmpty');
-				self.setState({kuwoError: emptyText});
+				self.setState({kuwoPlayBusy: '', kuwoError: emptyText});
 				self.logLine(emptyText);
 				return;
 			}
 			if (enqueueOnly) {
-				var max = Math.min(songs.length, 10);
-				for (var i = 0; i < max; i++) self.playItemBySource(songs[i], true);
-				self.logLine(t('kuwo.entityEnqueueOk', {name: String(item.name || ''), count: max}));
-				return;
+				/* 2026-12-31: enqueue ALL resolved songs (the old code cut at
+				 * Math.min(songs.length, 10) and fired one playerEnqueue ADD per
+				 * track -> 50 tracks became 10 and 50 POSTs). One batch POST
+				 * /api/queue/cache action=add now. */
+				return self.enqueueEntitySongs(item, songs);
 			}
+			self.setState({kuwoPlayBusy: ''});
 			self.playItemBySource(songs[0], false);
 		}, function (err) {
 			var msg = err && err.message ? err.message : String(err);
 			var failText = t('kuwo.entityFailed', {error: msg});
 			self.setState({kuwoPlayBusy: '', kuwoError: failText});
 			self.logLine(failText);
+		});
+	}
+
+	/** Resolve one entity song to a /api/queue/cache track (per-platform play url). */
+	resolveEntityTrack(song) {
+		var self = this;
+		var item = song || {};
+		var itemSrc = String(item.source || '');
+		var key = (itemSrc !== '' && itemSrc !== KUWO_SOURCE && SEARCH_SOURCES.indexOf(itemSrc) >= 0)
+			? itemSrc : String(this.state.playSource || '');
+		if (key === '' || key === KUWO_SOURCE) {
+			if (!(Number(item.rid) > 0)) return Promise.reject(new Error(t('kw.noPlayableId')));
+			return this.kuwoFetchJson(playUrlTargetUrl(item.rid)).then(function (json) {
+				var link = parsePlayUrlResponse(json);
+				if (!link.ok) throw new Error(link.msg !== '' ? link.msg : link.error);
+				var playUrl = relayTargetUrl(link.url, KUWO_HOMEPAGE, kuwoHeadersJson());
+				if (self.props.events) self.props.events.publish({
+					event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
+				});
+				return entityTrack(item, playUrl, KUWO_SOURCE);
+			});
+		}
+		var record = null;
+		this.usableRecords().forEach(function (rec) {
+			if (record) return;
+			var s = rec.sources ? rec.sources[key] : null;
+			if (!s || !(s.actions instanceof Array) || s.actions.indexOf('musicUrl') < 0) return;
+			record = rec;
+		});
+		if (!record) return Promise.reject(new Error(t('sources.noUsableSource')));
+		var quality = this.state.playQuality || '';
+		if (quality === '') {
+			var qs = record.sources[key].qualitys || [];
+			quality = qs.length ? qs[0] : '';
+		}
+		return this.hostRequest(record, 'musicUrl', key, {
+			type: quality,
+			musicInfo: {
+				name: item.name, singer: item.artist, artist: item.artist,
+				title: item.name, album: item.album,
+				duration: item.duration, source: key,
+				hash: key === 'kg' ? String(item.uid || item.musicrid || '') : '',
+				id: String(item.uid || item.musicrid || ''),
+				songmid: key === 'wy' ? String(item.uid || item.musicrid || '') : ''
+			}
+		}).then(function (r) {
+			var target = String((r && r.data && r.data.url) || '');
+			if (target === '') throw new Error(t('sources.noUsableSource'));
+			var viaRelay = record.relay !== false;
+			var playUrl = viaRelay ? relayTargetUrl(target, record.homepage, record.headersJson) : target;
+			if (self.props.events) self.props.events.publish({
+				event: 'lxOnlineMeta', data: {url: playUrl, target: target, source: key, quality: quality}
+			});
+			return entityTrack(item, playUrl, key);
+		});
+	}
+
+	/** Enqueue a whole entity: resolve every track, skip failures, ONE batch POST. */
+	enqueueEntitySongs(item, songs) {
+		var self = this;
+		return resolveEntityTracks(songs, function (song) {
+			return self.resolveEntityTrack(song);
+		}).then(function (res) {
+			var tracks = (res && res.tracks) || [];
+			var failed = (res && res.failed) || 0;
+			if (tracks.length === 0) {
+				var failText = t('kuwo.entityEnqueueFailed', {name: String(item.name || ''), count: failed});
+				self.setState({kuwoPlayBusy: '', kuwoError: failText});
+				self.logLine(failText);
+				return;
+			}
+			return postQueueCache('add', tracks).then(function () {
+				self.setState({kuwoPlayBusy: '', kuwoError: ''});
+				self.logLine(t('kuwo.entityEnqueueOk', {name: String(item.name || ''), count: tracks.length}));
+				if (failed > 0) self.logLine(t('kuwo.entityEnqueueSkipped', {count: failed}));
+			}, function (err) {
+				var msg = err && err.message ? err.message : String(err);
+				var failText = t('kuwo.entityFailed', {error: msg});
+				self.setState({kuwoPlayBusy: '', kuwoError: failText});
+				self.logLine(failText);
+			});
 		});
 	}
 
@@ -681,7 +1044,8 @@ export default class Sources extends Component {
 			var playUrl = viaRelay ? relayTargetUrl(target, record.homepage, record.headersJson) : target;
 			var tracks = [{
 				artist: item.artist || '', album: item.album || '',
-				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: key
+				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: key,
+				duration: Number(item.duration) || 0
 			}];
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: target, source: key, quality: quality}
@@ -706,6 +1070,11 @@ export default class Sources extends Component {
 					name: item.name, song: item.name, singer: item.artist, duration: 0,
 					url: playUrl, target: target
 				});
+			}).catch(function (err) {
+				var msg = err && err.message ? err.message : String(err);
+				var failText = t('sources.playFailed', {error: msg});
+				self.setState({kuwoPlayBusy: '', kuwoError: failText});
+				self.logLine(failText);
 			});
 		}, function (err) {
 			var msg = err && err.message ? err.message : String(err);
@@ -715,15 +1084,14 @@ export default class Sources extends Component {
 		});
 	}
 
-	/** 现成点歌链路 POST /api/queue/add/play（端点与请求体形状逐字保留；全文件唯一一处该端点 fetch） */
+	/** 在线点歌：POST /api/queue/cache（先入队再后台缓存）；请求形状由 queueCacheStore 生成 */
 	postAddPlay(tracks) {
-		return fetch('/api/queue/add/play', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				'Accept': 'application/json',
-			},
-			body: JSON.stringify(tracks)
+		var req = queueCacheRequest('play', tracks);
+		return fetch(req.url, req.options).then(function (response) {
+			if (!response.ok) {
+				throw new Error(t('errors.httpFailed', {status: response.status}));
+			}
+			return response;
 		});
 	}
 
@@ -762,10 +1130,10 @@ export default class Sources extends Component {
 			return;
 		}
 		var searchSrc = SEARCH_SOURCES.indexOf(this.state.searchSource) >= 0 ? this.state.searchSource : 'kuwo';
-		this.setState({kuwoBusy: true, kuwoError: '', kuwoPn: page, kuwoFiltered: 0});
-		if (searchSrc === 'kg') { this.kuwoSearchKugou(keyword, page); return; }
-		if (searchSrc === 'wy') { this.kuwoSearchNetease(keyword, page); return; }
-		var type = this.state.searchType || 'music';
+		var type = normalizeSearchTypeValue(this.state.searchType);
+		this.setState({kuwoBusy: true, kuwoError: '', kuwoPn: page, kuwoFiltered: 0, selectedRows: {}, favMenuRow: ''});
+		if (searchSrc === 'kg') { this.kuwoSearchKugou(keyword, page, type); return; }
+		if (searchSrc === 'wy') { this.kuwoSearchNetease(keyword, page, type); return; }
 		this.kuwoFetchText(searchOldTargetUrl(keyword, page, SEARCH_RN, type)).then(function (text) {
 			var parsed = parseOldSearchResponse(text, type);
 			if (!parsed.ok) {
@@ -791,11 +1159,12 @@ export default class Sources extends Component {
 		});
 	}
 
-	/* P3：酷狗搜索（经同源代流 GET；URL 与解析在 kw.js 纯函数） */
-	kuwoSearchKugou(keyword, page) {
+	/* P3：酷狗搜索（经同源代流 GET；4 类检索：music/artist/album/playlist） */
+	kuwoSearchKugou(keyword, page, type) {
 		var self = this;
+		var ft = normalizeSearchTypeValue(type);
 		var headersB64 = b64Json(JSON.parse(kugouHeadersJson()));
-		this.kuwoFetchText(kugouSearchTargetUrl(keyword, page, SEARCH_RN), headersB64).then(function (text) {
+		this.kuwoFetchText(kugouSearchTargetUrl(keyword, page, SEARCH_RN, ft), headersB64).then(function (text) {
 			var json = null;
 			try { json = JSON.parse(text); } catch (e) { json = null; }
 			if (!json) {
@@ -804,7 +1173,7 @@ export default class Sources extends Component {
 				self.logLine(t('search.failed', {error: bad}));
 				return;
 			}
-			var parsed = parseKugouSearchResponse(json);
+			var parsed = parseKugouSearchResponse(json, ft);
 			if (!parsed.ok) {
 				self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: parsed.error, kuwoFiltered: 0});
 				self.logLine(t('search.failed', {error: parsed.error}));
@@ -822,12 +1191,13 @@ export default class Sources extends Component {
 		});
 	}
 
-	/* P3：网易云搜索（经同源代流 GET；offset=(page-1)*rn） */
-	kuwoSearchNetease(keyword, page) {
+	/* P3：网易云搜索（经同源代流 GET；4 类检索：type=1/100/10/1000，offset=(page-1)*rn） */
+	kuwoSearchNetease(keyword, page, type) {
 		var self = this;
+		var ft = normalizeSearchTypeValue(type);
 		var headersB64 = b64Json(JSON.parse(neteaseHeadersJson()));
 		var offset = Math.max(0, (page - 1) * SEARCH_RN);
-		this.kuwoFetchText(neteaseSearchTargetUrl(keyword, offset, SEARCH_RN), headersB64).then(function (text) {
+		this.kuwoFetchText(neteaseSearchTargetUrl(keyword, offset, SEARCH_RN, ft), headersB64).then(function (text) {
 			var json = null;
 			try { json = JSON.parse(text); } catch (e) { json = null; }
 			if (!json) {
@@ -836,7 +1206,7 @@ export default class Sources extends Component {
 				self.logLine(t('search.failed', {error: bad}));
 				return;
 			}
-			var parsed = parseNeteaseSearchResponse(json);
+			var parsed = parseNeteaseSearchResponse(json, ft);
 			if (!parsed.ok) {
 				self.setState({kuwoBusy: false, kuwoItems: [], kuwoTotal: null, kuwoError: parsed.error, kuwoFiltered: 0});
 				self.logLine(t('search.failed', {error: parsed.error}));
@@ -880,10 +1250,12 @@ export default class Sources extends Component {
 			}
 			// G3 现成代流改写函数（签名逐字未动）：直链 + 站点主页 + 注入头 JSON → 代流地址
 			var playUrl = relayTargetUrl(link.url, KUWO_HOMEPAGE, kuwoHeadersJson());
-			// 现成点歌链路：/api/queue/add/play 端点与请求体形状逐字保留（player.js:238）
+			// 在线点歌链路：统一走「先入队再缓存」（queueCacheStore -> POST /api/queue/cache），
+			// 本地 source==='local' 仍由 queueCacheRequest 回退到现成 /api/queue/add/play 形状
 			var tracks = [{
 				artist: item.artist || '', album: item.album || '',
-				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: KUWO_SOURCE
+				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: KUWO_SOURCE,
+				duration: Number(item.duration) || 0
 			}];
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
@@ -907,6 +1279,11 @@ export default class Sources extends Component {
 				self.logLine(t('kuwo.playOk', {name: item.name, via: t('sources.viaRelay')}));
 				// spec §二.5：播放该条目后自动取歌词（经代流），转 LRC 交 UI-4 面板
 				self.kuwoFetchLyric(item, playUrl);
+			}).catch(function (err) {
+				var msg = err && err.message ? err.message : String(err);
+				var failText = t('kuwo.enqueueFailed', {error: msg});
+				self.setState({kuwoPlayBusy: '', kuwoError: failText});
+				self.logLine(failText);
 			});
 		}, function (err) {
 			var msg = err && err.message ? err.message : String(err);
@@ -948,15 +1325,17 @@ export default class Sources extends Component {
 	renderKuwo() {
 		var self = this;
 		var searchSrc = (this.state.searchSource || 'kuwo');
-		var type = searchSrc === 'kuwo' ? (this.state.searchType || 'music') : 'music';
+		var typesSupported = searchTypeSupported(searchSrc);
+		var type = typesSupported ? normalizeSearchTypeValue(this.state.searchType) : 'music';
 		var items = this.state.kuwoItems || [];
 		function numText(v) {
 			var n = Number(v);
 			return (isFinite(n) && n > 0) ? String(n) : '-';
 		}
-		/* P2：歌手/专辑/歌单行加〔播放｜加入队列〕（查该实体歌曲列表 → 过滤付费/VIP → 走现有点播/入队链路） */
+		/* P2：歌手/专辑/歌单行加〔播放｜加入队列｜收藏全部〕（查该实体歌曲列表 → 过滤付费/VIP → 走现有点播/入队/收藏链路） */
 		function entityActions(item, kind) {
 			var entityBusy = (self.state.kuwoPlayBusy === ('entity:' + (item.id == null ? '' : item.id)));
+			var favBusy = (self.state.kuwoPlayBusy === ('entityfav:' + (item.id == null ? '' : item.id)));
 			return (
 				<span className="ui6-res-act">
 					<button className="ui mini primary button" disabled={entityBusy}
@@ -966,6 +1345,10 @@ export default class Sources extends Component {
 					<button className="ui mini basic button" disabled={entityBusy}
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playEntity(item, kind, true); }}>
 						{t('panel.enqueue')}
+					</button>
+					<button className="ui mini basic button" disabled={favBusy}
+						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.favoriteEntity(item, kind); }}>
+						{favBusy ? t('sources.busy') : t('fav.addAll')}
 					</button>
 					<button className="ui mini basic button"
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.searchSongFor(item.name); }}>
@@ -1023,8 +1406,27 @@ export default class Sources extends Component {
 			);
 		}
 
+		var favFolders = this.state.favFolders || [];
+		var batchBar = (type === 'music') ? (
+			<div className="ui6-res-batch" key="ui6-res-batch">
+				<span className="ui6-res-batch-label">{t('fav.folder')}</span>
+				<select className="ui6-res-favfolder" value={this.state.favFolder} onChange={this.onFavFolderSelect}>
+					{favFolders.map(function (f) {
+						var count = (f.items instanceof Array) ? f.items.length : 0;
+						return <option key={f.id} value={f.id}>{String(f.name || f.id) + ' (' + count + ')'}</option>;
+					})}
+				</select>
+				<button className="ui mini basic button" disabled={this.selectedCount() === 0}
+					onClick={function () { self.favoriteSelected(); }}>
+					{t('fav.addSelected', {count: this.selectedCount()})}
+				</button>
+			</div>
+		) : null;
+
 		return ([
+			typesSupported ? null : <div className="ui6-res-typehint" key="ui6-res-typehint">{t('search.typeUnsupported')}</div>,
 			head,
+			batchBar,
 			this.state.kuwoError ? <div className="lx-error" key="ui6-res-err">{this.state.kuwoError}</div> : null,
 			(!this.state.kuwoBusy && items.length === 0) ?
 				<div className="kuwo-empty" key="ui6-res-empty">{t('kuwo.empty')}</div> : null,
@@ -1032,8 +1434,11 @@ export default class Sources extends Component {
 				{items.map(function (item, index) {
 					var busy = (self.state.kuwoPlayBusy === String(item.uid || item.rid));
 					var rowKey = dlKey(item);
+					var key = rowKeyOf(item, index);
 					var downloading = !!(self.state.downloadBusy && self.state.downloadBusy[rowKey]);
-					var favNow = isFavorite(item);
+					var favNow = isFavorite(item, self.state.favFolder || 'default');
+					var selected = !!(self.state.selectedRows && self.state.selectedRows[key]);
+					var menuOpen = (self.state.favMenuRow === key);
 					if (type === 'artist') {
 						return (
 							<div className="ui6-res-row ui6-res-artistrow" key={'artist:' + (item.id || index)}>
@@ -1041,6 +1446,7 @@ export default class Sources extends Component {
 								<span className="ui6-res-name" title={item.name}>
 									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
 									<span className="ui6-res-nametext">{item.name}</span>
+									<span className="ui6-res-plat">{platformLabel(item.source || searchSrc)}</span>
 								</span>
 								<span className="ui6-res-num">{numText(item.songCount)}</span>
 								<span className="ui6-res-num">{numText(item.albumCount)}</span>
@@ -1056,10 +1462,11 @@ export default class Sources extends Component {
 								<span className="ui6-res-name" title={item.name}>
 									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
 									<span className="ui6-res-nametext">{item.name}</span>
+									<span className="ui6-res-plat">{platformLabel(item.source || searchSrc)}</span>
 								</span>
 								<span className="ui6-res-artist" title={item.artist}>{item.artist}</span>
 								<span className="ui6-res-meta">{item.pub}</span>
-								<span className="ui6-res-num">{numText(item.musicCount)}</span>
+								<span className="ui6-res-num">{numText(item.musicCount || item.songCount)}</span>
 								{entityActions(item, 'album')}
 							</div>
 						);
@@ -1071,6 +1478,7 @@ export default class Sources extends Component {
 								<span className="ui6-res-name" title={item.intro || item.name}>
 									{item.pic ? <img className="ui6-res-pic" src={item.pic} alt="" /> : null}
 									<span className="ui6-res-nametext">{item.name}</span>
+									<span className="ui6-res-plat">{platformLabel(item.source || searchSrc)}</span>
 								</span>
 								<span className="ui6-res-meta">{item.nickname}</span>
 								<span className="ui6-res-num">{numText(item.songCount)}</span>
@@ -1083,7 +1491,12 @@ export default class Sources extends Component {
 						<div className={'ui6-res-row' + (busy ? ' busy' : '')} key={(item.source || KUWO_SOURCE) + ':' + (item.uid || item.rid) + ':' + index}
 							data-rid={item.rid}
 							onClick={function () { self.playItemBySource(item); }}>
-							<span className="ui6-res-idx">{index + 1}</span>
+							<span className="ui6-res-idx">
+								<input className="ui6-res-sel" type="checkbox" checked={selected}
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); }}
+									onChange={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.toggleRowSelect(key); }} />
+								{index + 1}
+							</span>
 							<span className="ui6-res-name">{item.name}</span>
 							<span className="ui6-res-artist">{item.artist}</span>
 							<span className="ui6-res-album">{item.album}</span>
@@ -1100,13 +1513,35 @@ export default class Sources extends Component {
 									{t('panel.enqueue')}
 								</button>
 								<button className={'ui mini basic button ui6-fav-btn' + (favNow ? ' active' : '')}
-									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.toggleFavoriteItem(item); }}>
+									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.openFavMenu(key); }}>
 									{favNow ? '★ ' + t('fav.added') : '★ ' + t('fav.add')}
 								</button>
 								<button className="ui mini basic button" disabled={downloading}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.downloadItem(item); }}>
 									{downloading ? t('download.busy') : t('download.button')}
 								</button>
+								{menuOpen ? (
+									<span className="ui6-fav-menu" onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); }}>
+										<span className="ui6-fav-menu-title">{t('fav.addToFolder')}</span>
+										{favFolders.map(function (f) {
+											return (
+												<button key={f.id} className="ui mini basic button"
+													onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.addItemToFolder(item, f.id); }}>
+													{String(f.name || f.id)}
+												</button>
+											);
+										})}
+										<span className="ui6-fav-menu-new">
+											<input className="ui6-fav-newfolder" type="text" placeholder={t('fav.newFolder')}
+												value={self.state.favNewFolder || ''}
+												onInput={self.onFavNewFolderInput} />
+											<button className="ui mini basic button"
+												onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.createFolderAndAdd(item); }}>
+												{t('fav.createFolder')}
+											</button>
+										</span>
+									</span>
+								) : null}
 							</span>
 						</div>
 					);
@@ -1578,8 +2013,8 @@ export default class Sources extends Component {
 			// G3 走代流：开启时先把直链改写成代流地址（关着就是裸 URL 直接进点歌链路）
 			var viaRelay = record.relay !== false;
 			var playUrl = viaRelay ? relayTargetUrl(url, record.homepage, record.headersJson) : url;
-			// 现成点歌链路：/api/queue/add/play 端点与请求体形状逐字保留（player.js:238）
-			var tracks = [{ artist: '', album: '', title: song, url: playUrl, source: sourceKey }];
+			// 在线点歌链路：统一走「先入队再缓存」（queueCacheStore 生成请求；local 回退旧端点）
+			var tracks = [{ artist: '', album: '', title: song, url: playUrl, source: sourceKey, duration: 0 }];
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: url, source: sourceKey, quality: quality}
 			});
@@ -1590,14 +2025,8 @@ export default class Sources extends Component {
 				name: song, song: song, singer: '', duration: 0,
 				url: playUrl, target: url
 			});
-			return fetch('/api/queue/add/play', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'Accept': 'application/json',
-				},
-				body: JSON.stringify(tracks)
-			}).then(function (response) {
+			var req = queueCacheRequest('play', tracks);
+			return fetch(req.url, req.options).then(function (response) {
 				self.setState({playBusy: false});
 				if (!response.ok) {
 					var err = new Error(t('errors.httpFailed', {status: response.status}));
@@ -1950,7 +2379,7 @@ export default class Sources extends Component {
 				{/* D2（spec/ui6b.md §一 D2）：旧调试表单整块删除（标题、空 select、无 label 的音质下拉、
 				*  Fetch & play 按钮、重复标签）⇒ 本卡只留「关键词搜索 + 结果表 + 分页 + 每行〔播放｜加入队列〕」。
 				*  D3（spec/ui6b.md §一 D3）：代流基址这类调试行不在主界面出现，只在设置页（settings.js）看。 */}
-				{isKuwo && this.state.searchSource === 'kuwo' ? (
+				{searchTypeSupported(this.state.searchSource) ? (
 					<div className="ui6-res-types" data-type={this.state.searchType}>
 						{[['music', 'search.typeMusic'], ['artist', 'search.typeArtist'], ['album', 'search.typeAlbum'], ['playlist', 'search.typePlaylist']].map(function (pair) {
 							return (

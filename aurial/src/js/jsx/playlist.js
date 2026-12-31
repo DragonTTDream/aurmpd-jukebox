@@ -25,10 +25,18 @@ export default class PlaylistManager extends Component {
 
 		if (this.subsonicConfigured()) this.loadPlaylists();
 
-		props.events.subscribe({
+		this._eventSub = {
 			subscriber: this,
 			event: ["playlistManage"]
-		});
+		};
+		props.events.subscribe(this._eventSub);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	// 只有真正配置过 Subsonic(url 存在且 localStorage 里有 url)时才走 Subsonic 歌单；
@@ -100,14 +108,25 @@ export default class PlaylistManager extends Component {
 					});
 				}.bind(this));
 			} else if (event.data.action === "REMOVE") {
+				if (!Array.isArray(event.data.tracks)) return;
 				// load up the playlist, since we can only remove tracks by their index within a playlist
 				this.props.subsonic.getPlaylist({
 					id: event.data.id,
 					success: function(data) {
+						// 响应结构不合法时不要 map 出半截索引
+						if (!data || !data.playlist || !Array.isArray(data.playlist.entry)) {
+							Messages.message(this.props.events, t('playlist.unableLoad', {error: 'invalid playlist entries'}), "error", "warning sign");
+							return;
+						}
+						var entries = data.playlist.entry;
 						var tracks = event.data.tracks.map(function(t) {
-							for (var i = 0; i < data.playlist.entry.length; i++) {
-								if (t.id === data.playlist.entry[i].id) return i;
+							if (!t) return -1;
+							for (var i = 0; i < entries.length; i++) {
+								if (entries[i] && t.id === entries[i].id) return i;
 							}
+							return -1;
+						}).filter(function(index) {
+							return index !== -1;
 						});
 
 						this.updatePlaylist(event.data.id, [], tracks);

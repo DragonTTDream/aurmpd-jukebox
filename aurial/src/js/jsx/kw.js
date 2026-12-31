@@ -141,26 +141,90 @@ function playlistSongsTargetUrl(playlistId, pn, rn) {
 
 var KUGOU_SEARCH_HOST = 'http://mobilecdn.kugou.com';
 var KUGOU_SEARCH_PATH = '/api/v3/search/song';
+var KUGOU_SEARCH_PATHS = {
+	music: '/api/v3/search/song',
+	artist: '/api/v3/search/singer',
+	album: '/api/v3/search/album',
+	playlist: '/api/v3/search/special'
+};
+var KUGOU_ENTITY_PATHS = {
+	artist: '/api/v3/singer/song',
+	album: '/api/v3/album/song',
+	playlist: '/api/v3/special/song'
+};
+var KUGOU_ENTITY_ID_KEYS = { artist: 'singerid', album: 'albumid', playlist: 'specialid' };
 var NETEASE_SEARCH_HOST = 'https://music.163.com';
 var NETEASE_SEARCH_PATH = '/api/search/get/web';
+var NETEASE_HTTP_HOST = 'http://music.163.com';
+var NETEASE_PLAYLIST_DETAIL_PATH = '/api/playlist/detail';
+var NETEASE_SEARCH_TYPES = { music: 1, artist: 100, album: 10, playlist: 1000 };
 
-/** 酷狗搜索 URL（page 从 1 起；实测 format=json&keyword=&page=&pagesize=&showtype=1 回 data.info[]） */
-function kugouSearchTargetUrl(keyword, page, rn) {
+/** 酷狗搜索 URL（page 从 1 起；ft 缺省 music，与旧行为逐字同形） */
+function kugouSearchTargetUrl(keyword, page, rn, ft) {
 	var key = encodeURIComponent(String(keyword == null ? '' : keyword));
 	var p = intOf(page, 1);
 	var size = intOf(rn, SEARCH_RN);
-	return KUGOU_SEARCH_HOST + KUGOU_SEARCH_PATH + '?format=json&keyword=' + key +
+	var type = normalizeSearchType(ft);
+	var path = KUGOU_SEARCH_PATHS[type] || KUGOU_SEARCH_PATHS.music;
+	return KUGOU_SEARCH_HOST + path + '?format=json&keyword=' + key +
 		'&page=' + p + '&pagesize=' + size + '&showtype=1';
 }
 
-/** 网易云搜索 URL（offset 从 0 起；实测回 result.songs[]） */
-function neteaseSearchTargetUrl(keyword, offset, rn) {
+/** 网易云搜索 URL（offset 从 0 起；ft 缺省 music ⇒ type=1，与旧行为逐字同形） */
+function neteaseSearchTargetUrl(keyword, offset, rn, ft) {
 	var key = encodeURIComponent(String(keyword == null ? '' : keyword));
 	var off = Math.floor(Number(offset));
 	if (!isFinite(off) || off < 0) off = 0;
 	var size = intOf(rn, SEARCH_RN);
+	var type = normalizeSearchType(ft);
+	var wtype = NETEASE_SEARCH_TYPES[type] || 1;
 	return NETEASE_SEARCH_HOST + NETEASE_SEARCH_PATH + '?s=' + key +
-		'&type=1&limit=' + size + '&offset=' + off;
+		'&type=' + wtype + '&limit=' + size + '&offset=' + off;
+}
+
+/* 酷狗实体取歌（2026-12-31 实测）：singer/song?singerid=、album/song?albumid=、special/song?specialid= */
+function kugouEntitySongsTargetUrl(ft, id, page, rn) {
+	var type = normalizeSearchType(ft);
+	if (type === 'music') type = 'artist';
+	var path = KUGOU_ENTITY_PATHS[type] || KUGOU_ENTITY_PATHS.artist;
+	var idKey = KUGOU_ENTITY_ID_KEYS[type] || KUGOU_ENTITY_ID_KEYS.artist;
+	var p = intOf(page, 1);
+	var size = intOf(rn, SEARCH_RN);
+	return KUGOU_SEARCH_HOST + path + '?' + idKey + '=' + encodeURIComponent(String(id == null ? '' : id)) +
+		'&page=' + p + '&pagesize=' + size + '&showtype=1';
+}
+
+function kugouSingerSongsTargetUrl(singerId, page, rn) {
+	return kugouEntitySongsTargetUrl('artist', singerId, page, rn);
+}
+
+function kugouAlbumSongsTargetUrl(albumId, page, rn) {
+	return kugouEntitySongsTargetUrl('album', albumId, page, rn);
+}
+
+function kugouPlaylistSongsTargetUrl(specialId, page, rn) {
+	return kugouEntitySongsTargetUrl('playlist', specialId, page, rn);
+}
+
+/* 网易云歌单详情（2026-12-31 实测：http 200，result.tracks[] + trackCount） */
+function neteasePlaylistDetailTargetUrl(id) {
+	return NETEASE_HTTP_HOST + NETEASE_PLAYLIST_DETAIL_PATH + '?id=' +
+		encodeURIComponent(String(id == null ? '' : id));
+}
+
+/* 网易云歌手/专辑没有实测可用的实体列表接口 ⇒ 按名搜单曲（分页 offset） */
+function neteaseArtistSongsTargetUrl(artistName, page, rn) {
+	var size = intOf(rn, SEARCH_RN);
+	var p = intOf(page, 1);
+	return neteaseSearchTargetUrl(artistName, (p - 1) * size, size, 'music');
+}
+
+function neteaseAlbumSongsTargetUrl(albumName, artistName, page, rn) {
+	var keyword = (String(albumName == null ? '' : albumName) + ' ' +
+		String(artistName == null ? '' : artistName)).trim();
+	var size = intOf(rn, SEARCH_RN);
+	var p = intOf(page, 1);
+	return neteaseSearchTargetUrl(keyword, (p - 1) * size, size, 'music');
 }
 
 /** 取链目标 URL（取证参数逐字：mid + type=music） */
@@ -481,9 +545,12 @@ function parseAlbumSongsResponse(text) {
 		var song = albumMusicItem(row);
 		if (song) items.push(song);
 	}
-	var totalRaw = (obj.songnum != null) ? obj.songnum : ((obj.TOTAL != null) ? obj.TOTAL : (obj.total != null ? obj.total : list.length));
+	/* 2026-12-31: total is null when the response has no total field. The old
+	 * fallback to list.length made a 50-item page look "complete", so paging
+	 * in sources.js could never fetch page 2 for a 100-song album. */
+	var totalRaw = (obj.songnum != null) ? obj.songnum : ((obj.TOTAL != null) ? obj.TOTAL : obj.total);
 	var totalNum = Number(totalRaw);
-	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: paidCount };
+	return { ok: true, total: (totalRaw != null && isFinite(totalNum)) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: paidCount };
 }
 
 /**
@@ -506,46 +573,197 @@ function parsePlaylistSongsResponse(data) {
 		var song = albumMusicItem(row);
 		if (song) items.push(song);
 	}
-	var totalRaw = (obj.total != null) ? obj.total : (obj.songnum != null ? obj.songnum : list.length);
+	/* 2026-12-31: keep total null when absent (same reason as album parse). */
+	var totalRaw = (obj.total != null) ? obj.total : obj.songnum;
 	var totalNum = Number(totalRaw);
-	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: paidCount };
+	return { ok: true, total: (totalRaw != null && isFinite(totalNum)) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: paidCount };
 }
 
-/* ---------------- 多平台搜索响应解析（酷狗 / 网易云） ---------------- */
+/* ---------------- 多平台搜索响应解析（酷狗 / 网易云：单曲 / 歌手 / 专辑 / 歌单） ---------------- */
 
-/** 酷狗搜索响应（{status:1,data:{total,info[{songname,singername,album_name,hash,duration,album_id}]}}） */
-function parseKugouSearchResponse(data) {
+function songTimeText(dur) {
+	return (isFinite(dur) && dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '';
+}
+
+function kgCover(url) {
+	return textOf(url).replace('{size}', '400');
+}
+
+/* 酷狗单曲行（搜索 / 实体接口共用；无 hash 不可播 ⇒ 跳过） */
+function kugouSongItem(row) {
+	if (!row || typeof row !== 'object') return null;
+	var hash = textOf(row.hash != null ? row.hash : row.Hash);
+	if (hash === '') return null;
+	var dur = Number(row.duration);
+	var name = textOf(row.songname != null ? row.songname : (row.songName != null ? row.songName : row.filename));
+	return {
+		rid: 0,
+		musicrid: hash,
+		uid: hash,
+		hash: hash,
+		source: 'kg',
+		album_id: textOf(row.album_id != null ? row.album_id : row.albumId),
+		name: name,
+		rawName: name,
+		artist: textOf(row.singername != null ? row.singername : row.singerName),
+		album: textOf(row.album_name != null ? row.album_name : row.albumName),
+		songTimeMinutes: songTimeText(dur),
+		duration: isFinite(dur) ? dur : 0
+	};
+}
+
+function parseKugouSongsPayload(payload, errFallback) {
+	if (!payload || typeof payload !== 'object') {
+		return { ok: false, total: null, items: [], empty: true, error: errFallback || '酷狗搜索请求失败', paidCount: 0 };
+	}
+	var list = (payload.info instanceof Array) ? payload.info : [];
+	var items = [];
+	for (var i = 0; i < list.length; i++) {
+		var song = kugouSongItem(list[i]);
+		if (song) items.push(song);
+	}
+	var totalNum = Number(payload.total);
+	return {
+		ok: true,
+		total: (payload.total != null && isFinite(totalNum)) ? totalNum : null,
+		items: items,
+		empty: items.length === 0,
+		error: '',
+		paidCount: 0
+	};
+}
+
+/* 酷狗搜索：music→data.info[]；artist→data[]（singername/singerid）；
+ * album→data.info[]（albumid/albumname/singername/songcount/imgurl）；
+ * playlist→data.info[]（specialid/specialname/nickname/songcount/playcount/imgurl）。 */
+function parseKugouSearchResponse(data, ft) {
+	var type = normalizeSearchType(ft);
 	var obj = (data && typeof data === 'object') ? data : null;
 	if (!obj) return { ok: false, total: null, items: [], empty: true, error: '酷狗搜索没有返回 JSON 对象', paidCount: 0 };
 	var payload = (obj.data && typeof obj.data === 'object') ? obj.data : null;
 	if (Number(obj.status) !== 1 || !payload) {
 		return { ok: false, total: null, items: [], empty: true, error: textOf(obj.error || obj.errmsg || '酷狗搜索请求失败'), paidCount: 0 };
 	}
-	var list = (payload.info instanceof Array) ? payload.info : [];
 	var items = [];
-	for (var i = 0; i < list.length; i++) {
-		var row = list[i];
-		if (!row || typeof row !== 'object') continue;
-		var dur = Number(row.duration);
-		items.push({
-			rid: 0,
-			musicrid: textOf(row.hash),
-			uid: textOf(row.hash),
-			source: 'kg',
-			name: textOf(row.songname),
-			rawName: textOf(row.songname),
-			artist: textOf(row.singername),
-			album: textOf(row.album_name),
-			songTimeMinutes: (isFinite(dur) && dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '',
-			duration: isFinite(dur) ? dur : 0
-		});
+	var total = null;
+	if (type === 'artist') {
+		var aList = (payload instanceof Array) ? payload : ((payload.info instanceof Array) ? payload.info : []);
+		for (var ai = 0; ai < aList.length; ai++) {
+			var arow = aList[ai];
+			if (!arow || typeof arow !== 'object') continue;
+			var aname = textOf(arow.singername);
+			if (aname === '') continue;
+			items.push({
+				id: Number(arow.singerid),
+				name: aname,
+				artist: aname,
+				pic: kgCover(arow.imgurl),
+				cover: kgCover(arow.imgurl),
+				songCount: Number(arow.songcount) || 0,
+				albumCount: 0,
+				total: Number(arow.songcount) || 0,
+				type: 'artist',
+				source: 'kg'
+			});
+		}
+		total = items.length;
+	} else if (type === 'album') {
+		var bList = (payload.info instanceof Array) ? payload.info : [];
+		for (var bi = 0; bi < bList.length; bi++) {
+			var brow = bList[bi];
+			if (!brow || typeof brow !== 'object') continue;
+			var bname = textOf(brow.albumname);
+			if (bname === '') continue;
+			var bcount = Number(brow.songcount) || 0;
+			items.push({
+				id: Number(brow.albumid),
+				name: bname,
+				artist: textOf(brow.singername),
+				cover: kgCover(brow.imgurl),
+				pic: kgCover(brow.imgurl),
+				pub: textOf(brow.publishtime),
+				musicCount: bcount,
+				songCount: bcount,
+				total: bcount,
+				type: 'album',
+				source: 'kg'
+			});
+		}
+		var btotal = Number(payload.total);
+		total = isFinite(btotal) ? btotal : null;
+	} else if (type === 'playlist') {
+		var pList = (payload.info instanceof Array) ? payload.info : [];
+		for (var pi = 0; pi < pList.length; pi++) {
+			var prow = pList[pi];
+			if (!prow || typeof prow !== 'object') continue;
+			var pname = textOf(prow.specialname);
+			if (pname === '') continue;
+			var pcount = Number(prow.songcount) || 0;
+			items.push({
+				id: Number(prow.specialid),
+				name: pname,
+				artist: textOf(prow.singername) || textOf(prow.nickname),
+				nickname: textOf(prow.nickname),
+				cover: kgCover(prow.imgurl),
+				pic: kgCover(prow.imgurl),
+				songCount: pcount,
+				total: pcount,
+				playCount: Number(prow.playcount) || 0,
+				intro: textOf(prow.intro),
+				type: 'playlist',
+				source: 'kg'
+			});
+		}
+		var ptotal = Number(payload.total);
+		total = isFinite(ptotal) ? ptotal : null;
+	} else {
+		return parseKugouSongsPayload(payload, '酷狗搜索请求失败');
 	}
-	var totalNum = Number(payload.total);
-	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: 0 };
+	return { ok: true, total: total, items: items, empty: items.length === 0, error: '', paidCount: 0 };
 }
 
-/** 网易云搜索响应（{code:200,result:{songCount,songs[{id,name,duration(ms),artists[],album{}}]}}） */
-function parseNeteaseSearchResponse(data) {
+/* 酷狗实体取歌响应（singer/song、album/song、special/song 均为 data.total + data.info[]） */
+function parseKugouEntitySongsResponse(data) {
+	var obj = (data && typeof data === 'object') ? data : null;
+	if (!obj) return { ok: false, total: null, items: [], empty: true, error: '酷狗列表没有返回 JSON 对象', paidCount: 0 };
+	if (obj.status != null && Number(obj.status) !== 1) {
+		return { ok: false, total: null, items: [], empty: true, error: textOf(obj.error || obj.errmsg || '酷狗列表请求失败'), paidCount: 0 };
+	}
+	return parseKugouSongsPayload(obj.data, '酷狗列表请求失败');
+}
+
+/* 网易云单曲行（搜索 songs 与歌单详情 tracks 共用） */
+function neteaseSongItem(row) {
+	if (!row || typeof row !== 'object') return null;
+	var id = textOf(row.id);
+	if (id === '') return null;
+	var names = [];
+	var artists = (row.artists instanceof Array) ? row.artists : ((row.ar instanceof Array) ? row.ar : []);
+	for (var j = 0; j < artists.length; j++) {
+		var ar = artists[j];
+		if (ar && textOf(ar.name) !== '') names.push(textOf(ar.name));
+	}
+	var ms = Number(row.duration);
+	var dur = isFinite(ms) ? Math.round(ms / 1000) : 0;
+	var albumObj = row.album || row.al || null;
+	var album = (albumObj && typeof albumObj === 'object') ? textOf(albumObj.name) : '';
+	return {
+		rid: 0,
+		musicrid: id,
+		uid: id,
+		source: 'wy',
+		name: textOf(row.name),
+		rawName: textOf(row.name),
+		artist: names.join(' / '),
+		album: album,
+		songTimeMinutes: songTimeText(dur),
+		duration: dur
+	};
+}
+
+/* 网易云搜索：type=1 songs / 100 artists / 10 albums / 1000 playlists（2026-12-31 实测字段） */
+function parseNeteaseSearchResponse(data, ft) {
+	var type = normalizeSearchType(ft);
 	var obj = (data && typeof data === 'object') ? data : null;
 	if (!obj) return { ok: false, total: null, items: [], empty: true, error: '网易云搜索没有返回 JSON 对象', paidCount: 0 };
 	if (obj.code != null && Number(obj.code) !== 200) {
@@ -553,36 +771,131 @@ function parseNeteaseSearchResponse(data) {
 	}
 	var result = (obj.result && typeof obj.result === 'object') ? obj.result : null;
 	if (!result) return { ok: false, total: null, items: [], empty: true, error: '网易云搜索没有返回 result', paidCount: 0 };
-	var list = (result.songs instanceof Array) ? result.songs : [];
+	var items = [];
+	var total = null;
+	if (type === 'artist') {
+		var aList = (result.artists instanceof Array) ? result.artists : [];
+		for (var ai = 0; ai < aList.length; ai++) {
+			var arow = aList[ai];
+			if (!arow || typeof arow !== 'object') continue;
+			var aname = textOf(arow.name);
+			if (aname === '') continue;
+			var aliases = [];
+			if (arow.alias instanceof Array) {
+				for (var aj = 0; aj < arow.alias.length; aj++) if (textOf(arow.alias[aj]) !== '') aliases.push(textOf(arow.alias[aj]));
+			}
+			var acount = Number(arow.musicSize) || 0;
+			items.push({
+				id: Number(arow.id),
+				name: aname,
+				artist: aname,
+				pic: textOf(arow.picUrl),
+				cover: textOf(arow.picUrl),
+				songCount: acount,
+				albumCount: Number(arow.albumSize) || 0,
+				country: aliases.join(' / '),
+				total: acount,
+				type: 'artist',
+				source: 'wy'
+			});
+		}
+		var atotal = Number(result.artistCount);
+		total = isFinite(atotal) ? atotal : null;
+	} else if (type === 'album') {
+		var bList = (result.albums instanceof Array) ? result.albums : [];
+		for (var bi = 0; bi < bList.length; bi++) {
+			var brow = bList[bi];
+			if (!brow || typeof brow !== 'object') continue;
+			var bname = textOf(brow.name);
+			if (bname === '') continue;
+			var bar = (brow.artist && typeof brow.artist === 'object') ? textOf(brow.artist.name) : '';
+			var bcount = Number(brow.size) || 0;
+			var pub = '';
+			var pt = Number(brow.publishTime);
+			if (isFinite(pt) && pt > 0) {
+				var pd = new Date(pt);
+				if (!isNaN(pd.getTime())) pub = String(pd.getUTCFullYear());
+			}
+			items.push({
+				id: Number(brow.id),
+				name: bname,
+				artist: bar,
+				cover: textOf(brow.picUrl),
+				pic: textOf(brow.picUrl),
+				pub: pub,
+				musicCount: bcount,
+				songCount: bcount,
+				company: textOf(brow.company),
+				total: bcount,
+				type: 'album',
+				source: 'wy'
+			});
+		}
+		var btotal = Number(result.albumCount);
+		total = isFinite(btotal) ? btotal : null;
+	} else if (type === 'playlist') {
+		var pList = (result.playlists instanceof Array) ? result.playlists : [];
+		for (var pi = 0; pi < pList.length; pi++) {
+			var prow = pList[pi];
+			if (!prow || typeof prow !== 'object') continue;
+			var pname = textOf(prow.name);
+			if (pname === '') continue;
+			var creator = (prow.creator && typeof prow.creator === 'object') ? prow.creator : null;
+			var pcount = Number(prow.trackCount) || 0;
+			items.push({
+				id: Number(prow.id),
+				name: pname,
+				nickname: creator ? textOf(creator.nickname) : '',
+				artist: creator ? textOf(creator.nickname) : '',
+				cover: textOf(prow.coverImgUrl),
+				pic: textOf(prow.coverImgUrl),
+				songCount: pcount,
+				total: pcount,
+				playCount: Number(prow.playCount) || 0,
+				intro: textOf(prow.description),
+				type: 'playlist',
+				source: 'wy'
+			});
+		}
+		var ptotal = Number(result.playlistCount);
+		total = isFinite(ptotal) ? ptotal : null;
+	} else {
+		var list = (result.songs instanceof Array) ? result.songs : [];
+		for (var i = 0; i < list.length; i++) {
+			var song = neteaseSongItem(list[i]);
+			if (song) items.push(song);
+		}
+		var stotal = Number(result.songCount);
+		total = isFinite(stotal) ? stotal : null;
+	}
+	return { ok: true, total: total, items: items, empty: items.length === 0, error: '', paidCount: 0 };
+}
+
+/* 网易云歌单详情（result.tracks[] 一次给全；total=result.trackCount） */
+function parseNeteasePlaylistSongsResponse(data) {
+	var obj = (data && typeof data === 'object') ? data : null;
+	if (!obj) return { ok: false, total: null, items: [], empty: true, error: '网易云歌单没有返回 JSON 对象', paidCount: 0 };
+	if (obj.code != null && Number(obj.code) !== 200) {
+		return { ok: false, total: null, items: [], empty: true, error: textOf(obj.message || obj.msg || '网易云歌单请求失败'), paidCount: 0 };
+	}
+	var result = (obj.result && typeof obj.result === 'object') ? obj.result : null;
+	if (!result) return { ok: false, total: null, items: [], empty: true, error: '网易云歌单没有返回 result', paidCount: 0 };
+	var list = (result.tracks instanceof Array) ? result.tracks : [];
 	var items = [];
 	for (var i = 0; i < list.length; i++) {
-		var row = list[i];
-		if (!row || typeof row !== 'object') continue;
-		var names = [];
-		if (row.artists instanceof Array) {
-			for (var j = 0; j < row.artists.length; j++) {
-				var ar = row.artists[j];
-				if (ar && textOf(ar.name) !== '') names.push(textOf(ar.name));
-			}
-		}
-		var ms = Number(row.duration);
-		var dur = isFinite(ms) ? Math.round(ms / 1000) : 0;
-		var album = (row.album && typeof row.album === 'object') ? textOf(row.album.name) : '';
-		items.push({
-			rid: 0,
-			musicrid: textOf(row.id),
-			uid: textOf(row.id),
-			source: 'wy',
-			name: textOf(row.name),
-			rawName: textOf(row.name),
-			artist: names.join(' / '),
-			album: album,
-			songTimeMinutes: (dur > 0) ? (pad2(Math.floor(dur / 60)) + ':' + pad2(dur % 60)) : '',
-			duration: dur
-		});
+		var song = neteaseSongItem(list[i]);
+		if (song) items.push(song);
 	}
-	var totalNum = Number(result.songCount);
-	return { ok: true, total: isFinite(totalNum) ? totalNum : null, items: items, empty: items.length === 0, error: '', paidCount: 0 };
+	var totalRaw = (result.trackCount != null) ? result.trackCount : null;
+	var totalNum = Number(totalRaw);
+	return {
+		ok: true,
+		total: (totalRaw != null && isFinite(totalNum)) ? totalNum : null,
+		items: items,
+		empty: items.length === 0,
+		error: '',
+		paidCount: 0
+	};
 }
 
 /* ---------------- 取链响应解析 ---------------- */
@@ -692,6 +1005,13 @@ module.exports = {
 	playlistSongsTargetUrl: playlistSongsTargetUrl,
 	kugouSearchTargetUrl: kugouSearchTargetUrl,
 	neteaseSearchTargetUrl: neteaseSearchTargetUrl,
+	kugouEntitySongsTargetUrl: kugouEntitySongsTargetUrl,
+	kugouSingerSongsTargetUrl: kugouSingerSongsTargetUrl,
+	kugouAlbumSongsTargetUrl: kugouAlbumSongsTargetUrl,
+	kugouPlaylistSongsTargetUrl: kugouPlaylistSongsTargetUrl,
+	neteasePlaylistDetailTargetUrl: neteasePlaylistDetailTargetUrl,
+	neteaseArtistSongsTargetUrl: neteaseArtistSongsTargetUrl,
+	neteaseAlbumSongsTargetUrl: neteaseAlbumSongsTargetUrl,
 	playUrlTargetUrl: playUrlTargetUrl,
 	lyricTargetUrl: lyricTargetUrl,
 	relayWrappedUrl: relayWrappedUrl,
@@ -704,6 +1024,10 @@ module.exports = {
 	parsePlaylistSongsResponse: parsePlaylistSongsResponse,
 	parseKugouSearchResponse: parseKugouSearchResponse,
 	parseNeteaseSearchResponse: parseNeteaseSearchResponse,
+	parseKugouEntitySongsResponse: parseKugouEntitySongsResponse,
+	parseNeteasePlaylistSongsResponse: parseNeteasePlaylistSongsResponse,
+	kugouSongItem: kugouSongItem,
+	neteaseSongItem: neteaseSongItem,
 	isPaidItem: isPaidItem,
 	parsePlayUrlResponse: parsePlayUrlResponse,
 	parseLyricResponse: parseLyricResponse,

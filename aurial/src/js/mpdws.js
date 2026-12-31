@@ -11,10 +11,18 @@
  * taking the UI down.
  */
 const currentHostname = window.location.host;
+const wsScheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
 
-export const socket = new WebSocket('ws://' + currentHostname + '/ws');
+export const socket = new WebSocket(wsScheme + currentHostname + '/ws');
 
 const pending = [];
+
+function dropPending(reason) {
+	while (pending.length) {
+		var cmd = pending.shift();
+		console.error('WebSocket ' + reason + ', command dropped:', cmd);
+	}
+}
 
 socket.addEventListener('open', function () {
 	while (pending.length) {
@@ -27,12 +35,22 @@ socket.addEventListener('open', function () {
 	}
 });
 
+socket.addEventListener('error', function (event) {
+	console.error('WebSocket connection error:', event);
+	dropPending('connection error');
+});
+
+socket.addEventListener('close', function (event) {
+	if (event && event.code) console.error('WebSocket closed:', event.code, event.reason || '');
+	dropPending('connection closed');
+});
+
 export function sendCommand(cmd) {
 	if (socket.readyState === WebSocket.OPEN) {
 		socket.send(cmd);
 	} else if (socket.readyState === WebSocket.CONNECTING) {
 		pending.push(cmd);
 	} else {
-		console.error('WebSocket is not connected, command dropped:', cmd);
+		console.error('WebSocket is not connected (state=' + socket.readyState + '), command dropped:', cmd);
 	}
 }

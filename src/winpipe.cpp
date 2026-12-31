@@ -23,17 +23,18 @@ bool pipe_poll(struct thread_data *p ) {
     if (ConnectNamedPipe(hPipe, NULL) != FALSE) {
         std::wcout << L"Client connected." << std::endl;
 
-        char buffer[BUFFER_SIZE];
+        /* +1 留给 NUL：ReadFile 最多读满 BUFFER_SIZE，终止符不能写进缓冲区外 */
+        char buffer[BUFFER_SIZE + 1];
         DWORD bytesRead;
         DWORD totalBytesAvail;
         DWORD bytesLeftThisMessage;
 
         while (true) {
             // 使用 PeekNamedPipe 进行无阻塞检查
-            if (PeekNamedPipe(hPipe, buffer, sizeof(buffer), &bytesRead, &totalBytesAvail, &bytesLeftThisMessage)) {
+            if (PeekNamedPipe(hPipe, buffer, BUFFER_SIZE, &bytesRead, &totalBytesAvail, &bytesLeftThisMessage)) {
                 if (totalBytesAvail > 0) {
                     // 有数据可供读取
-                    if (ReadFile(hPipe, buffer, sizeof(buffer), &bytesRead, NULL)) {
+                    if (ReadFile(hPipe, buffer, BUFFER_SIZE, &bytesRead, NULL)) {
                         buffer[bytesRead] = '\0';
                         std::wcout << L"Received message: " << buffer << std::endl;
                         if (std::strcmp(buffer, "CLOSE") == 0) {

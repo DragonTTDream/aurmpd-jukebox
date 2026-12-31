@@ -33,6 +33,67 @@
 #include "config.h"
 #include "json_encode.h"
 #include "audio_devices.h"
+#include "queue_play_logic.h"
+
+/*
+ * 有界 JSON 追加器（2026-12-30 审查 high：snprintf/json_emit_* 返回的是“应写长度”，
+ * 直接 cur += 返回值会在截断时把指针推过 end）。
+ * 约定：成功返回新的写入位置（< end，缓冲始终 NUL 结尾）；一旦放不下返回 end 作为
+ * 哨兵，之后所有追加都原地不动，调用方以 cur >= end 判定截断。
+ */
+static char *jb_raw(char *cur, const char *end, const char *s)
+{
+    int rem;
+    int r;
+    if (s == NULL) s = "";
+    if (cur >= end) return (char *) end;
+    rem = (int)(end - cur);
+    r = snprintf(cur, (size_t) rem, "%s", s);
+    if (r < 0 || r >= rem) return (char *) end;
+    return cur + r;
+}
+
+static char *jb_int(char *cur, const char *end, long int value)
+{
+    int rem;
+    int r;
+    if (cur >= end) return (char *) end;
+    rem = (int)(end - cur);
+    r = snprintf(cur, (size_t) rem, "%ld", value);
+    if (r < 0 || r >= rem) return (char *) end;
+    return cur + r;
+}
+
+static char *jb_quoted(char *cur, const char *end, const char *s)
+{
+    int rem;
+    int r;
+    if (s == NULL) s = "";
+    if (cur >= end) return (char *) end;
+    rem = (int)(end - cur);
+    r = json_emit_quoted_str(cur, rem, s);
+    /* json_emit_quoted_str 正常结束会在 cur[r] 写 NUL；截断时不写 NUL。 */
+    if (r < 0 || r >= rem || cur[r] != '\0') return (char *) end;
+    return cur + r;
+}
+
+/* 把 snprintf 的“应写长度”钳到实际可广播长度（缓冲容量 MAX_SIZE，含结束符） */
+static int json_blen(int n)
+{
+    if (n < 0) return 0;
+    return n >= MAX_SIZE ? MAX_SIZE - 1 : n;
+}
+
+/* 固定形状的错误 JSON，保证长度 <= MAX_SIZE 且合法终止 */
+static int jb_error_json(char *buffer, const char *msg)
+{
+    char *cur = buffer;
+    const char *end = buffer + MAX_SIZE;
+    cur = jb_raw(cur, end, "{\"type\":\"error\",\"data\":");
+    cur = jb_quoted(cur, end, msg);
+    cur = jb_raw(cur, end, "}");
+    return (int)(cur - buffer);
+}
 
 /*
  * Coarse-grained recursive mutex around the single shared libmpdclient
@@ -237,14 +298,16 @@ static int mpd_put_autostart(char *buffer, int enabled)
 
 static int s_audio_restart_pending = 0;
 static time_t s_audio_restart_deadline = 0;
+/* 2026-12-30: mpd watchdog state. If mpd stops answering (e.g. it hangs reading a
+ * cut HTTP stream), restart it through the winaurmpd launcher and restore the queue. */
+static int s_mpd_ever_connected = 0;
+static time_t s_mpd_down_since = 0;
+static time_t s_mpd_last_watchdog = 0;
 
 /* {"type":"error","data":"<msg>"}（转义交给 json_emit_quoted_str） */
 static int audio_err(char *buffer, const char *msg)
 {
-    int n = json_emit_raw_str(buffer, MAX_SIZE, "{\"type\":\"error\",\"data\":");
-    n += json_emit_quoted_str(buffer + n, MAX_SIZE - n, msg);
-    n += json_emit_raw_str(buffer + n, MAX_SIZE - n, "}");
-    return n;
+    return jb_error_json(buffer, msg);
 }
 
 static int mpd_api_get_audio_devices(char *buffer)
@@ -289,6 +352,17 @@ static void uri_decode(const char *in, char *out, size_t outlen)
     out[o] = '\0';
 }
 
+void mpd_uri_encode(const char *uri, char *out, size_t outlen)
+{
+    uri_encode(uri, out, outlen);
+}
+
+/* Shuffle mode: when 1, the 1 Hz tick (cache_poll_tick in http_server.cpp)
+ * draws a random next song on every track and moves it to the position right
+ * after the current one, so prefetch/protection still follow the queue order.
+ * mpd's own random mode stays 0; the UI random button reads this flag. */
+static int s_shuffle_mode = 0;
+
 /* 保存 mpd 当前队列与播放状态；返回 0 表示「可以恢复」（文件已写好），
  * 非 0 表示没保存（队列为空 / mpd 未连接 / 出错）——此时重启会清空队列，
  * 前端会看到提示。 */
@@ -325,7 +399,7 @@ static int audio_queue_save(void)
             mpd_status_get_song_pos(st));
     fprintf(f, "repeat %d\nsingle %d\nrandom %d\nconsume %d\ncrossfade %d\n",
             mpd_status_get_repeat(st), mpd_status_get_single(st),
-            mpd_status_get_random(st), mpd_status_get_consume(st),
+            s_shuffle_mode, mpd_status_get_consume(st),
             mpd_status_get_crossfade(st));
     mpd_status_free(st);
 
@@ -428,7 +502,10 @@ static void audio_queue_restore(void)
     if (ok) {
         if (volume >= 0) mpd_run_set_volume(mpd.conn, (unsigned)volume);
         mpd_run_repeat(mpd.conn, repeat != 0);
-        mpd_run_random(mpd.conn, random != 0);
+        /* The queue was restored in its original order: replay the shuffle
+         * flag instead of letting mpd randomize playback. Keep mpd random off. */
+        s_shuffle_mode = random != 0;
+        if (mpd_conn_ready()) mpd_run_random(mpd.conn, false);
         mpd_run_consume(mpd.conn, consume != 0);
         mpd_run_single(mpd.conn, single != 0);
         mpd_run_crossfade(mpd.conn, (unsigned)(crossfade > 0 ? crossfade : 0));
@@ -484,6 +561,18 @@ static int audio_read_restart_result(char *out, size_t outlen)
 }
 
 #else /* 非 Windows：不存在自动切换；只留公共路径会调用到的两个空实现 */
+void mpd_uri_encode(const char *uri, char *out, size_t outlen)
+{
+    size_t o = 0;
+    for (; *uri != '\0' && o + 4 < outlen; uri++) {
+        unsigned char c = (unsigned char)*uri;
+        if (c == '%' || c == '\n' || c == '\r' || c < 0x20)
+            o += (size_t)snprintf(out + o, outlen - o, "%%%02X", c);
+        else
+            out[o++] = (char)c;
+    }
+    out[o] = '\0';
+}
 static void audio_queue_restore(void) {}
 static int audio_read_restart_result(char *out, size_t outlen)
 {
@@ -577,8 +666,8 @@ void mg_ws_send_error(struct thread_data *p,const char *buf)
     size_t n;
 
     if (buf && p != NULL) {  /* mpd_disconnect() 调 mpd_poll(NULL)：没有 p 时只跳过广播，不解引用 */
-        n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"error\",\"data\":\"%s\"}",
-            buf);
+        n = (size_t) json_blen(snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"error\",\"data\":\"%s\"}",
+            buf));
         mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);
     }
 }
@@ -617,14 +706,109 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
             mpd_run_toggle_pause(mpd.conn);
             break;
         case MPD_API_SET_PREV:
-            mpd_run_previous(mpd.conn);
+        {
+            /* 2026-12-31: never let mpd jump straight onto a remote url entry.
+             * Compute the target position like mpd's PlayPrevious(), cache the
+             * target entry first when it is remote, then play it. */
+            int handled = 0;
+            if (mpd_conn_ready()) {
+                struct mpd_status *pst = mpd_run_status(mpd.conn);
+                if (pst != NULL) {
+                    int pstate = (int) mpd_status_get_state(pst);
+                    int ppos = (int) mpd_status_get_song_pos(pst);
+                    int qlen = (int) mpd_status_get_queue_length(pst);
+                    int prep = mpd_status_get_repeat(pst) ? 1 : 0;
+                    mpd_status_free(pst);
+                    int tpos = queue_prev_target_pos(pstate, ppos, qlen, prep);
+                    if (tpos >= 0)
+                        handled = cache_request_play_by_pos((unsigned int) tpos) ? 1 : 0;
+                } else {
+                    mpd_connection_clear_error(mpd.conn);
+                }
+                if (!handled && mpd_conn_ready()) {
+                    if (!mpd_run_previous(mpd.conn)) {
+                        fprintf(stderr, "MPD previous: %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
+                }
+            }
             break;
+        }
         case MPD_API_SET_NEXT:
-            mpd_run_next(mpd.conn);
+        {
+            /* 2026-12-31: same interception as SET_PREV (mpd's user "next"
+             * ignores single mode; targets current+1 or wrap with repeat). */
+            int handled = 0;
+            if (mpd_conn_ready()) {
+                struct mpd_status *nst = mpd_run_status(mpd.conn);
+                if (nst != NULL) {
+                    int nstate = (int) mpd_status_get_state(nst);
+                    int npos = (int) mpd_status_get_song_pos(nst);
+                    int qlen = (int) mpd_status_get_queue_length(nst);
+                    int nrep = mpd_status_get_repeat(nst) ? 1 : 0;
+                    mpd_status_free(nst);
+                    int tpos = queue_next_target_pos(nstate, npos, qlen, nrep);
+                    if (tpos >= 0)
+                        handled = cache_request_play_by_pos((unsigned int) tpos) ? 1 : 0;
+                } else {
+                    mpd_connection_clear_error(mpd.conn);
+                }
+                if (!handled && mpd_conn_ready()) {
+                    if (!mpd_run_next(mpd.conn)) {
+                        fprintf(stderr, "MPD next: %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
+                }
+            }
             break;
+        }
         case MPD_API_SET_PLAY:
-            mpd_run_play(mpd.conn);
+        {
+            /* 2026-12-31: intercept ALL play paths. Before this change only
+             * STOP + song_id >= 0 was intercepted; after a fresh queue add mpd
+             * reports current = -1 (no songid) and mpd_run_play() started queue
+             * position 0 even when it still pointed at a remote http url. */
+            int handled = 0;
+            int pstate = (int) MPD_STATE_UNKNOWN;
+            int psid = -1;
+            struct mpd_status *play_st = mpd_run_status(mpd.conn);
+            if (play_st != NULL) {
+                pstate = (int) mpd_status_get_state(play_st);
+                psid = (int) mpd_status_get_song_id(play_st);
+                mpd_status_free(play_st);
+            } else {
+                mpd_connection_clear_error(mpd.conn);
+            }
+            if (mpd_conn_ready()) {
+                if (psid >= 0) {
+                    handled = cache_request_play_by_sid((unsigned int) psid) ? 1 : 0;
+                } else if (pstate == (int) MPD_STATE_STOP) {
+                    /* no current song: mpd_run_play() would start position 0 */
+                    int start_pos = queue_play_start_pos(-1);
+                    handled = cache_request_play_by_pos((unsigned int) start_pos) ? 1 : 0;
+                }
+                if (handled) {
+                    if (pstate == (int) MPD_STATE_PLAY) {
+                        /* mpd was already streaming a remote entry: pause it
+                         * until the worker swaps in the local file and plays. */
+                        if (!mpd_run_pause(mpd.conn, true)) {
+                            fprintf(stderr, "MPD pause: %s\n",
+                                    mpd_connection_get_error_message(mpd.conn));
+                            mpd_connection_clear_error(mpd.conn);
+                        }
+                    }
+                } else {
+                    if (!mpd_run_play(mpd.conn)) {
+                        fprintf(stderr, "MPD play: %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
+                }
+            }
             break;
+        }
         case MPD_API_SET_STOP:
             mpd_run_stop(mpd.conn);
             break;
@@ -648,13 +832,37 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
             }
             break;
         case MPD_API_PLAY_TRACK:
-            if(sscanf(wm->data.buf, "MPD_API_PLAY_TRACK,%u", &uint_buf))
-                mpd_run_play_id(mpd.conn, uint_buf);
-                //mpd_run_play_pos(mpd.conn, uint_buf);
+            if(sscanf(wm->data.buf, "MPD_API_PLAY_TRACK,%u", &uint_buf)) {
+                /* 2026-12-31: remote url entries are cached first by the worker */
+                if (!cache_request_play_by_sid(uint_buf))
+                    mpd_run_play_id(mpd.conn, uint_buf);
+            }
             break;
         case MPD_API_TOGGLE_RANDOM:
-            if(sscanf(wm->data.buf, "MPD_API_TOGGLE_RANDOM,%u", &uint_buf))
-                mpd_run_random(mpd.conn, uint_buf);
+            if (sscanf(wm->data.buf, "MPD_API_TOGGLE_RANDOM,%u", &uint_buf) && uint_buf <= 1) {
+                if (uint_buf == 1) {
+                    /* Random on: do NOT reorder the queue. The 1 Hz tick draws
+                     * a random next song on every track and moves it to
+                     * song_pos+1. Reset the draw state (bag + last choice). */
+                    s_shuffle_mode = 1;
+                    random_state_reset();
+                    /* Keep mpd's own random mode off. */
+                    if (mpd_conn_ready() && !mpd_run_random(mpd.conn, false)) {
+                        fprintf(stderr, "MPD random off: %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
+                } else {
+                    /* Disabling shuffle does not change the queue order. */
+                    s_shuffle_mode = 0;
+                    random_state_reset();
+                    if (mpd_conn_ready() && !mpd_run_random(mpd.conn, false)) {
+                        fprintf(stderr, "MPD random off: %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
+                }
+            }
             break;
         case MPD_API_TOGGLE_REPEAT:
             if(sscanf(wm->data.buf, "MPD_API_TOGGLE_REPEAT,%u", &uint_buf))
@@ -736,8 +944,11 @@ out_add_track:
 			free(p_charbuf);
             p_charbuf = strdup(wm->data.buf);
             int_buf = mpd_run_add_id(mpd.conn, get_arg1(p_charbuf));
-            if(int_buf != -1)
-                mpd_run_play_id(mpd.conn, int_buf);
+            if(int_buf != -1) {
+                /* 2026-12-31: remote url entries are cached first by the worker */
+                if (!cache_request_play_by_sid((unsigned int) int_buf))
+                    mpd_run_play_id(mpd.conn, int_buf);
+            }
 out_play_track:
             free(p_charbuf);
             break;
@@ -870,7 +1081,7 @@ out_send_message:
             if((token = strtok(NULL, ",")) == NULL)
                 goto out_host_change;
 
-            strncpy(mpd.host, token, sizeof(mpd.host));
+            snprintf(mpd.host, sizeof(mpd.host), "%s", token);
             mpd.port = int_buf;
             mpd.conn_state = MPD_RECONNECT;
             free(p_charbuf);
@@ -946,6 +1157,8 @@ out_set_pass:
             mpd.conn_state = MPD_FAILURE;
     }
 
+    if (n >= (size_t) MAX_SIZE) n = (size_t) MAX_SIZE - 1;
+
     mpd_unlock();
 
     if(n > 0){
@@ -968,20 +1181,20 @@ static void mpd_notify_callback(struct thread_data *p) {
     size_t n;
     
     if(mpd.conn_state != MPD_CONNECTED) {
-        n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"disconnected\"}");
+        n = (size_t) json_blen(snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"disconnected\"}"));
         mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);  // Send to parent
     }
     else{
         mg_wakeup(p->mgr, p->conn_id, mpd.buf, mpd.buf_size);  //之前mpd命令的response
         if(p->mpd_cs.song_id != mpd.song_id) //song_change
         {
-            n = mpd_put_current_song(mpd.buf);
+            n = (size_t) json_blen(mpd_put_current_song(mpd.buf));
             mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);
             p->mpd_cs.song_id = mpd.song_id;
         }
         if(p->mpd_cs.queue_version != mpd.queue_version) //update_queue
         {
-            n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"update_queue\"}");
+            n = (size_t) json_blen(snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"update_queue\"}"));
             mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);
             p->mpd_cs.queue_version = mpd.queue_version;
         }        
@@ -1051,6 +1264,30 @@ void mpd_poll(struct thread_data *p)
             /* 若刚才是为了切换音频输出而重启 mpd：先把队列恢复回来（mpd 重启
              * 会丢队列），再把新的输出状态广播出去，让所有客户端校准。 */
             audio_queue_restore();
+            /* Reconnect: drop stale random-next draw state (bag + last choice). */
+            random_state_reset();
+            /* Fallback: if mpd still has its own random mode on (state file or
+             * external client), turn it off and adopt the current order as the
+             * shuffled order (s_shuffle_mode=1). The UI state follows this flag. */
+            if (mpd_conn_ready()) {
+                struct mpd_status *rst = mpd_run_status(mpd.conn);
+                if (rst == NULL) {
+                    fprintf(stderr, "MPD random check: %s\n",
+                            mpd_connection_get_error_message(mpd.conn));
+                    mpd_connection_clear_error(mpd.conn);
+                } else {
+                    if (mpd_status_get_random(rst)) {
+                        fprintf(stderr, "MPD random was on; forcing off and adopting queue order\n");
+                        s_shuffle_mode = 1;
+                        if (!mpd_run_random(mpd.conn, false)) {
+                            fprintf(stderr, "MPD random off: %s\n",
+                                    mpd_connection_get_error_message(mpd.conn));
+                            mpd_connection_clear_error(mpd.conn);
+                        }
+                    }
+                    mpd_status_free(rst);
+                }
+            }
             if (s_audio_restart_pending) {
                 char result[AUDIO_ID_MAX];
                 size_t an;
@@ -1108,7 +1345,7 @@ void mpd_poll(struct thread_data *p)
             break;
 
         case MPD_CONNECTED:
-            mpd.buf_size = mpd_put_state(mpd.buf, &mpd.song_id, &mpd.queue_version);
+            mpd.buf_size = (size_t) json_blen(mpd_put_state(mpd.buf, &mpd.song_id, &mpd.queue_version));
             if (mpd.conn_state != MPD_CONNECTED) break;  /* status 失败：别在已坏的连接上继续发命令 */
             /* 队列版本变化（包括外部用 mpc / 其它客户端改动 mpd 队列）时，
              * 把 mpd 当前队列同步回内部队列，再广播 update_queue。 */
@@ -1123,6 +1360,36 @@ void mpd_poll(struct thread_data *p)
             mpd_notify_callback(p);
             break;
     }
+#ifdef _WIN32
+    /* 2026-12-30: mpd 看门狗 —— mpd 曾连上过但现在连续 >=30s 连不上/超时（例如卡在读一条被切断的
+     * 代理流上不再应答），就存一份内部队列镜像并写 .mpd/restart-request，让 winaurmpd 启动器
+     * 重启 mpd；重连后 audio_queue_restore() 自动把队列放回去。最多 60s 触发一次。
+     * 阈值 30s（原 10s）：mpd 在 seek / 上游慢时 mpd_run_status 会阻塞到连接超时（10s，见
+     * mpd_connection_set_timeout），10s 就重启 mpd 会把「拖动卡一下」放大成整机重启 mpd。 */
+    if (mpd.conn_state == MPD_CONNECTED) {
+        s_mpd_ever_connected = 1;
+        s_mpd_down_since = 0;
+    } else if (s_mpd_ever_connected && !s_audio_restart_pending) {
+        time_t now_wd = time(NULL);
+        if (s_mpd_down_since == 0) {
+            s_mpd_down_since = now_wd;
+        } else if (now_wd - s_mpd_down_since >= 30 &&
+                   (s_mpd_last_watchdog == 0 || now_wd - s_mpd_last_watchdog >= 60)) {
+            s_mpd_last_watchdog = now_wd;
+            s_mpd_down_since = now_wd;
+            fprintf(stderr, "WATCHDOG: mpd unresponsive for >=30s, requesting launcher restart\n");
+            if (queue_write_restart_snapshot() == 0)
+                fprintf(stderr, "WATCHDOG: queue snapshot saved\n");
+            if (audio_write_restart_request("watchdog") == 0) {
+                s_audio_restart_pending = 1;
+                s_audio_restart_deadline = now_wd + AUDIO_RESTART_TIMEOUT;
+            } else {
+                fprintf(stderr, "WATCHDOG: cannot write restart-request (is winaurmpd.exe running?)\n");
+            }
+            fflush(stderr);
+        }
+    }
+#endif
     /* 唯一的解锁出口：所有失败路径都 goto 到这里，避免持锁返回造成死锁 */
 out:
     mpd_unlock();
@@ -1190,7 +1457,7 @@ int mpd_put_state(char *buffer, int *current_song_id, unsigned *queue_version)
         mpd_status_get_single(status),
         mpd_status_get_crossfade(status),
         mpd_status_get_consume(status),
-        mpd_status_get_random(status),
+        s_shuffle_mode,
         mpd_status_get_song_pos(status),
         mpd_status_get_elapsed_time(status),
         mpd_status_get_total_time(status),
@@ -1200,7 +1467,18 @@ int mpd_put_state(char *buffer, int *current_song_id, unsigned *queue_version)
 
     *current_song_id = mpd_status_get_song_id(status);
     *queue_version = mpd_status_get_queue_version(status);
-    mpd_status_free(status);
+    {
+        int tick_state = (int) mpd_status_get_state(status);
+        int tick_pos = (int) mpd_status_get_song_pos(status);
+        int tick_len = (int) mpd_status_get_queue_length(status);
+        int tick_repeat = (int) mpd_status_get_repeat(status);
+        int tick_single = (int) mpd_status_get_single(status);
+        int tick_song_id = (int) mpd_status_get_song_id(status);
+        mpd_status_free(status);
+        /* 2026-12-31: 1 Hz random-next + cache prediction tick (caller holds mpd_lock) */
+        cache_poll_tick(tick_state, tick_pos, tick_len, tick_repeat,
+                        tick_single, tick_song_id, s_shuffle_mode);
+    }
     return len;
 }
 
@@ -1208,12 +1486,15 @@ int mpd_put_outputs(char *buffer, int names)
 {
     struct mpd_output *out;
     int nout;
-    char *str, *strend;
+    char *str;
+    const char *end = buffer + MAX_SIZE;
+    int truncated = 0;
 
     str = buffer;
-    strend = buffer+MAX_SIZE;
-    str += snprintf(str, strend-str, "{\"type\":\"%s\", \"data\":{",
-            names ? "outputnames" : "outputs");
+    str = jb_raw(str, end, "{\"type\":");
+    str = jb_quoted(str, end, names ? "outputnames" : "outputs");
+    str = jb_raw(str, end, ",\"data\":{");
+    if (str >= end) return jb_error_json(buffer, "response too large");
 
     if (!mpd_send_outputs(mpd.conn)) {
         fprintf(stderr, "MPD outputs send: %s\n", mpd_connection_get_error_message(mpd.conn));
@@ -1222,14 +1503,18 @@ int mpd_put_outputs(char *buffer, int names)
     }
     nout = 0;
     while ((out = mpd_recv_output(mpd.conn)) != NULL) {
-        if (nout++)
-            *str++ = ',';
-        if (names)
-            str += snprintf(str, strend - str, " \"%d\":\"%s\"",
-                    mpd_output_get_id(out), mpd_output_get_name(out));
-        else
-            str += snprintf(str, strend-str, " \"%d\":%d",
-                    mpd_output_get_id(out), mpd_output_get_enabled(out));
+        if (!truncated) {
+            if (nout) str = jb_raw(str, end, ",");
+            str = jb_raw(str, end, " \"");
+            str = jb_int(str, end, mpd_output_get_id(out));
+            str = jb_raw(str, end, "\":");
+            if (names)
+                str = jb_quoted(str, end, mpd_output_get_name(out));
+            else
+                str = jb_int(str, end, mpd_output_get_enabled(out));
+            if (str >= end) truncated = 1;
+        }
+        nout++;
         mpd_output_free(out);
     }
     if (!mpd_response_finish(mpd.conn)) {
@@ -1237,8 +1522,10 @@ int mpd_put_outputs(char *buffer, int names)
         mpd_connection_clear_error(mpd.conn);
         return 0;
     }
-    str += snprintf(str, strend-str, " }}");
-    return str-buffer;
+    if (truncated) return jb_error_json(buffer, "response too large");
+    str = jb_raw(str, end, " }}");
+    if (str >= end) return jb_error_json(buffer, "response too large");
+    return (int)(str - buffer);
 }
 
 int mpd_put_current_song(char *buffer)
@@ -1251,20 +1538,21 @@ int mpd_put_current_song(char *buffer)
     if(song == NULL)
         return 0;
 
-    cur += json_emit_raw_str(cur, end - cur, "{\"type\": \"song_change\", \"data\":{\"pos\":");
-    cur += json_emit_int(cur, end - cur, mpd_song_get_pos(song));
-    cur += json_emit_raw_str(cur, end - cur, ",\"title\":");
-    cur += json_emit_quoted_str(cur, end - cur, mpd_get_title(song));
-    cur += json_emit_raw_str(cur, end - cur, ",\"artist\":");
-    cur += json_emit_quoted_str(cur, end - cur, mpd_get_artist(song));
-    cur += json_emit_raw_str(cur, end - cur, ",\"album\":");
-    cur += json_emit_quoted_str(cur, end - cur, mpd_get_album(song));
+    cur = jb_raw(cur, end, "{\"type\": \"song_change\", \"data\":{\"pos\":");
+    cur = jb_int(cur, end, mpd_song_get_pos(song));
+    cur = jb_raw(cur, end, ",\"title\":");
+    cur = jb_quoted(cur, end, mpd_get_title(song));
+    cur = jb_raw(cur, end, ",\"artist\":");
+    cur = jb_quoted(cur, end, mpd_get_artist(song));
+    cur = jb_raw(cur, end, ",\"album\":");
+    cur = jb_quoted(cur, end, mpd_get_album(song));
 
-    cur += json_emit_raw_str(cur, end - cur, "}}");
+    cur = jb_raw(cur, end, "}}");
     mpd_song_free(song);
     /* mpd_run_current_song 是同步封装，响应已由 libmpdclient 收尾，这里不再调 mpd_response_finish */
 
-    return cur - buffer;
+    if (cur >= end) return jb_error_json(buffer, "response too large");
+    return (int)(cur - buffer);
 }
 
 int mpd_put_queue(char *buffer, unsigned int offset)
@@ -1272,31 +1560,36 @@ int mpd_put_queue(char *buffer, unsigned int offset)
     char *cur = buffer;
     const char *end = buffer + MAX_SIZE;
     struct mpd_entity *entity;
+    int truncated = 0;
 
     if (!mpd_send_list_queue_range_meta(mpd.conn, offset, offset+MAX_ELEMENTS_PER_PAGE))
         RETURN_ERROR_AND_RECOVER("mpd_send_list_queue_meta");
 
-    cur += json_emit_raw_str(cur, end  - cur, "{\"type\":\"queue\",\"data\":[ ");
+    cur = jb_raw(cur, end, "{\"type\":\"queue\",\"data\":[ ");
+    if (cur >= end) truncated = 1;
 
     while((entity = mpd_recv_entity(mpd.conn)) != NULL) {
         const struct mpd_song *song;
 
         if(mpd_entity_get_type(entity) == MPD_ENTITY_TYPE_SONG) {
-            song = mpd_entity_get_song(entity);
+            if (!truncated) {
+                song = mpd_entity_get_song(entity);
 
-            cur += json_emit_raw_str(cur, end - cur, "{\"id\":");
-            cur += json_emit_int(cur, end - cur, mpd_song_get_id(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"pos\":");
-            cur += json_emit_int(cur, end - cur, mpd_song_get_pos(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"duration\":");
-            cur += json_emit_int(cur, end - cur, mpd_song_get_duration(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"title\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_title(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"artist\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_artist(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"album\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_album(song));
-            cur += json_emit_raw_str(cur, end - cur, "},");
+                cur = jb_raw(cur, end, "{\"id\":");
+                cur = jb_int(cur, end, mpd_song_get_id(song));
+                cur = jb_raw(cur, end, ",\"pos\":");
+                cur = jb_int(cur, end, mpd_song_get_pos(song));
+                cur = jb_raw(cur, end, ",\"duration\":");
+                cur = jb_int(cur, end, mpd_song_get_duration(song));
+                cur = jb_raw(cur, end, ",\"title\":");
+                cur = jb_quoted(cur, end, mpd_get_title(song));
+                cur = jb_raw(cur, end, ",\"artist\":");
+                cur = jb_quoted(cur, end, mpd_get_artist(song));
+                cur = jb_raw(cur, end, ",\"album\":");
+                cur = jb_quoted(cur, end, mpd_get_album(song));
+                cur = jb_raw(cur, end, "},");
+                if (cur >= end) truncated = 1;
+            }
         }
         mpd_entity_free(entity);
     }
@@ -1304,15 +1597,21 @@ int mpd_put_queue(char *buffer, unsigned int offset)
        不收尾会让共享连接在后续命令上收发错位。出错时丢弃半截 JSON 回统一错误形状。 */
     if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
         !mpd_response_finish(mpd.conn)) {
-        cur = buffer;
-        RETURN_ERROR_AND_RECOVER("mpd_recv_entity");
+        int errlen = jb_error_json(buffer, mpd_connection_get_error_message(mpd.conn));
+        fprintf(stderr, "MPD mpd_recv_entity: %s\n", mpd_connection_get_error_message(mpd.conn));
+        if (!mpd_connection_clear_error(mpd.conn))
+            mpd.conn_state = MPD_FAILURE;
+        return errlen;
     }
 
-    /* remove last ',' */
-    cur--;
+    if (truncated) return jb_error_json(buffer, "response too large");
 
-    cur += json_emit_raw_str(cur, end - cur, "]}");
-    return cur - buffer;
+    /* remove last ',' */
+    if (cur > buffer) cur--;
+
+    cur = jb_raw(cur, end, "]}");
+    if (cur >= end) return jb_error_json(buffer, "response too large");
+    return (int)(cur - buffer);
 }
 
 int mpd_put_browse(char *buffer, char *path, unsigned int offset)
@@ -1321,11 +1620,13 @@ int mpd_put_browse(char *buffer, char *path, unsigned int offset)
     const char *end = buffer + MAX_SIZE;
     struct mpd_entity *entity;
     unsigned int entity_count = 0;
+    int truncated = 0;
 
     if (!mpd_send_list_meta(mpd.conn, path))
         RETURN_ERROR_AND_RECOVER("mpd_send_list_meta");
 
-    cur += json_emit_raw_str(cur, end  - cur, "{\"type\":\"browse\",\"data\":[ ");
+    cur = jb_raw(cur, end, "{\"type\":\"browse\",\"data\":[ ");
+    if (cur >= end) truncated = 1;
 
     while((entity = mpd_recv_entity(mpd.conn)) != NULL) {
         const struct mpd_song *song;
@@ -1341,41 +1642,47 @@ int mpd_put_browse(char *buffer, char *path, unsigned int offset)
         else if(offset + MAX_ELEMENTS_PER_PAGE - 1 < entity_count)
         {
             mpd_entity_free(entity);
-            cur += json_emit_raw_str(cur, end  - cur, "{\"type\":\"wrap\",\"count\":");
-            cur += json_emit_int(cur, end - cur, entity_count);
-            cur += json_emit_raw_str(cur, end  - cur, "} ");
+            if (!truncated) {
+                cur = jb_raw(cur, end, "{\"type\":\"wrap\",\"count\":");
+                cur = jb_int(cur, end, entity_count);
+                cur = jb_raw(cur, end, "} ");
+                if (cur >= end) truncated = 1;
+            }
             break;
         }
 
-        switch (mpd_entity_get_type(entity)) {
-            case MPD_ENTITY_TYPE_UNKNOWN:
-                break;
+        if (!truncated) {
+            switch (mpd_entity_get_type(entity)) {
+                case MPD_ENTITY_TYPE_UNKNOWN:
+                    break;
 
-            case MPD_ENTITY_TYPE_SONG:
-                song = mpd_entity_get_song(entity);
-                cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"song\",\"uri\":");
-                cur += json_emit_quoted_str(cur, end - cur, mpd_song_get_uri(song));
-                cur += json_emit_raw_str(cur, end - cur, ",\"duration\":");
-                cur += json_emit_int(cur, end - cur, mpd_song_get_duration(song));
-                cur += json_emit_raw_str(cur, end - cur, ",\"title\":");
-                cur += json_emit_quoted_str(cur, end - cur, mpd_get_title(song));
-                cur += json_emit_raw_str(cur, end - cur, "},");
-                break;
+                case MPD_ENTITY_TYPE_SONG:
+                    song = mpd_entity_get_song(entity);
+                    cur = jb_raw(cur, end, "{\"type\":\"song\",\"uri\":");
+                    cur = jb_quoted(cur, end, mpd_song_get_uri(song));
+                    cur = jb_raw(cur, end, ",\"duration\":");
+                    cur = jb_int(cur, end, mpd_song_get_duration(song));
+                    cur = jb_raw(cur, end, ",\"title\":");
+                    cur = jb_quoted(cur, end, mpd_get_title(song));
+                    cur = jb_raw(cur, end, "},");
+                    break;
 
-            case MPD_ENTITY_TYPE_DIRECTORY:
-                dir = mpd_entity_get_directory(entity);
+                case MPD_ENTITY_TYPE_DIRECTORY:
+                    dir = mpd_entity_get_directory(entity);
 
-                cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"directory\",\"dir\":");
-                cur += json_emit_quoted_str(cur, end - cur, mpd_directory_get_path(dir));
-                cur += json_emit_raw_str(cur, end - cur, "},");
-                break;
+                    cur = jb_raw(cur, end, "{\"type\":\"directory\",\"dir\":");
+                    cur = jb_quoted(cur, end, mpd_directory_get_path(dir));
+                    cur = jb_raw(cur, end, "},");
+                    break;
 
-            case MPD_ENTITY_TYPE_PLAYLIST:
-                pl = mpd_entity_get_playlist(entity);
-                cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"playlist\",\"plist\":");
-                cur += json_emit_quoted_str(cur, end - cur, mpd_playlist_get_path(pl));
-                cur += json_emit_raw_str(cur, end - cur, "},");
-                break;
+                case MPD_ENTITY_TYPE_PLAYLIST:
+                    pl = mpd_entity_get_playlist(entity);
+                    cur = jb_raw(cur, end, "{\"type\":\"playlist\",\"plist\":");
+                    cur = jb_quoted(cur, end, mpd_playlist_get_path(pl));
+                    cur = jb_raw(cur, end, "},");
+                    break;
+            }
+            if (cur >= end) truncated = 1;
         }
         mpd_entity_free(entity);
         entity_count++;
@@ -1387,11 +1694,14 @@ int mpd_put_browse(char *buffer, char *path, unsigned int offset)
         return 0;
     }
 
-    /* remove last ',' */
-    cur--;
+    if (truncated) return jb_error_json(buffer, "response too large");
 
-    cur += json_emit_raw_str(cur, end - cur, "]}");
-    return cur - buffer;
+    /* remove last ',' */
+    if (cur > buffer) cur--;
+
+    cur = jb_raw(cur, end, "]}");
+    if (cur >= end) return jb_error_json(buffer, "response too large");
+    return (int)(cur - buffer);
 }
 
 /* List the playlists stored in mpd's playlist directory.
@@ -1402,20 +1712,25 @@ int mpd_put_playlists(char *buffer)
     const char *end = buffer + MAX_SIZE;
     struct mpd_playlist *pl;
     time_t last_modified;
+    int truncated = 0;
 
     if (!mpd_send_list_playlists(mpd.conn))
         RETURN_ERROR_AND_RECOVER("mpd_send_list_playlists");
 
-    cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"playlists\",\"data\":[ ");
+    cur = jb_raw(cur, end, "{\"type\":\"playlists\",\"data\":[ ");
+    if (cur >= end) truncated = 1;
 
     while ((pl = mpd_recv_playlist(mpd.conn)) != NULL) {
-        last_modified = mpd_playlist_get_last_modified(pl);
+        if (!truncated) {
+            last_modified = mpd_playlist_get_last_modified(pl);
 
-        cur += json_emit_raw_str(cur, end - cur, "{\"name\":");
-        cur += json_emit_quoted_str(cur, end - cur, mpd_playlist_get_path(pl));
-        cur += json_emit_raw_str(cur, end - cur, ",\"lastmodified\":");
-        cur += json_emit_int(cur, end - cur, (long int)last_modified);
-        cur += json_emit_raw_str(cur, end - cur, "},");
+            cur = jb_raw(cur, end, "{\"name\":");
+            cur = jb_quoted(cur, end, mpd_playlist_get_path(pl));
+            cur = jb_raw(cur, end, ",\"lastmodified\":");
+            cur = jb_int(cur, end, (long int)last_modified);
+            cur = jb_raw(cur, end, "},");
+            if (cur >= end) truncated = 1;
+        }
         mpd_playlist_free(pl);
     }
 
@@ -1425,11 +1740,14 @@ int mpd_put_playlists(char *buffer)
         return 0;
     }
 
-    /* remove last ',' (or the separating space when the list is empty) */
-    cur--;
+    if (truncated) return jb_error_json(buffer, "response too large");
 
-    cur += json_emit_raw_str(cur, end - cur, "]}");
-    return cur - buffer;
+    /* remove last ',' (or the separating space when the list is empty) */
+    if (cur > buffer) cur--;
+
+    cur = jb_raw(cur, end, "]}");
+    if (cur >= end) return jb_error_json(buffer, "response too large");
+    return (int)(cur - buffer);
 }
 
 /* Read the songs of one stored playlist.
@@ -1439,28 +1757,33 @@ int mpd_put_playlist_songs(char *buffer, const char *name)
     char *cur = buffer;
     const char *end = buffer + MAX_SIZE;
     struct mpd_song *song;
+    int truncated = 0;
 
     if (!mpd_send_list_playlist_meta(mpd.conn, name))
         RETURN_ERROR_AND_RECOVER("mpd_send_list_playlist_meta");
 
-    cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"playlist\",\"data\":{\"name\":");
-    cur += json_emit_quoted_str(cur, end - cur, name);
-    cur += json_emit_raw_str(cur, end - cur, ",\"song\":[ ");
+    cur = jb_raw(cur, end, "{\"type\":\"playlist\",\"data\":{\"name\":");
+    cur = jb_quoted(cur, end, name);
+    cur = jb_raw(cur, end, ",\"song\":[ ");
+    if (cur >= end) truncated = 1;
 
     while ((song = mpd_recv_song(mpd.conn)) != NULL) {
-        cur += json_emit_raw_str(cur, end - cur, "{\"uri\":");
-        cur += json_emit_quoted_str(cur, end - cur, mpd_song_get_uri(song));
-        cur += json_emit_raw_str(cur, end - cur, ",\"pos\":");
-        cur += json_emit_int(cur, end - cur, mpd_song_get_pos(song));
-        cur += json_emit_raw_str(cur, end - cur, ",\"duration\":");
-        cur += json_emit_int(cur, end - cur, mpd_song_get_duration(song));
-        cur += json_emit_raw_str(cur, end - cur, ",\"title\":");
-        cur += json_emit_quoted_str(cur, end - cur, mpd_get_title(song));
-        cur += json_emit_raw_str(cur, end - cur, ",\"artist\":");
-        cur += json_emit_quoted_str(cur, end - cur, mpd_get_artist(song));
-        cur += json_emit_raw_str(cur, end - cur, ",\"album\":");
-        cur += json_emit_quoted_str(cur, end - cur, mpd_get_album(song));
-        cur += json_emit_raw_str(cur, end - cur, "},");
+        if (!truncated) {
+            cur = jb_raw(cur, end, "{\"uri\":");
+            cur = jb_quoted(cur, end, mpd_song_get_uri(song));
+            cur = jb_raw(cur, end, ",\"pos\":");
+            cur = jb_int(cur, end, mpd_song_get_pos(song));
+            cur = jb_raw(cur, end, ",\"duration\":");
+            cur = jb_int(cur, end, mpd_song_get_duration(song));
+            cur = jb_raw(cur, end, ",\"title\":");
+            cur = jb_quoted(cur, end, mpd_get_title(song));
+            cur = jb_raw(cur, end, ",\"artist\":");
+            cur = jb_quoted(cur, end, mpd_get_artist(song));
+            cur = jb_raw(cur, end, ",\"album\":");
+            cur = jb_quoted(cur, end, mpd_get_album(song));
+            cur = jb_raw(cur, end, "},");
+            if (cur >= end) truncated = 1;
+        }
         mpd_song_free(song);
     }
 
@@ -1470,11 +1793,14 @@ int mpd_put_playlist_songs(char *buffer, const char *name)
         return 0;
     }
 
-    /* remove last ',' (or the separating space when the playlist is empty) */
-    cur--;
+    if (truncated) return jb_error_json(buffer, "response too large");
 
-    cur += json_emit_raw_str(cur, end - cur, "]}}");
-    return cur - buffer;
+    /* remove last ',' (or the separating space when the playlist is empty) */
+    if (cur > buffer) cur--;
+
+    cur = jb_raw(cur, end, "]}}");
+    if (cur >= end) return jb_error_json(buffer, "response too large");
+    return (int)(cur - buffer);
 }
 
 int mpd_search(char *buffer, char *searchstr)
@@ -1483,6 +1809,7 @@ int mpd_search(char *buffer, char *searchstr)
     char *cur = buffer;
     const char *end = buffer + MAX_SIZE;
     struct mpd_song *song;
+    int truncated = 0;
 
     if(mpd_search_db_songs(mpd.conn, false) == false)
         RETURN_ERROR_AND_RECOVER("mpd_search_db_songs");
@@ -1491,26 +1818,33 @@ int mpd_search(char *buffer, char *searchstr)
     else if(mpd_search_commit(mpd.conn) == false)
         RETURN_ERROR_AND_RECOVER("mpd_search_commit");
     else {
-        cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"search\",\"data\":[ ");
+        cur = jb_raw(cur, end, "{\"type\":\"search\",\"data\":[ ");
+        if (cur >= end) truncated = 1;
 
         while((song = mpd_recv_song(mpd.conn)) != NULL) {
-            cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"song\",\"uri\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_song_get_uri(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"duration\":");
-            cur += json_emit_int(cur, end - cur, mpd_song_get_duration(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"title\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_title(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"artist\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_artist(song));
-            cur += json_emit_raw_str(cur, end - cur, ",\"album\":");
-            cur += json_emit_quoted_str(cur, end - cur, mpd_get_album(song));
-            cur += json_emit_raw_str(cur, end - cur, "},");
+            if (!truncated) {
+                cur = jb_raw(cur, end, "{\"type\":\"song\",\"uri\":");
+                cur = jb_quoted(cur, end, mpd_song_get_uri(song));
+                cur = jb_raw(cur, end, ",\"duration\":");
+                cur = jb_int(cur, end, mpd_song_get_duration(song));
+                cur = jb_raw(cur, end, ",\"title\":");
+                cur = jb_quoted(cur, end, mpd_get_title(song));
+                cur = jb_raw(cur, end, ",\"artist\":");
+                cur = jb_quoted(cur, end, mpd_get_artist(song));
+                cur = jb_raw(cur, end, ",\"album\":");
+                cur = jb_quoted(cur, end, mpd_get_album(song));
+                cur = jb_raw(cur, end, "},");
+                if (cur >= end) truncated = 1;
+            }
             mpd_song_free(song);
 
             /* Maximum results */
             if(i++ >= 300)
             {
-                cur += json_emit_raw_str(cur, end - cur, "{\"type\":\"wrap\"},");
+                if (!truncated) {
+                    cur = jb_raw(cur, end, "{\"type\":\"wrap\"},");
+                    if (cur >= end) truncated = 1;
+                }
                 break;
             }
         }
@@ -1518,16 +1852,22 @@ int mpd_search(char *buffer, char *searchstr)
            否则共享连接错位（2026-12-30 复核出的偏离官方用法点）。 */
         if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||
             !mpd_response_finish(mpd.conn)) {
-            cur = buffer;
-            RETURN_ERROR_AND_RECOVER("mpd_recv_song");
+            int errlen = jb_error_json(buffer, mpd_connection_get_error_message(mpd.conn));
+            fprintf(stderr, "MPD mpd_recv_song: %s\n", mpd_connection_get_error_message(mpd.conn));
+            if (!mpd_connection_clear_error(mpd.conn))
+                mpd.conn_state = MPD_FAILURE;
+            return errlen;
         }
 
-        /* remove last ',' */
-        cur--;
+        if (truncated) return jb_error_json(buffer, "response too large");
 
-        cur += json_emit_raw_str(cur, end - cur, "]}");
+        /* remove last ',' */
+        if (cur > buffer) cur--;
+
+        cur = jb_raw(cur, end, "]}");
+        if (cur >= end) return jb_error_json(buffer, "response too large");
     }
-    return cur - buffer;
+    return (int)(cur - buffer);
 }
 
 

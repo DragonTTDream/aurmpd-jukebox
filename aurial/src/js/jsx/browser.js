@@ -130,7 +130,9 @@ export default class ArtistList extends Component {
 			} else {
 				var artistItems = this.state.artists
 				.filter(function (artist) {
-					return this.state.search == '' || artist.name.toLowerCase().indexOf(this.state.search.toLowerCase()) !== -1;
+					if (this.state.search == '') return true;
+					return !!(artist && typeof artist.name === 'string' &&
+						artist.name.toLowerCase().indexOf(this.state.search.toLowerCase()) !== -1);
 				}.bind(this))
 				.map(function (artist) {
 					return (
@@ -188,7 +190,8 @@ export default class ArtistList extends Component {
 export class Artist extends Component {
 	state = {
 		albums: [],
-		loaded: false
+		loaded: false,
+		loading: false
 	}
 
 	constructor(props, context) {
@@ -199,13 +202,17 @@ export class Artist extends Component {
 	}
 
 	loadAlbums() {
+		// loaded 保留“已加载完成”语义；loading 防止加载中重复点击并发请求
+		if (this.state.loaded || this.state.loading) return;
+		this.setState({loading: true});
 		this.props.subsonic.getArtist({
 			id: this.props.data.id,
 			success: function(data) {
-				this.setState({albums: data.albums, loaded: true});
+				this.setState({albums: data.albums, loaded: true, loading: false});
 				//console.log("albums:"+JSON.stringify( data.albums));
 			}.bind(this),
 			error: function(err) {
+				this.setState({loading: false});
 				console.error(this, err);
 				Messages.message(this.props.events, t('browser.unableArtistAlbums', {error: err.message}), "error", "warning sign");
 			}.bind(this)
@@ -213,7 +220,7 @@ export class Artist extends Component {
 	}
 
 	onClick() {
-		if (!this.state.loaded) {
+		if (!this.state.loaded && !this.state.loading) {
 			this.loadAlbums();
 		}
 	}
@@ -250,17 +257,34 @@ class Album extends Component {
 	constructor(props, context) {
 		super(props, context);
 
+		// 每实例只缓存自己已加载的专辑（按 path，缺省用 id），组件离开视图即随实例丢弃
+		this._albumCacheKey = '';
+		this._albumCache = null;
+		this._albumLoadingKey = '';
 		this.onClick = this.onClick.bind(this);
 	}
 
 	onClick() {
+		var key = String((this.props.data && (this.props.data.path || this.props.data.id)) || '');
+		if (key && this._albumCacheKey === key && this._albumCache) {
+			this.props.events.publish({event: "browserSelected", data: {tracks: this._albumCache}});
+			return;
+		}
+		if (key && this._albumLoadingKey === key) return;
+		if (key) this._albumLoadingKey = key;
 		this.props.subsonic.getAlbum({
 			id: this.props.data.id,
 			success: function(data) {
+				if (key) {
+					this._albumCacheKey = key;
+					this._albumCache = data.album;
+				}
+				this._albumLoadingKey = '';
 				this.props.events.publish({event: "browserSelected", data: {tracks: data.album}});
 				console.log("albums:"+JSON.stringify( data.album));
 			}.bind(this),
 			error: function(err) {
+				this._albumLoadingKey = '';
 				console.error(this, err);
 				Messages.message(this.props.events, t('browser.unableAlbum', {error: err.message}), "error", "warning sign");
 			}.bind(this)
@@ -323,7 +347,15 @@ export class Library extends Component {
 		this.ensureAlbumTracks = this.ensureAlbumTracks.bind(this);
 
 		// 当前播放曲目变化：用于展开区高亮（曲目 id 与 queue 中的 id 同为文件 uri）
-		props.events.subscribe({subscriber: this, event: ["songchange"]});
+		this._eventSub = {subscriber: this, event: ["songchange"]};
+		props.events.subscribe(this._eventSub);
+	}
+
+	componentWillUnmount() {
+		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
+			this.props.events.unsubscribe(this._eventSub);
+		}
+		this._eventSub = null;
 	}
 
 	receive(event) {
@@ -467,9 +499,13 @@ export class Library extends Component {
 			var album = this.albumCache[id];
 			if (!album || !album.song) return;
 			album.song.forEach(function(track) {
-				if ((track.title || "").toLowerCase().indexOf(search) !== -1 ||
-					(track.artist || "").toLowerCase().indexOf(search) !== -1 ||
-					(track.album || "").toLowerCase().indexOf(search) !== -1) {
+				if (!track) return;
+				var title = typeof track.title === "string" ? track.title : "";
+				var artist = typeof track.artist === "string" ? track.artist : "";
+				var albumName = typeof track.album === "string" ? track.album : "";
+				if (title.toLowerCase().indexOf(search) !== -1 ||
+					artist.toLowerCase().indexOf(search) !== -1 ||
+					albumName.toLowerCase().indexOf(search) !== -1) {
 					var key = id + ':' + track.id;
 					if (!seen[key]) { seen[key] = 1; out.push(track); }
 				}
@@ -618,14 +654,18 @@ export class Library extends Component {
 		if (search == "") return this.state.albums;
 
 		return this.state.albums.filter(function(album) {
-			if ((album.name || "").toLowerCase().indexOf(search) !== -1) return true;
-			if ((album.artist || "").toLowerCase().indexOf(search) !== -1) return true;
+			if (!album) return false;
+			var name = typeof album.name === "string" ? album.name : "";
+			var artist = typeof album.artist === "string" ? album.artist : "";
+			if (name.toLowerCase().indexOf(search) !== -1) return true;
+			if (artist.toLowerCase().indexOf(search) !== -1) return true;
 			if (String(album.year || "").indexOf(search) !== -1) return true;
 
 			var cached = this.albumCache[album.id];
 			if (cached && cached.song) {
 				return cached.song.some(function(track) {
-					return (track.title || "").toLowerCase().indexOf(search) !== -1;
+					return !!(track && typeof track.title === "string" &&
+						track.title.toLowerCase().indexOf(search) !== -1);
 				});
 			}
 			return false;

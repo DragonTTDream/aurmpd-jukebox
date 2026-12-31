@@ -33,3 +33,6 @@ Thumbs.db
 
 # 根目录工作副本（脱敏版在 docs/FEATURES.md）
 /FEATURES.md
+
+# npm 本地缓存（构建用，不入库）
+.npmhome/
