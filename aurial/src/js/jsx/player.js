@@ -13,6 +13,40 @@ import {socket, sendCommand} from '../mpdws';
 export {socket};
 const fetch = require('node-fetch');
 
+/**
+ * C-10 守卫专用：读「此刻真正生效的 state」。
+ *
+ * preact 10 的 setState 不是直接写 this.state：它把增量并进 this.__s（一份 state 的克隆），
+ * 等到刷新渲染时才把 __s 交回 this.state（见 preact dist 里 Component.prototype.setState
+ * 与 Component.prototype._render）。mpd 每秒推一条 state、mpdws 对每条消息逐个调用订阅者，
+ * 同一次 tick 里连投多条时 this.state 还是旧的 ⇒ 守卫只读 this.state 就会把「已排队、未刷新」
+ * 的变化看漏，把 N 条同内容广播全部放行成 N 次 setState。
+ *
+ * 取法：有排队增量（__s 存在且不等于 state）就读 __s，它就是最新值；否则读 state。
+ * preact 哪天换掉这个内部字段时，本函数最坏退化成「只读 state」——守卫变松（多渲染），
+ * 不会误吞真变化，方向是安全的。
+ */
+function liveState(c) {
+	var s = c.state;
+	var p = c.__s;
+	return (p && p !== s) ? p : s;
+}
+
+/**
+ * C-10 守卫专用：mpd 帧逐键浅比。mpdstate 每 tick 都是新解析出来的对象，
+ * 直接比引用永远不等 ⇒ 只能逐键比标量。两边键数不同或任一键不等即判「有变化」。
+ */
+function shallowEqual(a, b) {
+	if (a === b) return true;
+	if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+	var ka = Object.keys(a), kb = Object.keys(b);
+	if (ka.length !== kb.length) return false;
+	for (var i = 0; i < ka.length; i++) {
+		if (a[ka[i]] !== b[ka[i]]) return false;
+	}
+	return true;
+}
+
 export default class Player extends Component {
 	noImage = 'css/aurial_200.png';
 
@@ -70,7 +104,10 @@ export default class Player extends Component {
 			if (mpdrespond == null) return;
 			if (mpdrespond.type == 'state'){
 				this.props.events.publish({event: "mpdstatus",data:mpdrespond.data});
-				this.setState({mpdstate:mpdrespond});
+				// C-10 白渲染：顶栏 render() 一个字段都不读 mpdstate，唯一的消费方是本类 togglePlay()
+				// （命令式读 this.state，不参与渲染）。每 tick 走 setState 等于把整条顶栏白渲染一遍，
+				// 所以这里**只写值、不排队渲染**：preact 的 this.state 就是普通对象，直接赋值不触发 render。
+				this.state.mpdstate = mpdrespond;
 			}else if(mpdrespond.type == 'update_queue'){
 				console.log('queue'+JSON.stringify(mpdrespond.data));
 				this.props.events.publish({event: "playerEnqueued"});
@@ -445,6 +482,14 @@ export class PlaybackBar extends Component {
 				var current = this.currentTrack(this.state.queue, event.data);
 				if (current != null) next.playing = current;
 				else if (event.data.currentsongid == null || Number(event.data.currentsongid) < 0) next.playing = null;
+				// C-10 渲染守卫：这条每秒必到，值没变就别 setState（mpdstate 每 tick 都是新对象，
+				// 逐键浅比；playing 是队列里的对象引用，队列没动就是同一个引用）。
+				var curBar = liveState(this);
+				var barChanged = Object.keys(next).some(function (k) {
+					if (k === 'mpdstate') return !shallowEqual(curBar.mpdstate, next.mpdstate);
+					return curBar[k] !== next[k];
+				});
+				if (!barChanged) return;
 				this.setState(next);
 				break;
 			case "playerEnqueued": this.fetchQueue(); break;
@@ -588,6 +633,15 @@ class PlayerProgress extends Component {
 		var next = {totalTime: totalTime, elapsed: elapsed, playerProgress: percent};
 		// songid 变化（换歌）时不要沿用上一首的 id
 		if (mpds.currentsongid !== undefined) next.songId = mpds.currentsongid;
+		// C-10 等值守卫（浅比较，不用 JSON.stringify）：state 每秒推一条，四个派生值逐个与现 state
+		// 比（标量），全等就整条丢掉这条广播——同内容重复投递不再产生渲染。读 liveState 而不是 this.state
+		// （preact 的排队增量在 __s 里，见文件头 liveState 注释）。
+		var cur = liveState(this);
+		if (cur.totalTime === next.totalTime && cur.elapsed === next.elapsed &&
+			cur.playerProgress === next.playerProgress &&
+			(next.songId === undefined || cur.songId === next.songId)) {
+			return;
+		}
 		// 正在拖动时不覆盖本地预览
 		if (!this.drag) this.setState(next);
 		else this.setState({totalTime: totalTime, songId: next.songId, playerProgress: percent});
@@ -798,6 +852,12 @@ export class PlayerPlayToggleButton extends Component {
 	}
 	if(mpds.queueLength > 0 )
 		enabled = true
+	// C-10 等值守卫：playing/paused/enabled 三个标量与现 state 全等 ⇒ 这条广播没有任何可显示的
+	// 变化（mpd 每秒推一条 state，播放态不变时这里是纯白渲染），直接返回不 setState。
+	// 读 liveState（preact 的排队增量在 __s 里，见文件头注释），不读 this.state。
+	var cur = liveState(this);
+	if (cur.playing === playing && cur.paused === paused && cur.enabled === enabled)
+		return;
 	this.setState({paused: paused, playing: playing, enabled: enabled});
 	}
 
@@ -862,6 +922,9 @@ export class PlayerStopButton extends Component {
 		var enabled = true;
 		if(mpds.state == 1) //stop
 			enabled = false
+		// C-10 等值守卫：enabled 是标量，与现 state 等值就吞掉这条每秒一次的广播。
+		if (liveState(this).enabled === enabled)
+			return;
 		this.setState({enabled: enabled});
 	}	
 
@@ -918,6 +981,9 @@ export class PlayerNextButton extends Component {
 		var enabled = false;
 		if(mpds.queueLength > 0)
 			enabled = true
+		// C-10 等值守卫：enabled 是标量，队列长度没变 ⇒ 按钮可用性没变，不 setState。
+		if (liveState(this).enabled === enabled)
+			return;
 		this.setState({enabled: enabled});
 	}	
 
@@ -970,6 +1036,9 @@ export class PlayerPriorButton extends Component {
 		var enabled = false;
 		if(mpds.queueLength > 0)
 			enabled = true
+		// C-10 等值守卫：enabled 是标量，队列长度没变 ⇒ 按钮可用性没变，不 setState。
+		if (liveState(this).enabled === enabled)
+			return;
 		this.setState({enabled: enabled});
 	}		
 
