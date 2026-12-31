@@ -64,9 +64,11 @@ function kugouHeadersJson() {
 	return JSON.stringify({ 'Referer': KG.referer, 'User-Agent': KUWO_USER_AGENT });
 }
 
-/** 网易云搜索注入头（代流经 /api/proxy 发，浏览器不直连） */
+/** 网易云注入头（代流经 /api/proxy 发，浏览器不直连）。
+ * Cookie 必带：2026-12-31 实测同一歌单 URL 无 Cookie 只回前 10 首（trackCount 也报 10），
+ * 带 `os=pc` 回 145 首（四臂对拍见 记录/代码审查-2026-12-31/歌单入队条数-2026-12-31.txt）。 */
 function neteaseHeadersJson() {
-	return JSON.stringify({ 'Referer': NE.referer, 'User-Agent': KUWO_USER_AGENT });
+	return JSON.stringify({ 'Referer': NE.referer, 'User-Agent': KUWO_USER_AGENT, 'Cookie': 'os=pc' });
 }
 
 /* ---------------- 目标 URL 构造（只构造，不发请求） ---------------- */
@@ -210,7 +212,9 @@ function kugouPlaylistSongsTargetUrl(specialId, page, rn) {
 	return kugouEntitySongsTargetUrl('playlist', specialId, page, rn);
 }
 
-/* 网易云歌单详情（2026-12-31 实测：http 200，result.tracks[] + trackCount） */
+/* 网易云歌单详情（2026-12-31 实测：返回条数由 Cookie 决定，与 limit/offset 无关——
+ * 无 Cookie 只回前 10 首且 trackCount 也报 10；带 `Cookie: os=pc` 同一 URL 回 145 首/410316 字节；
+ * `limit=1` 配 Cookie 仍回 145 ⇒ 参数无效，故 URL 保持不带 limit）。 */
 function neteasePlaylistDetailTargetUrl(id) {
 	return NETEASE_HTTP_HOST + NETEASE_PLAYLIST_DETAIL_PATH + '?id=' +
 		encodeURIComponent(String(id == null ? '' : id));

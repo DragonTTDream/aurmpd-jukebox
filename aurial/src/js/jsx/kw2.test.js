@@ -100,6 +100,15 @@ step('wy-entity-urls',
 	kw.neteasePlaylistDetailTargetUrl(6792103822) === 'http://music.163.com/api/playlist/detail?id=6792103822' &&
 	kw.neteaseArtistSongsTargetUrl('周杰伦', 2, 20) === kw.neteaseSearchTargetUrl('周杰伦', 20, 20, 'music') &&
 	kw.neteaseAlbumSongsTargetUrl('魔杰座', '周杰伦', 1, 20) === kw.neteaseSearchTargetUrl('魔杰座 周杰伦', 0, 20, 'music'));
+/* 网易云注入头必须带 Cookie=os=pc（无 Cookie 时平台只回前 10 首，实测见
+ * 记录/代码审查-2026-12-31/歌单入队条数-2026-12-31.txt 的四臂对拍） */
+step('wy-headers-cookie',
+	(function () {
+		var h = JSON.parse(kw.neteaseHeadersJson());
+		return h.Cookie === 'os=pc' &&
+			String(h.Referer || '').indexOf('music.163.com') >= 0 &&
+			String(h['User-Agent'] || '').length > 0;
+	})());
 
 /* ---------------- 解析器断言 ---------------- */
 

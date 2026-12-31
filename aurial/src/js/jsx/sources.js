@@ -782,6 +782,7 @@ export default class Sources extends Component {
 					jsonTextParser(parseKugouEntitySongsResponse), 50, MAX_ENTITY_SONGS, 'kg')
 					.then(function (res) {
 						var tagged = tag(res.items, res.paidCount, 'kg');
+						tagged.total = res.total;
 						if (tagged.items.length > 0) return tagged;
 						return kgFallback();
 					}, kgFallback);
@@ -795,6 +796,7 @@ export default class Sources extends Component {
 					jsonTextParser(parseNeteasePlaylistSongsResponse), 1000000, MAX_ENTITY_SONGS, 'wy')
 					.then(function (res) {
 						var tagged = tag(res.items, res.paidCount, 'wy');
+						tagged.total = res.total;
 						if (tagged.items.length > 0) return tagged;
 						return fallbackByKeyword(keyword, 'wy');
 					}, function () { return fallbackByKeyword(keyword, 'wy'); });
@@ -855,6 +857,7 @@ export default class Sources extends Component {
 				parsePlaylistSongsResponse, 50, MAX_ENTITY_SONGS, KUWO_SOURCE)
 				.then(function (res) {
 					var tagged = tag(res.items, res.paidCount, KUWO_SOURCE);
+					tagged.total = res.total;
 					if (tagged.items.length > 0 || tagged.paidCount > 0) return tagged;
 					return fallbackByKeyword(keyword, 'kuwo');
 				}, function () { return fallbackByKeyword(keyword, 'kuwo'); });
@@ -876,6 +879,12 @@ export default class Sources extends Component {
 				self.setState({kuwoPlayBusy: '', kuwoError: emptyText});
 				self.logLine(emptyText);
 				return;
+			}
+			/* 取到的条数少于歌单声明的总数 ⇒ 明说（2026-12-31：网易云老接口不带 limit 时
+			 * 只回 10 首且总数也报 10，用户看到"50 首的歌单只进了 10 条"却没有一行提示）。 */
+			var totalKnown = Number(res && res.total);
+			if (isFinite(totalKnown) && totalKnown > songs.length) {
+				self.logLine(t('sources.entityPartial', {got: songs.length, total: totalKnown}));
 			}
 			if (enqueueOnly) {
 				/* 2026-12-31: enqueue ALL resolved songs (the old code cut at
