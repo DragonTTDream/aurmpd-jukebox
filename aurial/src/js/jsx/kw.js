@@ -24,21 +24,28 @@
 /* ---------------- 取证常量（逐字，不许自扩） ---------------- */
 
 /* C-12：路径常量收进常量模块（本地纯常量，CommonJS 引用，零外部包）
- *   API    = 本机点歌台后端端点（aurial/src/js/api.js）
- *   VENDOR = 上游平台路径（aurial/src/js/vendorPaths.js，2026-12-31 拆表） */
+ *   API       = 本机点歌台后端端点（aurial/src/js/api.js）
+ *   C-16（2026-12-31）：上游平台的 host / 路径 / Referer / UA 收进音源注册表
+ *     PROVIDERS = aurial/src/js/jsx/providerRegistry.js（每家平台一条描述符，值只写在那里）
+ *     上游路径表 aurial/src/js/vendorPaths.js 由注册表 import，kw.js 不再直连它。
+ *   加一家平台 = providerRegistry.js 加一条描述符 + vendorPaths.js 加路径，kw.js 不动。 */
 var API = require('../api.js').API;
-var VENDOR = require('../vendorPaths.js').VENDOR;
+var PROVIDERS = require('./providerRegistry.js').PROVIDERS;
 
-var KUWO_HOST = 'https://wapi.kuwo.cn';
-var KUWO_SOURCE = 'kuwo';
-var KUWO_HOMEPAGE = 'https://www.kuwo.cn';
-var KUWO_REFERER = 'https://www.kuwo.cn/';
-// 与 G3 代流的固定 UA 逐字一致（sources.js 的 RELAY_DEFAULT_UA / jukebox-relay.py 常量）
-var KUWO_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
+var KW = PROVIDERS.kuwo;
+var KG = PROVIDERS.kugou;
+var NE = PROVIDERS.netease;
 
-var SEARCH_PATH = '/openapi/v1/www/search/searchMusicBykeyWord';
-var PLAYURL_PATH = VENDOR.KUWO_PLAYURL;
-var LYRIC_PATH = '/openapi/v1/www/lyric/getlyric';
+var KUWO_HOST = KW.hosts.api;
+var KUWO_SOURCE = KW.id;
+var KUWO_HOMEPAGE = KW.homepage;
+var KUWO_REFERER = KW.referer;
+// 与 G3 代流的固定 UA 逐字一致（注册表里唯一的 UA 书写处，逐字未动）
+var KUWO_USER_AGENT = KW.headerUA;
+
+var SEARCH_PATH = KW.paths.search;
+var PLAYURL_PATH = KW.paths.playurl;
+var LYRIC_PATH = KW.paths.lyric;
 
 // 取证未测 rn/pn 上限 ⇒ 本批 rn 固定 20，"下一页"无上限保护（spec §六.1，写进结论）
 var SEARCH_RN = 20;
@@ -54,12 +61,12 @@ function kuwoHeadersJson() {
 
 /** 酷狗搜索注入头（代流经 /api/proxy 发，浏览器不直连；只给平台需的两键） */
 function kugouHeadersJson() {
-	return JSON.stringify({ 'Referer': 'https://www.kugou.com/', 'User-Agent': KUWO_USER_AGENT });
+	return JSON.stringify({ 'Referer': KG.referer, 'User-Agent': KUWO_USER_AGENT });
 }
 
 /** 网易云搜索注入头（代流经 /api/proxy 发，浏览器不直连） */
 function neteaseHeadersJson() {
-	return JSON.stringify({ 'Referer': 'https://music.163.com/', 'User-Agent': KUWO_USER_AGENT });
+	return JSON.stringify({ 'Referer': NE.referer, 'User-Agent': KUWO_USER_AGENT });
 }
 
 /* ---------------- 目标 URL 构造（只构造，不发请求） ---------------- */
@@ -81,8 +88,8 @@ function searchTargetUrl(keyword, pn, rn) {
 
 /* ---------------- 旧版搜索接口（2026-12-30 实测：wapi 搜索对任意 key 只回同一批无关结果） ---------------- */
 
-var SEARCH_OLD_HOST = 'http://search.kuwo.cn';
-var SEARCH_OLD_PATH = '/r.s';
+var SEARCH_OLD_HOST = KW.hosts.search;
+var SEARCH_OLD_PATH = KW.paths.searchOld;
 
 var SEARCH_OLD_TYPES = ['music', 'artist', 'album', 'playlist'];
 
@@ -109,8 +116,8 @@ function searchOldTargetUrl(keyword, pn, rn, ft) {
 
 /* ---------------- 实体歌曲列表目标 URL（2026-12-30 实测：歌手按 artistid、专辑按 albuminfo；歌单 nplserver 实测 PARAM_ERROR 留作尝试，调用方失败走按名搜单曲退路） ---------------- */
 
-var PLAYLIST_HOST = 'http://nplserver.kuwo.cn';
-var PLAYLIST_PATH = '/pl.svc';
+var PLAYLIST_HOST = KW.hosts.playlist;
+var PLAYLIST_PATH = KW.paths.playlist;
 
 /** 歌手歌曲：ft=music&artistid=<id>（实测 artistid=1250 只回该歌手 6 首） */
 function artistSongsTargetUrl(artistId, pn, rn) {
@@ -145,15 +152,15 @@ function playlistSongsTargetUrl(playlistId, pn, rn) {
 
 /* ---------------- 多平台搜索目标 URL（2026-12-30 实测：酷狗 mobilecdn 200、网易云 music.163 200；QQ search 500 没做） ---------------- */
 
-var KUGOU_SEARCH_HOST = 'http://mobilecdn.kugou.com';
-var KUGOU_SEARCH_PATH = VENDOR.KUGOU_SEARCH_PATH;
-var KUGOU_SEARCH_PATHS = VENDOR.KUGOU_SEARCH_PATHS;
-var KUGOU_ENTITY_PATHS = VENDOR.KUGOU_ENTITY_PATHS;
+var KUGOU_SEARCH_HOST = KG.hosts.api;
+var KUGOU_SEARCH_PATH = KG.paths.search;
+var KUGOU_SEARCH_PATHS = KG.paths.searchByType;
+var KUGOU_ENTITY_PATHS = KG.paths.entityByType;
 var KUGOU_ENTITY_ID_KEYS = { artist: 'singerid', album: 'albumid', playlist: 'specialid' };
-var NETEASE_SEARCH_HOST = 'https://music.163.com';
-var NETEASE_SEARCH_PATH = VENDOR.NETEASE_SEARCH_PATH;
-var NETEASE_HTTP_HOST = 'http://music.163.com';
-var NETEASE_PLAYLIST_DETAIL_PATH = VENDOR.NETEASE_PLAYLIST_DETAIL_PATH;
+var NETEASE_SEARCH_HOST = NE.hosts.https;
+var NETEASE_SEARCH_PATH = NE.paths.search;
+var NETEASE_HTTP_HOST = NE.hosts.http;
+var NETEASE_PLAYLIST_DETAIL_PATH = NE.paths.playlistDetail;
 var NETEASE_SEARCH_TYPES = { music: 1, artist: 100, album: 10, playlist: 1000 };
 
 /** 酷狗搜索 URL（page 从 1 起；ft 缺省 music，与旧行为逐字同形） */

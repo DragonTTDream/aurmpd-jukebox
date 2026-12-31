@@ -173,12 +173,16 @@ step('kw-source-has-no-localStorage',
 	'localStorage hits=' + (srcText.match(/localStorage/g) || []).length);
 
 /* 13. kw.js 源码不含直连 wapi.kuwo.cn 的 fetch（只允许经代流包装的构造）
- *     C-12（2026-12-31）：路径字面量搬进常量模块后，kw.js 多了两条**本地纯常量**引用：
- *       require('../api.js')（本机端点表）与 require('../vendorPaths.js')（上游平台路径表，同日拆出）。
- *     原「源码不含 require(」⇒「源码里的 require 只许是这两条本地常量模块」。
- *     意图不变：不发网络、不引任何外部包与 node 核心模块（白名单写死两条，不放开成通配）。 */
+ *     C-12（2026-12-31）：路径字面量搬进常量模块后，kw.js 多了**本地纯常量**引用。
+ *     C-16（2026-12-31）：上游 host/路径/Referer/UA 收进音源注册表 providerRegistry.js
+ *       （注册表自己去引用 vendorPaths.js，kw.js 不再直连上游路径表）。
+ *     原「源码不含 require(」⇒「源码里的 require 只许是下面逐字列出的两条」：
+ *       kw.js 第 32-33 行的实际引用 = require('../api.js') + require('./providerRegistry.js')。
+ *     白名单**按 kw.js 现实引用逐字写死两条**（不放开成通配，也不留 kw.js 已不再引用的旧条目：
+ *       留旧条目＝断言放宽，将来谁把上游路径表直连回来这条断言就抓不到 ⇒ 2026-12-31 主会话拍板收紧）。
+ *     意图不变：不发网络、不引任何外部包与 node 核心模块。 */
 var requireSites = srcText.match(/require\([^)]*\)/g) || [];
-var LOCAL_CONST_MODULES = ["require('../api.js')", "require('../vendorPaths.js')"];
+var LOCAL_CONST_MODULES = ["require('../api.js')", "require('./providerRegistry.js')"];
 var foreignRequires = requireSites.filter(function (r) { return LOCAL_CONST_MODULES.indexOf(r) < 0; });
 step('kw-source-has-no-direct-wapi-fetch',
 	srcText.indexOf('fetch(') < 0 && srcText.indexOf('fetch (') < 0 &&
