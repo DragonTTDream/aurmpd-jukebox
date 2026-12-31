@@ -44,7 +44,6 @@
     X(MPD_API_GET_QUEUE) \
     X(MPD_API_GET_BROWSE) \
     X(MPD_API_GET_MPDHOST) \
-    X(MPD_API_GET_DIRBLEAPITOKEN) \
     X(MPD_API_ADD_TRACK) \
     X(MPD_API_ADD_PLAY_TRACK) \
     X(MPD_API_ADD_PLAYLIST) \
@@ -119,8 +118,6 @@ extern struct t_mpd mpd;
 static inline int mpd_conn_ready(void) {
     return mpd.conn != NULL && mpd.conn_state == MPD_CONNECTED;
 }
-
-extern char dirble_api_token[28];
 
 /* 2026-12-30: helpers shared with C++ units (queue snapshot / uri encode). */
 #ifdef __cplusplus

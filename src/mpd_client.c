@@ -132,7 +132,6 @@ void mpd_lock(void)   { pthread_mutex_lock(&mpd_mutex); }
 void mpd_unlock(void) { pthread_mutex_unlock(&mpd_mutex); }
 #endif
 
-char dirble_api_token[28];
 struct t_mpd mpd;
 
 /* ------------------------------------------------------------------
@@ -690,7 +689,6 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
 
     if((mpd.conn == NULL || mpd.conn_state != MPD_CONNECTED) && cmd_id != MPD_API_SET_MPDHOST &&
         cmd_id != MPD_API_GET_MPDHOST && cmd_id != MPD_API_SET_MPDPASS &&
-        cmd_id != MPD_API_GET_DIRBLEAPITOKEN &&
         cmd_id != MPD_API_GET_AUTOSTART && cmd_id != MPD_API_SET_AUTOSTART &&
         cmd_id != MPD_API_GET_AUDIO_DEVICES && cmd_id != MPD_API_SET_AUDIO_DEVICE) {
         mpd_unlock();
@@ -1092,10 +1090,6 @@ out_host_change:
             n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"mpdhost\", \"data\": "
                 "{\"host\" : \"%s\", \"port\": \"%d\", \"passwort_set\": %s}"
                 "}", mpd.host, mpd.port, mpd.password ? "true" : "false");
-            break;
-        case MPD_API_GET_DIRBLEAPITOKEN:
-            n = snprintf(mpd.buf, MAX_SIZE, "{\"type\":\"dirbleapitoken\", \""
-                "data\": \"%s\"}", dirble_api_token);
             break;
         case MPD_API_SET_MPDPASS:
             p_charbuf = strdup(wm->data.buf);
