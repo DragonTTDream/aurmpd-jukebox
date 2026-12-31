@@ -6,6 +6,7 @@ import {sendCommand} from '../mpdws'
 import {SecondsToTime,UniqueID} from '../util'
 import {Messages} from './app'
 import {t} from '../i18n'
+import {EVENTS} from '../wsProtocol.js'
 
 export default class PlaylistManager extends Component {
 
@@ -436,7 +437,7 @@ export class LocalPlaylistManager extends Component {
 		var response = event.data;
 		if (response == null) return;
 
-		if (response.type === "playlists") {
+		if (response.type === EVENTS.PLAYLISTS) {
 			var playlists = response.data || [];
 			var selected = this.state.selected;
 			// 选中的歌单已被删除/重命名时清空选择，避免后续命令作用于不存在的歌单
@@ -445,7 +446,7 @@ export class LocalPlaylistManager extends Component {
 			} else {
 				this.setState({playlists: playlists});
 			}
-		} else if (response.type === "playlist") {
+		} else if (response.type === EVENTS.PLAYLIST) {
 			this.setState({playlist: response.data || null});
 		} else if (response.type === "error") {
 			Messages.message(this.props.events, t('playlist.mpdError', {error: response.data || t('playlist.unknownError')}), "error", "warning sign");
@@ -453,12 +454,12 @@ export class LocalPlaylistManager extends Component {
 	}
 
 	refresh() {
-		sendCommand("MPD_API_GET_PLAYLISTS");
+		sendCommand(EVENTS.MPD_API_GET_PLAYLISTS);
 	}
 
 	selectPlaylist(name) {
 		this.setState({selected: name});
-		sendCommand("MPD_API_GET_PLAYLIST_SONGS," + name);
+		sendCommand(EVENTS.MPD_API_GET_PLAYLIST_SONGS + "," + name);
 	}
 
 	saveQueue() {
@@ -471,7 +472,7 @@ export class LocalPlaylistManager extends Component {
 				return;
 			}
 
-			sendCommand("MPD_API_SAVE_QUEUE," + name);
+			sendCommand(EVENTS.MPD_API_SAVE_QUEUE + "," + name);
 			Messages.message(this.props.events, t('playlist.saving', {name: name}), "info", "save");
 		}.bind(this));
 	}
@@ -480,7 +481,7 @@ export class LocalPlaylistManager extends Component {
 		var name = this.state.selected;
 		if (!name) return;
 
-		sendCommand("MPD_API_ADD_PLAYLIST," + name);
+		sendCommand(EVENTS.MPD_API_ADD_PLAYLIST + "," + name);
 		Messages.message(this.props.events, t('playlist.loading', {name: name}), "info", "play");
 	}
 
@@ -491,7 +492,7 @@ export class LocalPlaylistManager extends Component {
 		this.deleter.show(function(approved) {
 			if (!approved) return;
 
-			sendCommand("MPD_API_RM_PLAYLIST," + name);
+			sendCommand(EVENTS.MPD_API_RM_PLAYLIST + "," + name);
 		}.bind(this));
 	}
 

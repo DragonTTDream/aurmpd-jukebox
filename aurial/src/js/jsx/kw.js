@@ -23,8 +23,11 @@
 
 /* ---------------- 取证常量（逐字，不许自扩） ---------------- */
 
-/* C-12：路径常量收进 api.js（本地纯常量模块，CommonJS 引用，零外部包） */
-var API = require('../api').API;
+/* C-12：路径常量收进常量模块（本地纯常量，CommonJS 引用，零外部包）
+ *   API    = 本机点歌台后端端点（aurial/src/js/api.js）
+ *   VENDOR = 上游平台路径（aurial/src/js/vendorPaths.js，2026-12-31 拆表） */
+var API = require('../api.js').API;
+var VENDOR = require('../vendorPaths.js').VENDOR;
 
 var KUWO_HOST = 'https://wapi.kuwo.cn';
 var KUWO_SOURCE = 'kuwo';
@@ -34,7 +37,7 @@ var KUWO_REFERER = 'https://www.kuwo.cn/';
 var KUWO_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
 
 var SEARCH_PATH = '/openapi/v1/www/search/searchMusicBykeyWord';
-var PLAYURL_PATH = API.KUWO_PLAYURL;
+var PLAYURL_PATH = VENDOR.KUWO_PLAYURL;
 var LYRIC_PATH = '/openapi/v1/www/lyric/getlyric';
 
 // 取证未测 rn/pn 上限 ⇒ 本批 rn 固定 20，"下一页"无上限保护（spec §六.1，写进结论）
@@ -143,14 +146,14 @@ function playlistSongsTargetUrl(playlistId, pn, rn) {
 /* ---------------- 多平台搜索目标 URL（2026-12-30 实测：酷狗 mobilecdn 200、网易云 music.163 200；QQ search 500 没做） ---------------- */
 
 var KUGOU_SEARCH_HOST = 'http://mobilecdn.kugou.com';
-var KUGOU_SEARCH_PATH = API.KUGOU_SEARCH_PATH;
-var KUGOU_SEARCH_PATHS = API.KUGOU_SEARCH_PATHS;
-var KUGOU_ENTITY_PATHS = API.KUGOU_ENTITY_PATHS;
+var KUGOU_SEARCH_PATH = VENDOR.KUGOU_SEARCH_PATH;
+var KUGOU_SEARCH_PATHS = VENDOR.KUGOU_SEARCH_PATHS;
+var KUGOU_ENTITY_PATHS = VENDOR.KUGOU_ENTITY_PATHS;
 var KUGOU_ENTITY_ID_KEYS = { artist: 'singerid', album: 'albumid', playlist: 'specialid' };
 var NETEASE_SEARCH_HOST = 'https://music.163.com';
-var NETEASE_SEARCH_PATH = API.NETEASE_SEARCH_PATH;
+var NETEASE_SEARCH_PATH = VENDOR.NETEASE_SEARCH_PATH;
 var NETEASE_HTTP_HOST = 'http://music.163.com';
-var NETEASE_PLAYLIST_DETAIL_PATH = API.NETEASE_PLAYLIST_DETAIL_PATH;
+var NETEASE_PLAYLIST_DETAIL_PATH = VENDOR.NETEASE_PLAYLIST_DETAIL_PATH;
 var NETEASE_SEARCH_TYPES = { music: 1, artist: 100, album: 10, playlist: 1000 };
 
 /** 酷狗搜索 URL（page 从 1 起；ft 缺省 music，与旧行为逐字同形） */

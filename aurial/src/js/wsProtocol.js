@@ -1,0 +1,62 @@
+/*
+ * WS 协议词汇常量表（C-14，2026-12-31）。
+ *
+ * 只收两类**会上线的字符串**，逐字节等于它替换掉的裸串 ⇒ 运行期发出去/比对的字符串不变：
+ *   - WS-type：后端广播 JSON 里的 type 值。取证 src/mpd_client.c（拼 JSON 的
+ *     "{\"type\":\"...\"}"：state :1448 / update_queue :1197 / song_change :1541 /
+ *     playlists :1720 / playlist :1765）、src/audio_devices.c:44-45（audio_devices）、
+ *     src/mpd_client.c:268（autostart）。
+ *   - WS-cmd：前端发给后端的命令名。取证 src/mpd_client.h:42-81（X-macro 命令名表，
+ *     GEN_STR 把宏名原样变成字符串）+ src/mpd_client.c:647-666（mpd_cmd_strs 前缀匹配）。
+ *
+ * 不收（判据见 plans/review-cards-2026-12-31.md 的 C-14 分类）：与协议无关的 UI 标识
+ * （tab 名 'search'/'sources'/'favorites'/'queue'、data-ui6 属性、React key、`<input name>`）、
+ * 事件总线内部名（'mpdstatus'/'mpdMessage'/'playerEnqueue'…… 后端 grep 0 命中，从不上线）、
+ * 以及同词两义无法分离的串（'error' 既做 WS type 又做消息严重级；'lyric'/'musicUrl'/'pic'
+ * 是 lxhost.js↔sources.js 的桥内动作名，后端 0 命中）。
+ *
+ * 为什么单独一个文件（不塞进 events.js）：`aurial/src/js/events.js` 是上游原样的
+ * 发布/订阅总线（`export default class Events`），协议词汇与总线是两回事，
+ * 分文件后加命令名只动本表、不动总线（2026-12-31 主会话拍板）。
+ *
+ * 写法（与 api.js / vendorPaths.js 同）：ES module export，babel（webpack loader，
+ * presets es2015 + stage-0）编译成 CommonJS；node >= 22 可直接 require() 本文件
+ * （ESM 语法检测，测试靠这点）⇒ 无顶层 await、无 node 内置模块；运行时语法 ES5 only
+ * （产物在 node:12 容器构建）：禁 `?.`、`??`、`Object.fromEntries`、`replaceAll`、
+ * 模板字符串、箭头函数。
+ */
+
+export const EVENTS = {
+	/* ---- WS-type：后端广播的 type 值 ---- */
+	STATE: 'state',
+	UPDATE_QUEUE: 'update_queue',
+	SONG_CHANGE: 'song_change',
+	PLAYLISTS: 'playlists',
+	PLAYLIST: 'playlist',
+	AUDIO_DEVICES: 'audio_devices',
+	AUTOSTART: 'autostart',
+
+	/* ---- WS-cmd：前端发给后端的命令名（逐字节 = mpd_cmd_strs 里的宏名）---- */
+	MPD_API_GET_PLAYLISTS: 'MPD_API_GET_PLAYLISTS',
+	MPD_API_GET_PLAYLIST_SONGS: 'MPD_API_GET_PLAYLIST_SONGS',
+	MPD_API_SAVE_QUEUE: 'MPD_API_SAVE_QUEUE',
+	MPD_API_ADD_PLAYLIST: 'MPD_API_ADD_PLAYLIST',
+	MPD_API_RM_PLAYLIST: 'MPD_API_RM_PLAYLIST',
+	MPD_API_UPDATE_DB: 'MPD_API_UPDATE_DB',
+	MPD_API_GET_AUTOSTART: 'MPD_API_GET_AUTOSTART',
+	MPD_API_SET_AUTOSTART: 'MPD_API_SET_AUTOSTART',
+	MPD_API_GET_AUDIO_DEVICES: 'MPD_API_GET_AUDIO_DEVICES',
+	MPD_API_SET_AUDIO_DEVICE: 'MPD_API_SET_AUDIO_DEVICE',
+	MPD_API_PLAY_TRACK: 'MPD_API_PLAY_TRACK',
+	MPD_API_SET_NEXT: 'MPD_API_SET_NEXT',
+	MPD_API_SET_PREV: 'MPD_API_SET_PREV',
+	MPD_API_SET_PLAY: 'MPD_API_SET_PLAY',
+	MPD_API_SET_PAUSE: 'MPD_API_SET_PAUSE',
+	MPD_API_SET_STOP: 'MPD_API_SET_STOP',
+	MPD_API_SET_VOLUME: 'MPD_API_SET_VOLUME',
+	MPD_API_SET_SEEK: 'MPD_API_SET_SEEK',
+	MPD_API_TOGGLE_RANDOM: 'MPD_API_TOGGLE_RANDOM',
+	MPD_API_TOGGLE_REPEAT: 'MPD_API_TOGGLE_REPEAT',
+	MPD_API_TOGGLE_SINGLE: 'MPD_API_TOGGLE_SINGLE',
+	MPD_API_TOGGLE_CONSUME: 'MPD_API_TOGGLE_CONSUME'
+};

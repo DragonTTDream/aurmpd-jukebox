@@ -5,6 +5,7 @@ import {CoverArt} from './common'
 import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton, PlayerPriorButton, PlayerPlayToggleButton, PlayerNextButton} from './player'
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
 import {API} from '../api.js'
+import {EVENTS} from '../wsProtocol.js'
 
 const fetch = require('node-fetch');
 
@@ -598,9 +599,9 @@ export default class NowPlaying extends Component {
 				<div className="ui6-np-modes" data-ui6="np-modes">
 					<span className="ui6-np-mode"><PlayerStopButton key="stop" events={this.props.events} /><span className="ui6-np-mode-label">{t('npMode.stop')}</span></span>
 					<span className="ui6-np-mode"><PlayerShuffleButton key="shuffle" events={this.props.events} /><span className="ui6-np-mode-label">{t('npMode.random')}</span></span>
-					<span className="ui6-np-mode"><PlayerModeButton key="repeat" events={this.props.events} command="MPD_API_TOGGLE_REPEAT" param="repeat" icon="repeat" title={t('player.repeatQueue')} /><span className="ui6-np-mode-label">{t('npMode.repeat')}</span></span>
-					<span className="ui6-np-mode"><PlayerModeButton key="single" events={this.props.events} command="MPD_API_TOGGLE_SINGLE" param="single" icon="record" title={t('player.repeatSingle')} /><span className="ui6-np-mode-label">{t('npMode.single')}</span></span>
-					<span className="ui6-np-mode"><PlayerModeButton key="consume" events={this.props.events} command="MPD_API_TOGGLE_CONSUME" param="consume" icon="eraser" title={t('player.consume')} /><span className="ui6-np-mode-label">{t('npMode.consume')}</span></span>
+					<span className="ui6-np-mode"><PlayerModeButton key="repeat" events={this.props.events} command={EVENTS.MPD_API_TOGGLE_REPEAT} param="repeat" icon="repeat" title={t('player.repeatQueue')} /><span className="ui6-np-mode-label">{t('npMode.repeat')}</span></span>
+					<span className="ui6-np-mode"><PlayerModeButton key="single" events={this.props.events} command={EVENTS.MPD_API_TOGGLE_SINGLE} param="single" icon="record" title={t('player.repeatSingle')} /><span className="ui6-np-mode-label">{t('npMode.single')}</span></span>
+					<span className="ui6-np-mode"><PlayerModeButton key="consume" events={this.props.events} command={EVENTS.MPD_API_TOGGLE_CONSUME} param="consume" icon="eraser" title={t('player.consume')} /><span className="ui6-np-mode-label">{t('npMode.consume')}</span></span>
 				</div>
 			</div>
 		);

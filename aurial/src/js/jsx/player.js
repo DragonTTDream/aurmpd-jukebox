@@ -7,6 +7,7 @@ import {t, getLanguage, setLanguage} from '../i18n'
 import {APP_VERSION, UPSTREAM_NAME} from '../version'
 import {queueCacheRequest} from './queueCacheStore'
 import {API} from '../api.js'
+import {EVENTS} from '../wsProtocol.js'
 
 
 // socket 与带队列的发送函数统一在 ../mpdws 中管理（连上之前会排队，不会抛异常）
@@ -103,16 +104,16 @@ export default class Player extends Component {
 				console.error("JSON解析失败:", error);
 			}
 			if (mpdrespond == null) return;
-			if (mpdrespond.type == 'state'){
+			if (mpdrespond.type == EVENTS.STATE){
 				this.props.events.publish({event: "mpdstatus",data:mpdrespond.data});
 				// C-10 白渲染：顶栏 render() 一个字段都不读 mpdstate，唯一的消费方是本类 togglePlay()
 				// （命令式读 this.state，不参与渲染）。每 tick 走 setState 等于把整条顶栏白渲染一遍，
 				// 所以这里**只写值、不排队渲染**：preact 的 this.state 就是普通对象，直接赋值不触发 render。
 				this.state.mpdstate = mpdrespond;
-			}else if(mpdrespond.type == 'update_queue'){
+			}else if(mpdrespond.type == EVENTS.UPDATE_QUEUE){
 				console.log('queue'+JSON.stringify(mpdrespond.data));
 				this.props.events.publish({event: "playerEnqueued"});
-			}else if(mpdrespond.type =='song_change'){
+			}else if(mpdrespond.type ==EVENTS.SONG_CHANGE){
 				//暂时没用，因为在只启动浏览器情况下不会触发song_change，当前播放队列就无法显示,而是通过tracklist记录播放歌曲id，发送songchange来实现改变歌曲
 			}else{
 				//其余消息(playlists/playlist/error等)通过事件总线广播，供本地歌单等组件消费
@@ -174,18 +175,18 @@ export default class Player extends Component {
 				break;
 			case "playerVolume": this.volume(event.data); break;
 			case "songchange":this.setState({playing:event.data});break;
-			case "playtrack":sendCommand('MPD_API_PLAY_TRACK,' + event.data.queue_sid); break;
+			case "playtrack":sendCommand(EVENTS.MPD_API_PLAY_TRACK + ',' + event.data.queue_sid); break;
 			case "browserSelected": this.setState({album: event.data.tracks}); break;
 			case "lxOnlineMeta": this.setState({source: String((event.data && event.data.source) || '')}); break;
 		}
 	}
 
 	next() {
-		sendCommand('MPD_API_SET_NEXT');
+		sendCommand(EVENTS.MPD_API_SET_NEXT);
 	}
 
 	previous() {
-		sendCommand('MPD_API_SET_PREV');
+		sendCommand(EVENTS.MPD_API_SET_PREV);
 	}
 
 	nextTrack() {
@@ -222,13 +223,13 @@ export default class Player extends Component {
 	togglePlay() {
 		// mpdstate 在首条 state 广播到达前是 null，直接取 .data 会抛异常导致按钮失灵
 		if (this.state.mpdstate && this.state.mpdstate.data && this.state.mpdstate.data.state == 2)
-			sendCommand('MPD_API_SET_PAUSE');
+			sendCommand(EVENTS.MPD_API_SET_PAUSE);
 		else
-			sendCommand('MPD_API_SET_PLAY');
+			sendCommand(EVENTS.MPD_API_SET_PLAY);
 	}
 
 	stop() {
-		sendCommand('MPD_API_SET_STOP');
+		sendCommand(EVENTS.MPD_API_SET_STOP);
 	}
 
 	volume(volume) {
@@ -238,7 +239,7 @@ export default class Player extends Component {
 			volume = 100;
 		if(volume <= 1)
 			volume = 0;
-		sendCommand('MPD_API_SET_VOLUME,'+Math.floor(volume).toString()+' ')
+		sendCommand(EVENTS.MPD_API_SET_VOLUME+','+Math.floor(volume).toString()+' ')
 	}
 
 	enqueue(action, tracks) {
@@ -695,7 +696,7 @@ class PlayerProgress extends Component {
 			return;
 		}
 		// 只提交一次 seek
-		sendCommand('MPD_API_SET_SEEK,' + this.state.songId + ',' + pos);
+		sendCommand(EVENTS.MPD_API_SET_SEEK + ',' + this.state.songId + ',' + pos);
 		this.setState({dragging: false, preview: null, elapsed: pos, playerProgress: ratio * 100});
 	}
 
@@ -1097,9 +1098,9 @@ export class PlayerShuffleButton extends Component {
 
 	onClick() {
 		if(this.state.shuffle == false)
-			sendCommand("MPD_API_TOGGLE_RANDOM,1");
+			sendCommand(EVENTS.MPD_API_TOGGLE_RANDOM + ',1');
 		else
-			sendCommand("MPD_API_TOGGLE_RANDOM,0");
+			sendCommand(EVENTS.MPD_API_TOGGLE_RANDOM + ',0');
 	}
 
 	render() {

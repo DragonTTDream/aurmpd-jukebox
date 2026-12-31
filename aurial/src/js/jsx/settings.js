@@ -12,8 +12,9 @@ import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
 // 端口设置卡：保存端口（服务端 .mpd/aurmpd-settings.json，写入 + 重启生效）
 import {fetchPort, savePort, validatePort, PORT_DEFAULT} from './settingsStore'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
-// 自动启停开关通过它接收 {"type":"autostart", ...} 回包
+// 自动启停开关通过它接收 type=autostart 的回包（WS 协议词汇常量表见 ../wsProtocol.js）
 import {sendCommand} from '../mpdws'
+import {EVENTS} from '../wsProtocol.js'
 
 const TEST_UNTESTED = 0;
 const TEST_BUSY = 1;
@@ -124,18 +125,18 @@ export default class Settings extends Component {
 	}
 
 	queryAutostart() {
-		sendCommand('MPD_API_GET_AUTOSTART');
+		sendCommand(EVENTS.MPD_API_GET_AUTOSTART);
 	}
 
 	receive(event) {
 		if (event.event == "mpdMessage") this.mpdMessage(event.data);
 	}
 
-	// 服务端回包：{"type":"autostart","data":{"supported":bool,"enabled":bool}}
-	//            {"type":"audio_devices","data":{...}}
+	// 服务端回包：type=autostart，data:{supported,enabled}
+	//            type=audio_devices，data:{...}
 	mpdMessage(msg) {
 		if (!msg) return;
-		if (msg.type == 'autostart' && msg.data) {
+		if (msg.type == EVENTS.AUTOSTART && msg.data) {
 			this.clearAutostartTimer();
 			// 以服务端回包校正 UI（SET 之后也走这里）
 			this.setState({
@@ -143,7 +144,7 @@ export default class Settings extends Component {
 				autostartEnabled: !!msg.data.enabled,
 				autostartPending: false
 			});
-		} else if (msg.type == 'audio_devices' && msg.data) {
+		} else if (msg.type == EVENTS.AUDIO_DEVICES && msg.data) {
 			this.audioMessage(msg.data);
 		} else if (msg.type == 'error' && this.state.audioPending) {
 			// 应用失败：回显服务端给的原因，不静默
@@ -169,7 +170,7 @@ export default class Settings extends Component {
 	}
 
 	queryAudioDevices() {
-		sendCommand('MPD_API_GET_AUDIO_DEVICES');
+		sendCommand(EVENTS.MPD_API_GET_AUDIO_DEVICES);
 	}
 
 	changeAudioDevice(e) {
@@ -186,7 +187,7 @@ export default class Settings extends Component {
 		if (!this.state.audioCanSet || this.state.audioPending) return;
 
 		this.setState({audioPending: true});
-		sendCommand('MPD_API_SET_AUDIO_DEVICE,' + this.state.audioCurrent);
+		sendCommand(EVENTS.MPD_API_SET_AUDIO_DEVICE + ',' + this.state.audioCurrent);
 
 		// 没有回包/失败时不静默：给可见提示
 		this.clearAudioTimer();
@@ -197,7 +198,7 @@ export default class Settings extends Component {
 		}.bind(this), 20000);
 	}
 
-	// 服务端回包：{"type":"audio_devices","data":{supported,current,canSet,devices[]}}
+	// 服务端回包：type=audio_devices，data:{supported,current,canSet,devices[]}
 	audioMessage(data) {
 		var devices = Array.isArray(data.devices) ? data.devices : [];
 		var current = data.current || '';
@@ -226,7 +227,7 @@ export default class Settings extends Component {
 		var next = e.target.checked;
 		// 先按点击结果显示，等服务端回包再校正
 		this.setState({autostartEnabled: next, autostartPending: true});
-		sendCommand('MPD_API_SET_AUTOSTART,' + (next ? 1 : 0));
+		sendCommand(EVENTS.MPD_API_SET_AUTOSTART + ',' + (next ? 1 : 0));
 
 		// 没有回包/失败时不静默：给可见提示并回到原值
 		this.clearAutostartTimer();

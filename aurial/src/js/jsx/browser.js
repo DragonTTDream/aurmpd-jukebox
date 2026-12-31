@@ -5,6 +5,7 @@ import {Messages} from './app'
 import {sendCommand} from '../mpdws'
 import {getLanguage, t} from '../i18n'
 import {API} from '../api.js'
+import {EVENTS} from '../wsProtocol.js'
 
 // i18n 词条存在就用它，否则回退到内置文案（避免为两句话改字典，也避免键缺失时显示裸键名）
 function tOr(key, fallback) {
@@ -645,7 +646,7 @@ export class Library extends Component {
 	// 触发 mpd 全量曲库扫描（MPD_API_UPDATE_DB）。换过 mpd.conf / music_directory 后用它。
 	scanLibrary(e) {
 		if (e && e.stopPropagation) e.stopPropagation();
-		sendCommand("MPD_API_UPDATE_DB");
+		sendCommand(EVENTS.MPD_API_UPDATE_DB);
 		Messages.message(this.props.events, t('browser.scanRequested'), "info", "info");
 	}
 

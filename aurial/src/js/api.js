@@ -3,9 +3,11 @@
  *
  * Single source of truth for every /api/... string the UI sends or matches.
  * Hard rule: each value below is byte-identical to the literal it replaced, so
- * the URL that reaches the server is unchanged. The server side of the same
- * list is src/api_paths.h (C-11); vendor paths (kuwo / kugou / netease) are
- * listed here too because they were plain path literals inside kw.js.
+ *  the URL that reaches the server is unchanged. The server side of the same
+ *  list is src/api_paths.h (C-11).
+ *
+ *  边界（2026-12-31 用户要求「本机接口与外部平台分开」）：本表**只放本机点歌台后端端点**。
+ *  外部音乐平台（酷我/酷狗/网易）的路径在同级 `vendorPaths.js`，只被 `jsx/kw.js` 用。
  *
  * Shape (same style as kw.js / entityQueue.js / i18n.js):
  *   - ES module exports: babel (webpack loader, presets es2015 + stage-0)
@@ -38,24 +40,9 @@ export const API = {
 	DOWNLOAD_STATUS: '/api/download/status',
 	PROXY: '/api/proxy',
 	STREAM: '/api/stream',                    /* 代流的兼容别名（与 PROXY 同语义） */
-	SETTINGS_PORT: '/api/settings/port',
+	SETTINGS_PORT: '/api/settings/port'
 
-	/* ---- 上游平台路径（kw.js 取证常量，不是本机端点）---- */
-	KUWO_PLAYURL: '/api/v1/www/music/playUrl',
-	KUGOU_SEARCH_PATH: '/api/v3/search/song',
-	KUGOU_SEARCH_PATHS: {
-		music: '/api/v3/search/song',
-		artist: '/api/v3/search/singer',
-		album: '/api/v3/search/album',
-		playlist: '/api/v3/search/special'
-	},
-	KUGOU_ENTITY_PATHS: {
-		artist: '/api/v3/singer/song',
-		album: '/api/v3/album/song',
-		playlist: '/api/v3/special/song'
-	},
-	NETEASE_SEARCH_PATH: '/api/search/get/web',
-	NETEASE_PLAYLIST_DETAIL_PATH: '/api/playlist/detail'
+	/* 上游平台路径不在本表：见同级 vendorPaths.js（只被 jsx/kw.js 用） */
 };
 
 /*

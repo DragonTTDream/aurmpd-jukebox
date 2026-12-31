@@ -1,6 +1,7 @@
 import { h, Component } from 'preact';
 import {UPSTREAM_URL, UPSTREAM_LABEL, UPSTREAM_NAME, REPO_URL, REPO_LABEL, REPO_NAME, APP_VERSION} from '../version'
 import Events from '../events'
+import {EVENTS} from '../wsProtocol.js'
 import PlayerExtras from '../playerextra'
 import Player, {PlaybackBar} from './player'
 import Selection from './selection'
@@ -504,7 +505,7 @@ class FavoritesView extends Component {
 * 数据来源全部现成：
 *   - 音量当前值：mpd status 广播的 volume（0..100 整数）；改音量只发既成事件 "playerVolume"
 *     （换算在 player.js 的 volume()：*100 后 MPD_API_SET_VOLUME，本卡片不碰命令格式）。
-*   - 输出设备：服务端回包 {"type":"audio_devices", data:{current,devices[]}}，经 "mpdMessage" 转发。
+*   - 输出设备：服务端回包 type=audio_devices，data:{current,devices[]}，经事件总线 mpdMessage 转发。
 */
 class OutputStatus extends Component {
 	state = {
@@ -554,7 +555,7 @@ class OutputStatus extends Component {
 				this.setState({volume: event.data});
 				break;
 			case "mpdMessage":
-				if (event.data && event.data.type === 'audio_devices' && event.data.data) {
+				if (event.data && event.data.type === EVENTS.AUDIO_DEVICES && event.data.data) {
 					var d = event.data.data;
 					var list = Array.isArray(d.devices) ? d.devices : [];
 					var cur = null;
