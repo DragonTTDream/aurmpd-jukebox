@@ -1,0 +1,3 @@
+/w/build-gate/CMakeFiles/aurmpd.dir
+/w/build-gate/CMakeFiles/edit_cache.dir
+/w/build-gate/CMakeFiles/rebuild_cache.dir
