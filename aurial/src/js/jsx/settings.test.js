@@ -8,6 +8,8 @@
  *   1 settingsStore 请求形状：GET 的 URL/方法；POST 的 URL/方法/头/body 逐字 {"port":8600}
  *   2 校验规则 validatePort：1023 / 65536 / 6600 / "86xx" / 空串 ⇒ 拒绝；1024 / 8600 / 65535 ⇒ 通过
  *   3 i18n 键成对：从 i18n.js 源码切出 en 与 zhCN 两块，本次新增的每个键两边都必须在
+ *   3b B1/B4（出声设备开关 + 交叉淡变开关）新增的 11 个键同样成对，且每个键都被 settings.js 引用
+ *   3c wsProtocol.js 里三条命令名与两个 WS 事件名逐字节存在（名字取证 mpd_client.h:68,69,73 与 mpd_client.c:1495）
  *   4 源码不变式：app.js 不再有写死的 `const JUKEBOX_PORT = 8600`（只许带注释的回退常量出现一次）；
  *      app.js 那一行用 this.state.port；settings.js 引用 restart-needed 键
  *   5 !r.ok 走失败分支：mock 返回 400 ⇒ savePort 的 promise 必须 reject（并把服务端 error 带出来）
@@ -63,6 +65,29 @@ function block(src, startMark, endMark) {
 	if (a < 0 || b < 0) return '';
 	return src.slice(a, b);
 }
+
+// B1 出声设备开关 + B4 交叉淡变开关（2026-12-31）新增的键：en 与 zhCN 必须成对，且都要被 settings.js 用到
+var B14_KEYS = [
+	'settings.outputs',
+	'settings.outputsEmpty',
+	'settings.outputOn',
+	'settings.outputOff',
+	'settings.outputToggle',
+	'settings.crossfade',
+	'settings.cfOff',
+	'settings.cfSec',
+	'settings.cfSetting',
+	'settings.cfUnknown',
+	'settings.crossfadeHint'
+];
+
+// 前端要发的三条命令 + 要消费的两个事件名（逐字节 = 服务端词表）
+var B14_CMDS = [
+	'MPD_API_GET_OUTPUTS',
+	'MPD_API_TOGGLE_OUTPUT',
+	'MPD_API_TOGGLE_CROSSFADE'
+];
+var B14_TYPES = ['outputnames', 'outputs'];
 
 var NEW_KEYS = [
 	'settings.portSection',
@@ -132,6 +157,50 @@ async function main() {
 	step('i18n-new-keys-paired-en-zh',
 		enMissing.length === 0 && zhMissing.length === 0 && NEW_KEYS.length === 12,
 		'enMissing=' + enMissing.join(',') + ' zhMissing=' + zhMissing.join(','));
+
+	/* ---- 3b/3c. B1 出声设备 + B4 交叉淡变：键成对 / 键被引用 / 命令名逐字节 ---- */
+	var sSrc = fs.readFileSync(path.join(__dirname, 'settings.js'), 'utf8');
+	var b14EnMissing = [], b14ZhMissing = [], b14Unused = [];
+	for (var b = 0; b < B14_KEYS.length; b++) {
+		if (enBlock.indexOf("'" + B14_KEYS[b] + "'") < 0) b14EnMissing.push(B14_KEYS[b]);
+		if (zhBlock.indexOf("'" + B14_KEYS[b] + "'") < 0) b14ZhMissing.push(B14_KEYS[b]);
+		if (sSrc.indexOf("'" + B14_KEYS[b] + "'") < 0) b14Unused.push(B14_KEYS[b]);
+	}
+	step('i18n-b14-keys-paired-en-zh',
+		b14EnMissing.length === 0 && b14ZhMissing.length === 0 && B14_KEYS.length === 11,
+		'enMissing=' + b14EnMissing.join(',') + ' zhMissing=' + b14ZhMissing.join(','));
+	step('i18n-b14-keys-all-referenced-by-settings',
+		b14Unused.length === 0, 'unused=' + b14Unused.join(','));
+
+	var wsSrc = fs.readFileSync(path.join(__dirname, '..', 'wsProtocol.js'), 'utf8');
+	var wsMissing = [];
+	for (var w2 = 0; w2 < B14_CMDS.length; w2++) {
+		if (wsSrc.indexOf("'" + B14_CMDS[w2] + "'") < 0) wsMissing.push('cmd ' + B14_CMDS[w2]);
+	}
+	for (var t2 = 0; t2 < B14_TYPES.length; t2++) {
+		if (wsSrc.indexOf("'" + B14_TYPES[t2] + "'") < 0) wsMissing.push('type ' + B14_TYPES[t2]);
+	}
+	step('wsprotocol-declares-b14-cmds-and-types', wsMissing.length === 0, 'missing=' + wsMissing.join(','));
+
+	var sendMissing = [];
+	for (var s2 = 0; s2 < B14_CMDS.length; s2++) {
+		if (sSrc.indexOf('EVENTS.' + B14_CMDS[s2]) < 0) sendMissing.push(B14_CMDS[s2]);
+	}
+	step('settings-js-sends-all-three-b14-commands',
+		sendMissing.length === 0, 'missing=' + sendMissing.join(','));
+	step('settings-js-output-flip-carries-id-and-0-or-1',
+		/MPD_API_TOGGLE_OUTPUT \+ ',' \+ o\.id \+ ',' \+ next/.test(sSrc) &&
+		/var next = \(o\.enabled \? 0 : 1\);/.test(sSrc),
+		'flip shape not found');
+	step('settings-js-crossfade-presets-are-0-2000-5000-10000',
+		/const CROSSFADE_PRESETS = \[0, 2000, 5000, 10000\];/.test(sSrc) &&
+		/MPD_API_TOGGLE_CROSSFADE \+ ',' \+ ms/.test(sSrc),
+		'presets/set-value shape not found');
+	step('settings-js-reads-crossfade-from-state-broadcast',
+		sSrc.indexOf('EVENTS.STATE') >= 0 && /msg\.data\.crossfade/.test(sSrc),
+		'no crossfade consumer');
+	var fetchSites = (sSrc.match(/fetch\(/g) || []).length;
+	step('settings-js-fetch-call-sites-stay-zero', fetchSites === 0, 'fetch( count=' + fetchSites);
 
 	/* ---- 4. 源码不变式 ---- */
 	var appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');

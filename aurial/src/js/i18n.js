@@ -478,6 +478,18 @@ const en = {
 	'settings.downloadDirPlaceholder': 'For example D:\\Music\\Downloads',
 	'settings.downloadAdd': 'Add',
 	'settings.downloadDirHint': 'Downloads go to the default directory. Changes are saved right away.',
+	/* B1 出声设备开关 + B4 交叉淡变开关（与下面 zhCN 块的同名键成对，缺一边就红） */
+	'settings.outputs': 'Audio outputs',
+	'settings.outputsEmpty': 'The server has not reported any MPD outputs yet.',
+	'settings.outputOn': 'On',
+	'settings.outputOff': 'Off',
+	'settings.outputToggle': 'Toggle',
+	'settings.crossfade': 'Crossfade',
+	'settings.cfOff': 'Off',
+	'settings.cfSec': '{sec}s',
+	'settings.cfSetting': 'Setting {ms}...',
+	'settings.cfUnknown': 'unknown (server has not reported it yet)',
+	'settings.crossfadeHint': 'Presets send milliseconds; the server reports the crossfade in seconds.',
 };
 
 const zhCN = {
@@ -944,6 +956,18 @@ const zhCN = {
 	'settings.downloadDirPlaceholder': '例如 D:\\Music\\下载',
 	'settings.downloadAdd': '添加',
 	'settings.downloadDirHint': '下载会存到默认目录；改动立即保存。',
+	/* B1 出声设备开关 + B4 交叉淡变开关（与上面 en 块的同名键成对） */
+	'settings.outputs': '出声设备',
+	'settings.outputsEmpty': '服务端还没有回报任何 MPD 输出。',
+	'settings.outputOn': '开',
+	'settings.outputOff': '关',
+	'settings.outputToggle': '开关',
+	'settings.crossfade': '交叉淡变',
+	'settings.cfOff': '关闭',
+	'settings.cfSec': '{sec}秒',
+	'settings.cfSetting': '正在设为 {ms}…',
+	'settings.cfUnknown': '未知（服务端还没回报）',
+	'settings.crossfadeHint': '预设按钮按毫秒发送；服务端回报的交叉淡变值是秒。',
 };
 
 const dictionaries = { 'en': en, 'zh-CN': zhCN };

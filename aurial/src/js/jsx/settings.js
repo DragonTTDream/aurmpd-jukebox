@@ -13,13 +13,16 @@ import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
 import {fetchPort, savePort, validatePort, PORT_DEFAULT} from './settingsStore'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
 // 自动启停开关通过它接收 type=autostart 的回包（WS 协议词汇常量表见 ../wsProtocol.js）
-import {sendCommand} from '../mpdws'
+import {sendCommand, socket} from '../mpdws'
 import {EVENTS} from '../wsProtocol.js'
 
 const TEST_UNTESTED = 0;
 const TEST_BUSY = 1;
 const TEST_SUCCESS = 2;
 const TEST_FAILED = 3;
+
+// B4 交叉淡变预设（发给 MPD_API_TOGGLE_CROSSFADE 的值，逐字 = 单位与服务端一致，见 render 处注释）
+const CROSSFADE_PRESETS = [0, 2000, 5000, 10000];
 
 export default class Settings extends Component {
 
@@ -54,7 +57,12 @@ export default class Settings extends Component {
 		portEffective: 0,
 		portInput: '',
 		portBad: false,
-		portMsg: ''
+		portMsg: '',
+		// B1 出声设备（MPD 输出）：名字与开/关分两条广播来，合并后一行一路；空数组 ⇒ 空态文案
+		outputs: [],
+		// B4 交叉淡变：crossfade=服务端 state 广播里的真值（秒），crossfadePending=最后一次点下的预设
+		crossfade: null,
+		crossfadePending: null
 	};
 
 	constructor(props, context) {
@@ -83,6 +91,19 @@ export default class Settings extends Component {
 		this.loadPort = this.loadPort.bind(this);
 		this.onPortInput = this.onPortInput.bind(this);
 		this.savePortClick = this.savePortClick.bind(this);
+		// B1 / B4
+		this.queryOutputs = this.queryOutputs.bind(this);
+		this.mergeOutputs = this.mergeOutputs.bind(this);
+		this.toggleOutput = this.toggleOutput.bind(this);
+		this.setCrossfade = this.setCrossfade.bind(this);
+		this.installStateListener = this.installStateListener.bind(this);
+		this.removeStateListener = this.removeStateListener.bind(this);
+
+		// B1 合并缓存（不进 state：只有合并结果变化时才渲染，避免每秒一条 outputs 广播白渲染）
+		this.outputOrder = [];
+		this.outputNames = {};
+		this.outputEnabled = {};
+		this.outputRowsKey = '';
 
 		this._eventSub = {
 			subscriber: this,
@@ -96,11 +117,13 @@ export default class Settings extends Component {
 		// 再在每次点开设置标签时重查，保证看到的是服务端当前值
 		this.queryAutostart();
 		this.queryAudioDevices();
+		this.queryOutputs();
 		this.loadDownloadDirs();
 		this.loadPort();
+		this.installStateListener();
 		this.autostartTab = document.querySelector('a.item[data-tab="settings"]');
 		if (this.autostartTab) {
-			this.autostartTabHandler = () => { this.queryAutostart(); this.queryAudioDevices(); };
+			this.autostartTabHandler = () => { this.queryAutostart(); this.queryAudioDevices(); this.queryOutputs(); };
 			this.autostartTab.addEventListener('click', this.autostartTabHandler);
 		}
 	}
@@ -108,6 +131,7 @@ export default class Settings extends Component {
 	componentWillUnmount() {
 		this.clearAutostartTimer();
 		this.clearAudioTimer();
+		this.removeStateListener();
 		if (this.autostartTab && this.autostartTabHandler) {
 			this.autostartTab.removeEventListener('click', this.autostartTabHandler);
 		}
@@ -134,6 +158,8 @@ export default class Settings extends Component {
 
 	// 服务端回包：type=autostart，data:{supported,enabled}
 	//            type=audio_devices，data:{...}
+	//            type=outputnames，data:{"<输出id>":"<名字>"}      （B1，名字）
+	//            type=outputs，    data:{"<输出id>":<0|1>}        （B1，开/关）
 	mpdMessage(msg) {
 		if (!msg) return;
 		if (msg.type == EVENTS.AUTOSTART && msg.data) {
@@ -146,6 +172,12 @@ export default class Settings extends Component {
 			});
 		} else if (msg.type == EVENTS.AUDIO_DEVICES && msg.data) {
 			this.audioMessage(msg.data);
+		} else if (msg.type == EVENTS.OUTPUTNAMES && msg.data) {
+			// B1：GET_OUTPUTS 的回包只有名字（src/mpd_client.c:887-889 → mpd_put_outputs(buf,1)）
+			this.mergeOutputs(msg.data, 'name');
+		} else if (msg.type == EVENTS.OUTPUTS && msg.data) {
+			// B1：开/关由每秒 poll 全量广播（src/mpd_client.c:1359-1360 → mpd_put_outputs(buf,0)）
+			this.mergeOutputs(msg.data, 'enabled');
 		} else if (msg.type == 'error' && this.state.audioPending) {
 			// 应用失败：回显服务端给的原因，不静默
 			this.clearAudioTimer();
@@ -220,6 +252,96 @@ export default class Settings extends Component {
 			// 这是「应用」的回包：给反馈，并按需求重新查询一次校准实际状态
 			Messages.message(this.props.events, t('settings.audioApplied'), "success", "volume up");
 			this.queryAudioDevices();
+		}
+	}
+
+	/* ---- B1 出声设备（MPD 输出）开关 ---- */
+
+	queryOutputs() {
+		sendCommand(EVENTS.MPD_API_GET_OUTPUTS);
+	}
+
+	// 合并两条广播：type=outputnames 给名字、type=outputs 给开/关，谁先到都能先把这一路列出来。
+	// 形状（src/mpd_client.c:1485-1513）：data 是 { "<id>": 值 } 的映射，不是数组。
+	mergeOutputs(part, field) {
+		if (!part) return;
+
+		var ids = Object.keys(part);
+		for (var i = 0; i < ids.length; i++) {
+			var id = String(ids[i]);
+			if (this.outputOrder.indexOf(id) < 0) this.outputOrder.push(id);
+			if (field == 'name') this.outputNames[id] = String(part[ids[i]]);
+			else this.outputEnabled[id] = (Number(part[ids[i]]) === 1);
+		}
+
+		var list = [];
+		for (var j = 0; j < this.outputOrder.length; j++) {
+			var oid = this.outputOrder[j];
+			list.push({
+				id: oid,
+				name: (this.outputNames[oid] != null ? this.outputNames[oid] : '#' + oid),
+				enabled: (this.outputEnabled[oid] === true)
+			});
+		}
+
+		// 开/关随 poll 每秒全量广播一条 ⇒ 内容没变就不渲染
+		var key = this.rowsKey(list);
+		if (key === this.outputRowsKey) return;
+		this.outputRowsKey = key;
+		this.setState({outputs: list});
+	}
+
+	rowsKey(list) {
+		var parts = [];
+		for (var i = 0; i < list.length; i++) {
+			parts.push(list[i].id + ':' + list[i].name + (list[i].enabled ? ':1' : ':0'));
+		}
+		return parts.join('|');
+	}
+
+	toggleOutput(o) {
+		if (!o) return;
+		var next = (o.enabled ? 0 : 1);
+		sendCommand(EVENTS.MPD_API_TOGGLE_OUTPUT + ',' + o.id + ',' + next);
+
+		// 服务端不即时回显 enabled（开/关每秒才广播一条），先本地翻转显示，下一条 outputs 广播会校正
+		var list = (this.state.outputs || []).map(function (row) {
+			if (row.id !== o.id) return row;
+			return {id: row.id, name: row.name, enabled: (next === 1)};
+		});
+		this.outputRowsKey = this.rowsKey(list);
+		this.setState({outputs: list});
+	}
+
+	/* ---- B4 交叉淡变 ---- */
+
+	setCrossfade(ms) {
+		// 服务端是设值不是翻转（src/mpd_client.c:883-885：mpd_run_crossfade(毫秒)）
+		sendCommand(EVENTS.MPD_API_TOGGLE_CROSSFADE + ',' + ms);
+		this.setState({crossfadePending: ms});
+	}
+
+	// 当前值取服务端 state 广播里的 data.crossfade（src/mpd_client.c:1450,1458）。
+	// 这条广播在 player.js 里转成 "mpdstatus" 事件，而 render.test.js 锁死了 mpdstatus 的
+	// 订阅者数量（6 个，C-10 渲染守卫）⇒ 这里照 player.js 的写法直接挂 socket 监听，不进事件总线。
+	installStateListener() {
+		if (this._onSocketMessage) return;
+		this._onSocketMessage = function (event) {
+			var msg = null;
+			try { msg = JSON.parse(event.data); } catch (e) { return; }
+			if (!msg || msg.type != EVENTS.STATE || !msg.data) return;
+			var cf = Number(msg.data.crossfade);
+			if (isNaN(cf)) return;
+			if (cf === this.state.crossfade && this.state.crossfadePending === null) return;
+			this.setState({crossfade: cf, crossfadePending: null});
+		}.bind(this);
+		socket.addEventListener('message', this._onSocketMessage);
+	}
+
+	removeStateListener() {
+		if (this._onSocketMessage) {
+			socket.removeEventListener('message', this._onSocketMessage);
+			this._onSocketMessage = null;
 		}
 	}
 
@@ -468,6 +590,11 @@ export default class Settings extends Component {
 			default: testIcon = "circle thin";
 		}
 
+		// B4 当前值：只显服务端 state 广播回的真值（单位=秒，服务端不回显毫秒）
+		var cfVal = (typeof this.state.crossfade === 'number') ? this.state.crossfade : null;
+		var cfLabel = (cfVal === null) ? t('settings.cfUnknown')
+			: (cfVal === 0 ? t('settings.cfOff') : t('settings.cfSec', {sec: cfVal}));
+
 		return (
 			<div className="ui basic segment">
 				<form className="ui form" onSubmit={this.save}>
@@ -552,6 +679,49 @@ export default class Settings extends Component {
 							)}
 						</div>
 					) : null}
+
+					{/* B1 出声设备开关（一路一行：名称 + 当前开/关 + 开关按钮）。
+					    名字来自 type=outputnames（GET_OUTPUTS 的回包：mpd_client.c:887-889 → mpd_put_outputs(buf,1)），
+					    开/关来自 type=outputs（每秒 poll 全量广播：:1359-1360 → mpd_put_outputs(buf,0)）；
+					    两条合并，谁先到都先列出来。没有数据时只写一行空态文案，不弹窗。 */}
+
+					<h3 className="ui dividing header outputs-header">{t('settings.outputs')}</h3>
+					<div className="field outputs-field">
+						{(this.state.outputs || []).length === 0 ? (
+							<div className="outputs-empty">{t('settings.outputsEmpty')}</div>
+						) : (this.state.outputs || []).map(function (o) {
+							return (
+								<div className="output-row" key={o.id} data-output-id={o.id}>
+									<span className="output-name" title={o.name}>{o.name}</span>
+									<span className="output-state">{o.enabled ? t('settings.outputOn') : t('settings.outputOff')}</span>
+									<button className="ui mini basic button output-toggle" type="button"
+										data-output-id={o.id}
+										onClick={function () { this.toggleOutput(o); }.bind(this)}>{t('settings.outputToggle')}</button>
+								</div>
+							);
+						}.bind(this))}
+					</div>
+
+					{/* B4 交叉淡变：四个预设按钮，点哪个就发哪个值。服务端是**设值**不是翻转
+					    （mpd_client.c:883-885：mpd_run_crossfade(毫秒)）；当前值取服务端 state 广播里的
+					    data.crossfade（:1450,1458，单位=秒，服务端不回显毫秒）。 */}
+
+					<h3 className="ui dividing header crossfade-header">{t('settings.crossfade')}</h3>
+					<div className="field crossfade-field">
+						<span className="crossfade-current">{cfLabel}</span>
+						{CROSSFADE_PRESETS.map(function (ms) {
+							return (
+								<button className="ui mini basic button crossfade-preset" type="button"
+									key={ms} data-crossfade={ms}
+									onClick={function () { this.setCrossfade(ms); }.bind(this)}
+								>{ms === 0 ? t('settings.cfOff') : t('settings.cfSec', {sec: (ms / 1000)})}</button>
+							);
+						}.bind(this))}
+						{(this.state.crossfadePending === null || this.state.crossfadePending === undefined) ? null : (
+							<span className="crossfade-pending">{t('settings.cfSetting', {ms: this.state.crossfadePending})}</span>
+						)}
+						<div className="crossfade-hint">{t('settings.crossfadeHint')}</div>
+					</div>
 
 					{/* 端口设置卡：写进服务端 .mpd/aurmpd-settings.json，重启 aurmpd 才生效（全仓只有一个 mg_http_listen 调用点，不做运行时换监听）。
 					    输入框形状与上面的 Subsonic 地址逐字一致（type=text，仓库里 0 处数字输入控件，不新造控件形制）；

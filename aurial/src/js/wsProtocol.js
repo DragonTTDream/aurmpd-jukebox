@@ -35,6 +35,12 @@ export const EVENTS = {
 	PLAYLIST: 'playlist',
 	AUDIO_DEVICES: 'audio_devices',
 	AUTOSTART: 'autostart',
+	/* B1 出声设备：服务端 mpd_put_outputs(buf,1) 出 type=outputnames（id→名字），
+	 * mpd_put_outputs(buf,0) 出 type=outputs（id→0/1）。取证 src/mpd_client.c:1495
+	 * （`names ? "outputnames" : "outputs"`）+ 广播处 :888-889（GET_OUTPUTS 只发名字）
+	 * 与 :1359-1360（每秒 poll 发开/关）。*/
+	OUTPUTNAMES: 'outputnames',
+	OUTPUTS: 'outputs',
 
 	/* ---- WS-cmd：前端发给后端的命令名（逐字节 = mpd_cmd_strs 里的宏名）---- */
 	MPD_API_GET_PLAYLISTS: 'MPD_API_GET_PLAYLISTS',
@@ -58,5 +64,9 @@ export const EVENTS = {
 	MPD_API_TOGGLE_RANDOM: 'MPD_API_TOGGLE_RANDOM',
 	MPD_API_TOGGLE_REPEAT: 'MPD_API_TOGGLE_REPEAT',
 	MPD_API_TOGGLE_SINGLE: 'MPD_API_TOGGLE_SINGLE',
-	MPD_API_TOGGLE_CONSUME: 'MPD_API_TOGGLE_CONSUME'
+	MPD_API_TOGGLE_CONSUME: 'MPD_API_TOGGLE_CONSUME',
+	/* B1/B4（逐字节 = src/mpd_client.h:68,69,73 的 X-macro 名） */
+	MPD_API_GET_OUTPUTS: 'MPD_API_GET_OUTPUTS',
+	MPD_API_TOGGLE_OUTPUT: 'MPD_API_TOGGLE_OUTPUT',
+	MPD_API_TOGGLE_CROSSFADE: 'MPD_API_TOGGLE_CROSSFADE'
 };

@@ -134,11 +134,18 @@ function stubModule(absPath, exportsObj) {
 		loaded: true, exports: exportsObj, parent: null, children: [], paths: []
 	};
 }
+/* Prompt（common.js componentDidMount 调 $('#id').modal(...)）⇒ 最小 jQuery 桩：
+   设置页整树挂载会渲染 <Prompt/>，没有 $ 就当场抛。桩只记录调用，不实现 modal 行为。 */
+var modalCalls = [];
+global.$ = global.jQuery = function () {
+	return { modal: function (opt) { modalCalls.push(opt); return this; } };
+};
 var MPDWS_PATH = path.join(SRC_JS, 'mpdws.js');
 var APP_PATH = path.join(JSX_DIR, 'app.js');
 var NODEFETCH_PATH = nmResolve('node-fetch');
 stubModule(MPDWS_PATH, { socket: fakeSocket, sendCommand: function (c) { sent.push(String(c)); } });
-stubModule(APP_PATH, { Messages: { message: function () {} } });
+var messages = [];
+stubModule(APP_PATH, { Messages: { message: function (text) { messages.push(String(text)); } } });
 stubModule(NODEFETCH_PATH, fakeFetch);
 
 /* ---------------- require 钩子：仓库自带 babel6 编译 src/js 下的 jsx 源码 ---------------- */
@@ -172,6 +179,10 @@ var Events = require(path.join(SRC_JS, 'events.js')).default;
 var playerMod = require(PLAYER_PATH);
 var Player = playerMod.default;
 var PlaybackBar = playerMod.PlaybackBar;
+var Settings = require(path.join(JSX_DIR, 'settings.js')).default;   // B1/B4 设置页
+// 断言里的文案一律跟"当前生效语言"比，不写死 en：i18n 的语言在模块加载时按
+// localStorage → navigator.language 定，宿主 locale 是中文时这里就是 zh-CN
+var i18nT = require(path.join(SRC_JS, 'i18n.js')).t;
 var PROTO_CLASSES = {
 	Player: Player,
 	PlaybackBar: PlaybackBar,
@@ -229,6 +240,18 @@ render(h('div', { className: 'render-test-root' },
 	// 让 5 处被守卫的 mpdstatus 处理器全部真的在场
 	h(PROTO_CLASSES.PlayerStopButton, { events: events, label: 'stop' })
 ), container);
+
+/* B1/B4：挂载设置页（独立容器，不顶掉顶栏/底栏的断言）。
+   componentDidMount 会发 GET_AUTOSTART / GET_AUDIO_DEVICES / GET_OUTPUTS ⇒ 先留一份发送快照 */
+var settingsBox = w.document.createElement('div');
+settingsBox.id = 'settings-box';
+w.document.body.appendChild(settingsBox);
+render(h(Settings, {
+	events: events,
+	subsonic: {url: 'http://subsonic.test', user: 'u', token: 't', salt: 's', version: '1.8.0', appName: 'aurial'}
+}), settingsBox);
+var sentAtSettingsMount = sent.slice();
+var messagesAtSettingsMount = messages.slice();
 
 function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
 function countOf(label) { return counts[label] || 0; }
@@ -405,6 +428,83 @@ function main() {
 			step('topbar-mpdstate-consumer-play-path', sent.join('|').indexOf('MPD_API_SET_PLAY') >= 0,
 				'sent=' + sent.join('|'));
 		}
+
+		/* ---- 4b) B1 出声设备开关 + B4 交叉淡变开关（settings.js：点按钮 ⇒ 发命令） ---- */
+		step('settings-mount-sends-get-outputs',
+			sentAtSettingsMount.indexOf('MPD_API_GET_OUTPUTS') >= 0,
+			'sent@mount=' + sentAtSettingsMount.join('|'));
+		var emptyRow = settingsBox.querySelector('.outputs-empty');
+		step('settings-outputs-empty-text-and-no-popup',
+			!!emptyRow && emptyRow.textContent === i18nT('settings.outputsEmpty') &&
+			messages.length === messagesAtSettingsMount.length,
+			'empty=' + (emptyRow ? JSON.stringify(emptyRow.textContent) : 'no') +
+			' messages=' + messages.slice(messagesAtSettingsMount.length).join('|'));
+
+		/* 服务端两条广播（形状取证 src/mpd_client.c:1485-1513）：outputnames=名字、outputs=开/关 */
+		fakeSocket.emit('message', {data: JSON.stringify({type: 'outputnames', data: {'3': 'HDMI out', '7': 'Analog'}})});
+		fakeSocket.emit('message', {data: JSON.stringify({type: 'outputs', data: {'3': 1, '7': 0}})});
+		await tick();
+		var rows = settingsBox.querySelectorAll('.output-row');
+		function rowText(i, sel) {
+			var r = rows[i];
+			if (!r) return '-';
+			var n = r.querySelector(sel);
+			return n ? JSON.stringify(n.textContent) : 'NO-ELEMENT';
+		}
+		step('outputs-two-rows-name-and-state',
+			rows.length === 2 &&
+			rowText(0, '.output-name') === '"HDMI out"' &&
+			rowText(0, '.output-state') === JSON.stringify(i18nT('settings.outputOn')) &&
+			rowText(1, '.output-state') === JSON.stringify(i18nT('settings.outputOff')) &&
+			rowText(0, '.output-toggle') === JSON.stringify(i18nT('settings.outputToggle')),
+			'rows=' + rows.length + ' name0=' + rowText(0, '.output-name') +
+			' state0=' + rowText(0, '.output-state') + ' state1=' + rowText(1, '.output-state'));
+		step('outputs-empty-gone-after-data', !settingsBox.querySelector('.outputs-empty'), 'empty still shown');
+
+		// 点第 1 路（当前=开）⇒ 发关：MPD_API_TOGGLE_OUTPUT,3,0
+		sent.length = 0;
+		rows[0].querySelector('.output-toggle').click();
+		await tick();
+		step('click-output-toggle-flips-to-0-with-id',
+			sent.join('|').indexOf('MPD_API_TOGGLE_OUTPUT,3,0') >= 0, 'sent=' + sent.join('|'));
+
+		// 服务端把开/关广播成 0 之后再点一次 ⇒ 发开：MPD_API_TOGGLE_OUTPUT,3,1
+		fakeSocket.emit('message', {data: JSON.stringify({type: 'outputs', data: {'3': 0, '7': 0}})});
+		await tick();
+		sent.length = 0;
+		settingsBox.querySelector('.output-row').querySelector('.output-toggle').click();
+		await tick();
+		step('click-output-toggle-flips-to-1-with-id',
+			sent.join('|').indexOf('MPD_API_TOGGLE_OUTPUT,3,1') >= 0, 'sent=' + sent.join('|'));
+
+		// 交叉淡变：点第 3 个预设（=5000）⇒ MPD_API_TOGGLE_CROSSFADE,5000
+		var cfBtns = settingsBox.querySelectorAll('.crossfade-preset');
+		step('crossfade-four-preset-buttons',
+			cfBtns.length === 4 &&
+			cfBtns[0].textContent === i18nT('settings.cfOff') &&
+			cfBtns[1].textContent === i18nT('settings.cfSec', {sec: 2}) &&
+			cfBtns[3].textContent === i18nT('settings.cfSec', {sec: 10}),
+			'buttons=' + cfBtns.length + ' labels=' + Array.prototype.slice.call(cfBtns).map(function (b) { return b.textContent; }).join('/'));
+		sent.length = 0;
+		cfBtns[2].click();
+		await tick();
+		step('click-crossfade-preset-sends-milliseconds',
+			sent.join('|').indexOf('MPD_API_TOGGLE_CROSSFADE,5000') >= 0, 'sent=' + sent.join('|'));
+
+		// 当前值取服务端 state 广播里的 data.crossfade（src/mpd_client.c:1450,1458，单位=秒）
+		sendState({state: 2, elapsedTime: 12, totalTime: 200, currentsongid: 9, queueLength: 3, volume: 20, random: 0, crossfade: 5});
+		await tick();
+		var cfText = settingsBox.querySelector('.crossfade-current').textContent;
+		step('crossfade-current-shown-from-server-state',
+			cfText === i18nT('settings.cfSec', {sec: 5}), 'current=' + JSON.stringify(cfText) +
+			' expect=' + JSON.stringify(i18nT('settings.cfSec', {sec: 5})));
+		step('crossfade-pending-cleared-by-server-echo',
+			!settingsBox.querySelector('.crossfade-pending'), 'pending still shown');
+		sendState({state: 2, elapsedTime: 12, totalTime: 200, currentsongid: 9, queueLength: 3, volume: 20, random: 0, crossfade: 0});
+		await tick();
+		step('crossfade-zero-shown-as-off',
+			settingsBox.querySelector('.crossfade-current').textContent === i18nT('settings.cfOff'),
+			'current=' + JSON.stringify(settingsBox.querySelector('.crossfade-current').textContent));
 
 		/* ---- 5) 原型恢复 ---- */
 		Object.keys(protoWrap).forEach(function (lab) {
