@@ -67,6 +67,8 @@ var USAGE = [
   '用法: node test/e2e/functional.js --base http://127.0.0.1:8123 [--ws ws://127.0.0.1:8123/ws] [--music /tmp/e2e-music] [--cwd <aurmpd 工作目录>]',
   '  --base  必填（http://host:port）；--ws 缺省由 base 推导（http->ws，path->/ws）',
   '  --music 缺省 /tmp/e2e-music；--cwd 缺省当前目录',
+  '  --mpd-host/--mpd-port 缺省 127.0.0.1:6600（跨机实测时指生产机 mpd，生产实测监听 0.0.0.0:6600）',
+  '  --remote 1 被测服务在另一台机器 ⇒ 两条落盘文件断言(B23/B24)改走 SKIP + HTTP 回声等价判据（容器读不到远端 .mpd/*.json）',
   '前置: mpd 起在 127.0.0.1:6600（src/main.cpp:236-237）、mpc 可用、aurmpd 用 -p 起（src/main.cpp:197-214）、工作目录内有 htdocs/（src/main.cpp:25）'
 ].join('\n');
 
@@ -79,7 +81,8 @@ function parseArgs(argv) {
     var key = a, val = null;
     if (a === '--help' || a === '-h') { o.help = true; continue; }
     if (eq > 0) { key = a.slice(0, eq); val = a.slice(eq + 1); }
-    if (key === '--base' || key === '--ws' || key === '--music' || key === '--cwd') {
+    if (key === '--base' || key === '--ws' || key === '--music' || key === '--cwd' ||
+        key === '--mpd-host' || key === '--mpd-port' || key === '--remote') {
       if (val === null) { i++; val = argv[i]; }
       o[key.slice(2)] = val;
       continue;
@@ -106,11 +109,19 @@ if (!WS_URL) {
 }
 var MUSIC_DIR = ARGS.music || '/tmp/e2e-music';
 var SERVER_CWD = ARGS.cwd || process.cwd();
+/* --remote：被测服务跑在**另一台机器**上（生产机实测用，2026-12-31）。
+ * 本机读不到远端的 .mpd/*.json ⇒ 两条"落盘文件"断言（B23/B24）改走 HTTP 回声等价判据，
+ * 文件本体由主会话用 `ssh ... type C:\v110-test\.mpd\aurmpd-settings.json` 外检（判据文案里写明）。
+ * 默认 false ⇒ 本机/容器模式行为与 2026-12-31 之前的闸门逐字同形。 */
+var REMOTE = (ARGS.remote === '1' || ARGS.remote === true || ARGS.remote === 'true');
 var SETTINGS_FILE = path.join(SERVER_CWD, '.mpd', 'aurmpd-settings.json');   /* 取证 src/settings_store.h:31 */
 var FAVORITES_FILE = path.join(SERVER_CWD, '.mpd', 'aurmpd-favorites.json'); /* 取证 src/http_server.cpp:249 */
 
-var MPD_HOST = '127.0.0.1';
-var MPD_PORT = 6600;              /* 取证 src/main.cpp:236-237 */
+/* mpd 现场：默认 127.0.0.1:6600（取证 src/main.cpp:236-237）。
+ * --mpd-host/--mpd-port 供跨机实测用（生产机 mpd 实测监听 0.0.0.0:6600，netstat 取证）。 */
+var MPD_HOST = ARGS['mpd-host'] || '127.0.0.1';
+var MPD_PORT = ARGS['mpd-port'] ? parseInt(ARGS['mpd-port'], 10) : 6600;
+if (!(MPD_PORT > 0 && MPD_PORT < 65536)) { console.log('--mpd-port 不合法\n' + USAGE); process.exit(2); }
 
 /* mpd 的 state 是数字：1=stop 2=play 3=pause（libmpdclient mpd_state 枚举）。
  * 前端同一张表逐字可查：aurial/src/js/jsx/player.js:845-849
@@ -655,17 +666,34 @@ function phaseB() {
           brief(g, 140) + ' 判据 saved==' + TARGET_PORT + '/restart_needed==true/effective==' + PORT + '/source==cmdline (取证 http_server.cpp:434-441)');
 
         /* B23: 落盘文件内容含 "port":TARGET（工作目录由 --cwd 传入）
-           取证 settings_store.h:31 相对路径 + settings_store.c:254 写入形状 */
-        var f = readSettingsFile();
-        gate(23, 'port-settings-file-on-disk', f.ok && settingsHas(f.text, TARGET_PORT),
-          'file=' + SETTINGS_FILE + ' 可读=' + f.ok + ' 内容=' + (f.ok ? String(f.text).replace(/\s+/g, ' ').slice(0, 80) : f.msg) +
-          ' 判据 含 "port":' + TARGET_PORT + ' (取证 settings_store.h:31 + settings_store.c:254)');
+           取证 settings_store.h:31 相对路径 + settings_store.c:254 写入形状
+           远端模式(REMOTE)：容器读不到远端文件 ⇒ 本条 SKIP 并注明外检方式（主会话 ssh type 远端文件），
+           判据不降级为"通过"——不许把读不到写成通过。 */
+        if (REMOTE) {
+          budgetSkip(23, '远端模式：落盘文件在远端，容器读不到；外检=ssh type <远端cwd>\\.mpd\\aurmpd-settings.json');
+        } else {
+          var f = readSettingsFile();
+          gate(23, 'port-settings-file-on-disk', f.ok && settingsHas(f.text, TARGET_PORT),
+            'file=' + SETTINGS_FILE + ' 可读=' + f.ok + ' 内容=' + (f.ok ? String(f.text).replace(/\s+/g, ' ').slice(0, 80) : f.msg) +
+            ' 判据 含 "port":' + TARGET_PORT + ' (取证 settings_store.h:31 + settings_store.c:254)');
+        }
 
-        /* B24: 复位 POST 回 base 端口 ⇒ 200 且文件随之变成 base 端口 */
+        /* B24: 复位 POST 回 base 端口 ⇒ 200 且 saved==base
+           本机模式额外判"文件随之变成 base 端口"；远端模式改判 HTTP 回声（GET 回 saved==base），
+           两条都是"写入生效"的等价判据，判据文案写清用的是哪一条。 */
         return probe('POST', '/api/settings/port', JSON.stringify({ port: PORT }), 5000).then(function (rr) {
           var rj = rr.json;
+          var httpGood = rr.status === 200 && !!rj && rj.saved === true;
+          if (REMOTE) {
+            return probe('GET', '/api/settings/port', null, 5000).then(function (rg) {
+              var rgj = rg.json;
+              gate(24, 'port-reset-to-base', httpGood && rg.status === 200 && !!rgj && rgj.saved === PORT,
+                brief(rr, 110) + ' 远端模式判据=HTTP 回声：POST 复位 200/saved==true 且 GET saved==' + PORT +
+                '（文件本体走外检 ssh type，见 --remote 说明）');
+            });
+          }
           var f2 = readSettingsFile();
-          var good24 = rr.status === 200 && !!rj && rj.saved === true && f2.ok && settingsHas(f2.text, PORT);
+          var good24 = httpGood && f2.ok && settingsHas(f2.text, PORT);
           gate(24, 'port-reset-to-base', good24,
             brief(rr, 110) + ' 复位后文件=' + (f2.ok ? String(f2.text).replace(/\s+/g, ' ').slice(0, 80) : f2.msg) +
             ' 判据 含 "port":' + PORT);
@@ -1139,12 +1167,26 @@ function phaseE() {
   /* E47: 收藏夹建夹。端点是 POST /api/favorites（不是 /api/favorite-dir）
      取证 http_server.cpp:2831-2836（路由 GET⇒replyFavorites / POST⇒saveFavorites）
      必填字段取证 http_server.cpp:771-773：action=="createFolder" 时 name 必填 ⇒ replyFavError 400 "folder name required"
-     生成文件取证 http_server.cpp:249（kFavoritesFile=".mpd/aurmpd-favorites.json"）+ :780（favWriteDoc） */
+     生成文件取证 http_server.cpp:249（kFavoritesFile=".mpd/aurmpd-favorites.json"）+ :780（favWriteDoc）
+     远端模式(REMOTE)：本地读不到远端文件 ⇒ 判据换成"建完立刻 GET /api/favorites 里出现该夹"
+     ——这条判据比"文件存在"更强（证明服务端真的持久化了），文件本体走外检 ssh type。 */
   chain = chain.then(function () {
     if (outOfBudget()) { budgetSkip(47, 'favorites-create-folder'); return Promise.resolve(); }
     return probe('POST', '/api/favorites', JSON.stringify({ action: 'createFolder' }), 5000).then(function (bad1) {
       var badOk = bad1.status >= 400 && bad1.status < 500;
       return probe('POST', '/api/favorites', JSON.stringify({ action: 'createFolder', name: 'e2e-fav' }), 5000).then(function (good1) {
+        if (REMOTE) {
+          return probe('GET', '/api/favorites', null, 5000).then(function (gl) {
+            var gj = gl.json;
+            var names = (gj && Array.isArray(gj.folders)) ? gj.folders.map(function (f) { return f && f.name; }) : [];
+            var persisted = names.indexOf('e2e-fav') >= 0;
+            gate(47, 'favorites-create-folder', badOk && good1.status === 200 && gl.status === 200 && persisted,
+              '非法(无 name)=' + bad1.status + ' 判据 4xx 非 5xx (取证 http_server.cpp:771-773)；合法(带 name)=' + good1.status +
+              ' 远端模式判据=建完 GET /api/favorites 出现夹 e2e-fav ⇒ 出现=' + persisted + ' 夹清单=[' + names.join(',') + ']' +
+              '（比"文件存在"更强：证明服务端持久化；文件本体走外检 ssh type <远端cwd>\\.mpd\\aurmpd-favorites.json，' +
+              '取证 http_server.cpp:249,771-783,2831-2836）');
+          });
+        }
         var exists = fs.existsSync(FAVORITES_FILE);
         var goodOk = good1.status === 200 && exists;
         gate(47, 'favorites-create-folder', badOk && goodOk,

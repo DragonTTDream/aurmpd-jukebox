@@ -1,0 +1,55 @@
+# base=http://127.0.0.1:8123 ws=ws://127.0.0.1:8123/ws music=/tmp/e2e-music cwd=/tmp/run mpd=127.0.0.1:6600 目标端口=8124
+ok 1 static-index-js status=200 len=421801 (判据 >100000; 取证 main.cpp:25 + http_server.cpp:2851)
+ok 2 static-index-html status=200 含index.js引用=true id=main:false id=app:false (取证 aurial/src/js/index.js:15-17 运行期建 <app> 容器，产物 HTML 内无 id=main/app)
+ok 3 rest-hello status=200 body={"status":1}  (取证 http_server.cpp:2697-2698)
+SKIP 4 rest-mpdstats 任务清单端点在白名单外（取证 http_server.cpp:2677-2687），全仓 grep 无 "upTime"；实测该路径 status=404 走静态语义（取证 http_server.cpp:2850-2853）。mpd 侧 uptime 未经本服务暴露
+ok 5 ws-state-fields REST /api/mpdstatus status=404(白名单外⇒静态语义, 取证 http_server.cpp:2677-2687); 载体=WS type=state state=1 volume=100 repeat=0 single=0 consume=0 random=0 queueLength=0 currentsongid=-1 (取证 mpd_client.c:1447-1453, player.js:105-106)
+ok 6 rest-queue-array 真实路径=/api/queue status=200 body=[] isArray=true; 字面 /api/mpdqueue status=404(白名单外⇒静态语义) (取证 http_server.cpp:2757-2760, queue.cpp:95-104)
+SKIP 7 rest-queue-meta 该端点不存在（取证 http_server.cpp:2667-2687；query 不参与路由 mongoose.c:1656-1661）；实测 status=404。等价断言=队列条目含 title/url/queue_sid，见 41 号（取证 song.cpp:75-89）
+ok 8 rest-cache-stats 真实路径=/api/cache/stats status=200 body={"bytes":0,"dir":"/tmp/run/cache","files":0,"max":10}; 字面 /api/cache-list status=404(白名单外⇒静态语义) (取证 http_server.cpp:2753-2756, 2645-2656)
+SKIP 9 rest-cache-list-dir 无此端点亦无等价实现（取证 http_server.cpp:2667-2687 白名单；缓存目录单值 cacheDirPath :1479-1481）；实测 status=404。目录字段由 8/10 号覆盖
+ok 10 rest-cache-dir-field 真实路径=/api/cache/stats 的 dir 字段=/tmp/run/cache; 字面 /api/cache-music-dir status=404(白名单外⇒静态语义)；说明：该 dir 是缓存目录(exeDir/cache, 取证 http_server.cpp:1479-1481,2653)，mpd 的 music_directory 不经 REST 暴露
+ok 11 rest-download-dirs status=200 body={"default":"","dirs":[]} dirs isArray=true (取证 http_server.cpp:2818-2820, 345-365)
+ok 12 port-get-shape status=200 body={"effective":8123,"ok":true,"restart_needed":false,"saved":0,"source":"cmdline"} 判据 effective==8123(--base 端口) (取证 http_server.cpp:429-443, main.cpp:29-41,197-214,222)
+ok 13 unknown-endpoint-4xx status=404 body=Not found  判据 4xx 且非 5xx (取证 http_server.cpp:2850-2853)
+ok 14 prefix-paths-static /api/favorites/sub=404 /api/settings/port/extra=404 判据 都 4xx 且非 5xx（mg_match 精确匹配:2831/2824，落静态:2850-2853）
+ok 15 path-traversal-blocked /api/../../etc/passwd=400 /mpd/../mpd_client.c=400 判据 不 200 且 body 不含 mpd_client (取证 mongoose.c:2143-2164, 16981)
+ok 16 port-bad-16 status=400 body={"error":"port must be 1024-65535 and must not be 6600 (mpd's own port)"} 判据 400 且 body 含 "6600"；mpd 自己的口（取证 http_server.cpp:457-460 + settings_store.h:30）
+ok 17 port-bad-17 status=400 body={"error":"port must be 1024-65535 and must not be 6600 (mpd's own port)"} 判据 400 且 body 含 "1024"；低于 SETTINGS_PORT_MIN（取证 settings_store.h:28 + http_server.cpp:457-460）
+ok 18 port-bad-18 status=400 body={"error":"port must be 1024-65535 and must not be 6600 (mpd's own port)"} 判据 400 且 body 含 "65535"；高于 SETTINGS_PORT_MAX（取证 settings_store.h:29 + http_server.cpp:457-460）
+ok 19 port-bad-19 status=400 body={"error":"port must be an integer"} 判据 400 且 body 含 "integer"；port 非整数 ⇒ 400（取证 http_server.cpp:451-454）
+ok 20 port-bad-20 status=400 body={"error":"invalid request body"} 判据 400 且 body 含 "invalid request body"；body 首字符非 { ⇒ replyBadRequest 400（取证 http_server.cpp:448, 234-237）
+ok 21 port-save status=200 body={"effective":8123,"ok":true,"restart_needed":true,"saved":true,"source":"cmdline"} 判据 200/saved==true/restart_needed==true; 写入端口=8124 (取证 http_server.cpp:468-471)
+ok 22 port-get-after-save status=200 body={"effective":8123,"ok":true,"restart_needed":true,"saved":8124,"source":"cmdline"} 判据 saved==8124/restart_needed==true/effective==8123/source==cmdline (取证 http_server.cpp:434-441)
+ok 23 port-settings-file-on-disk file=/tmp/run/.mpd/aurmpd-settings.json 可读=true 内容={"version":1,"port":8124} 判据 含 "port":8124 (取证 settings_store.h:31 + settings_store.c:254)
+ok 24 port-reset-to-base status=200 body={"effective":8123,"ok":true,"restart_needed":false,"saved":true,"source":"cmdline"} 复位后文件={"version":1,"port":8123} 判据 含 "port":8123
+ok 38 mpc-clear mpc -h 127.0.0.1 -p 6600 clear ⇒ exit 0 输出=volume:100% repeat: off random: off single: off consume: off 
+ok 39 mpc-update-list3 建目录=ok update=exit 0 `mpc ls` 去重命中 .mp3 行数=10 发现曲目=[t1.mp3 t10.mp3 t2.mp3] 判据 >=3 曲目目录=/tmp/e2e-music (取证 main.cpp:236-237 mpd 地址)
+ok 40 mpc-add-queue mpc add 3首(added=true) 带外mpc playlist条数=3 ⇒ GET /api/queue 长度=3 用时 1002ms (取证 http_server.cpp:2757-2760, queue.cpp:95-104, mpd_client.c:1350-1356)
+ok 25 ws-broadcast-state type=state 用时 949ms; 取证 mpd_client.c:1447-1448（"mpdstatus" 只是前端事件名，取证 player.js:105-106）
+ok 26 ws-state-keys 缺键=无 载荷={"state":1,"volume":100,"repeat":0,"single":0,"crossfade":0,"consume":0,"random":0,"songpos":-1,"elapsedTime":0,"totalTime":0,"currentsongid":-1,"queueLength":3,"queueVersion":5} (取证 mpd_client.c:1449-1452)
+ok 27 ws-set-volume volume==15 用时 997ms (取证 mpd_client.c:899-901)
+ok 28 ws-toggle-repeat repeat: {"0":"repeat=0@993ms","1":"repeat=1@995ms"} (取证 mpd_client.c 发送串与 repeat 键 :1449-1452)
+ok 29 ws-toggle-single single: {"0":"single=0@990ms","1":"single=1@992ms"} (取证 mpd_client.c 发送串与 single 键 :1449-1452)
+ok 30 ws-toggle-consume consume: {"0":"consume=0@987ms","1":"consume=1@988ms"} (取证 mpd_client.c 发送串与 consume 键 :1449-1452)
+ok 31 ws-toggle-random random: {"0":"random=0@983ms","1":"random=1@985ms"} (取证 mpd_client.c 发送串与 random 键 :1449-1452)
+ok 32 ws-audio-devices supported=false canSet=false devices数=0 用时1ms (取证 mpd_client.c:1142-1144, audio_devices.c:35-61,622-626 Linux can_set=0)
+ok 33 ws-autostart supported=false enabled=false 用时0ms (取证 mpd_client.c:258-262 Linux⇒supported:false, :264-271)
+ok 34 ws-get-mpdhost 无回包且连接正常（取证 mpd_client.c:1074 #ifdef + build-gate/config.h:25 #undef ⇒ 该 case 未编译），连接未被强制关闭=true
+ok 35 ws-queue-event 收到 type=update_queue 用时377ms; 事件名取证 mpd_client.c:1195-1200(update_queue)→player.js:111-113(playerEnqueued); 发送串取证 mpd_client.c:926-939(MPD_API_ADD_TRACK); 队列长度 3→4; 带外mpc playlist条数=4
+ok 36 ws-playback-states play/pause/stop 逐条跟随 {"play":"state=2@975ms","pause":"state=3@974ms","stop":"state=1@972ms"} 带外mpc status=volume: 15% repeat: off random: off single: off consume: off  (取证 mpd_client.c:771-814,709-710,816-817 发送串 + 1447-1453 state 键 + player.js:845-849 状态枚举)
+ok 37 ws-garbage-input 3 条非法串(未识别命令/空串/4000 字符) 后：收到 state=true 用时967ms 连接仍开=true 广播条数=43 最近 type=outputs@1798708619883 (取证 mpd_client.c:659-666,689-690)
+ok 41 queue-entry-meta 条目数=4 state.queueLength=4 判据 条目数==队列长度 且 每条含 title+url(取证 song.cpp:75-89，仓内无 `uri` 键，uri 语义=url) queue_sid=[1,2,3,4] 首条={"album":"unknown","artist":"unknown","coverArt":"","duration":2,"id":"t1.mp3","pos":0,"queue_sid":1,"title":"t1.mp3","track":0,"url":"t1.mp3","year":1900}
+ok 42 queue-length-consistency /api/queue 长度=4 == state.queueLength=4 用时0ms (取证 mpd_client.c:1452 queueLength 键)
+ok 43 mpc-play-state mpc play(exit0=true) ⇒ state=2 且 currentsongid=1 用时964ms (取证 mpd_client.c:1447-1453,1454,1464 + player.js:845-849)
+ok 44 mpc-clear-queue-zero mpc clear(exit0=true) ⇒ queueLength=0 用时761ms (取证 mpd_client.c:1452,1350-1356)
+ok 45 queue-meta-empty-ids status=404 body=Not found  判据 4xx 且非 5xx (取证 http_server.cpp:2667-2687, mongoose.c:1656-1661)
+ok 46 download-dirs-without-favorites 收藏夹文件存在=false(判据前置=不存在时仍 200；若已存在则是历史产物) status=200 body={"default":"","dirs":[]} (取证 http_server.cpp:248-249,345-365 两个文件互不影响)
+ok 47 favorites-create-folder 非法(无 name)=400 判据 4xx 非 5xx (取证 http_server.cpp:771-773)；合法(带 name)=200 生成文件=/tmp/run/.mpd/aurmpd-favorites.json 存在=true (取证 http_server.cpp:249,771-783；端点名=/api/favorites 见 :2831-2836，仓内无 /api/favorite-dir)
+SKIP 48 port-read-after-restart 由主会话容器闸门实测，已实跑通过；本脚本不重启服务（取证 main.cpp:216-227 端口优先级 -p>文件>默认）
+ok 49 method-guard-405 status=405 body={"error":"method not allowed"}  判据 405（取证 http_server.cpp:2677-2694 方法白名单校验，旧版这里不回包会越界读崩溃）
+ok 50 queue-empty-is-array status=200 body=[] 判据 200 + [] (取证 queue.cpp:95-104；此刻队列已由 44 号清空)
+ok 51 favorites-get-shape status=200 body={"folders":[{"id":"default","items":[],"name":"默认收藏夹"},{"id":"f1","items":[],"name":"e2e-f… 判据 folders/items 都是数组 (取证 http_server.cpp:2831-2833, 569-595)
+ok 52 rest-sources status=200 body={"records":[],"playSource":""}  判据 records 是数组 (取证 http_server.cpp:2780-2799)
+marker=e2e-pass
+E2E passed=48 failed=0 skipped=4
