@@ -21,14 +21,25 @@ module.exports = {
       },
       '__APP_VERSION__': JSON.stringify(APP_VERSION)
     }),
-    /*
+    // C-06 低占用：moment 的 require.context('./locale') 会把 100+ 语言包全打进群。
+    // 官方做法（ContextReplacementPlugin / IgnorePlugin）把动态 require 收窄到界面真用到的语言：
+    // 中文界面只用 zh-cn，moment 核心的 en 不走 locale 文件，所以只留 zh-cn 就够。
+    new webpack.ContextReplacementPlugin(/moment[\/\\]locale$/, /zh-cn/),
+    // C-07 低占用：产物压缩。原配置把整段 UglifyJsPlugin 用 /* */ 注释掉了（993 KB 群就这么上线），
+    // 这里恢复它并加 drop_console——58 处 console.* 不再随包上线。
     new webpack.optimize.UglifyJsPlugin({
       compress: {
         warnings: false,
-        dead_code: true
+        dead_code: true,
+        drop_console: true,
+        unused: true,
+        collapse_vars: true
+      },
+      mangle: true,
+      output: {
+        comments: false
       }
     }),
-    */
     new HtmlWebpackPlugin({
       title: 'Aurmpd',
       template: 'src/index.html'
