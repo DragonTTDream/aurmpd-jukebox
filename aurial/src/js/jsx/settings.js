@@ -9,6 +9,8 @@ import {t, getLanguage, setLanguage, languages} from '../i18n'
 import {RELAY_KEY, RELAY_DEFAULT_BASE} from './sources'
 // Step 3：下载目录（服务端 .mpd/aurmpd-download-dirs.json，跨设备共享）
 import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
+// 端口设置卡：保存端口（服务端 .mpd/aurmpd-settings.json，写入 + 重启生效）
+import {fetchPort, savePort, validatePort, PORT_DEFAULT} from './settingsStore'
 // 未识别类型的 WS 消息由 player.js 广播为 "mpdMessage" 事件（见文件头注释），
 // 自动启停开关通过它接收 {"type":"autostart", ...} 回包
 import {sendCommand} from '../mpdws'
@@ -45,7 +47,13 @@ export default class Settings extends Component {
 		downloadDirs: [],
 		downloadDefault: '',
 		newDir: '',
-		dirError: ''
+		dirError: '',
+		// 端口设置卡：saved=文件里存的，effective=本进程真正在听的口，两者不等 ⇒ 红字提示重启
+		portSaved: 0,
+		portEffective: 0,
+		portInput: '',
+		portBad: false,
+		portMsg: ''
 	};
 
 	constructor(props, context) {
@@ -70,6 +78,10 @@ export default class Settings extends Component {
 		this.setDefaultDir = this.setDefaultDir.bind(this);
 		this.removeDownloadDir = this.removeDownloadDir.bind(this);
 		this.persistDownloadDirs = this.persistDownloadDirs.bind(this);
+		// 端口设置卡
+		this.loadPort = this.loadPort.bind(this);
+		this.onPortInput = this.onPortInput.bind(this);
+		this.savePortClick = this.savePortClick.bind(this);
 
 		this._eventSub = {
 			subscriber: this,
@@ -84,6 +96,7 @@ export default class Settings extends Component {
 		this.queryAutostart();
 		this.queryAudioDevices();
 		this.loadDownloadDirs();
+		this.loadPort();
 		this.autostartTab = document.querySelector('a.item[data-tab="settings"]');
 		if (this.autostartTab) {
 			this.autostartTabHandler = () => { this.queryAutostart(); this.queryAudioDevices(); };
@@ -403,6 +416,48 @@ export default class Settings extends Component {
 		this.persistDownloadDirs(dirs, def);
 	}
 
+	/* ---------------- 端口设置（写入 + 重启生效；校验以服务端 src/http_server.cpp 同一规则为准） ---------------- */
+
+	loadPort() {
+		var self = this;
+		fetchPort().then(function (p) {
+			var saved = (p && typeof p.saved === 'number' && p.saved > 0) ? p.saved : 0;
+			var eff = (p && typeof p.effective === 'number' && p.effective > 0) ? p.effective : 0;
+			self.setState({
+				portSaved: saved,
+				portEffective: eff,
+				// 预填：有保存值用保存值，没有就用当前生效值
+				portInput: String(saved > 0 ? saved : eff),
+				portBad: false,
+				portMsg: ''
+			});
+		}, function (err) {
+			self.setState({portBad: true, portMsg: t('settings.portLoadFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
+	onPortInput(e) {
+		this.setState({portInput: e.target.value, portBad: false, portMsg: ''});
+	}
+
+	savePortClick() {
+		var self = this;
+		var bad = validatePort(this.state.portInput);
+		if (bad !== '') {
+			// 校验不过：只写红字，不发请求
+			this.setState({portBad: true, portMsg: t(bad)});
+			return;
+		}
+		var port = parseInt(String(this.state.portInput).trim(), 10);
+		savePort(port).then(function (r) {
+			var eff = (r && typeof r.effective === 'number' && r.effective > 0) ? r.effective : self.state.portEffective;
+			self.setState({portSaved: port, portEffective: eff, portBad: false, portMsg: ''});
+			Messages.message(self.props.events, t('settings.saved'), "success", "Save");
+		}, function (err) {
+			self.setState({portBad: true, portMsg: t('settings.portSaveFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
 	render() {
 		var testIcon = "circle thin";
 		switch (this.state.testState) {
@@ -496,6 +551,28 @@ export default class Settings extends Component {
 							)}
 						</div>
 					) : null}
+
+					{/* 端口设置卡：写进服务端 .mpd/aurmpd-settings.json，重启 aurmpd 才生效（全仓只有一个 mg_http_listen 调用点，不做运行时换监听）。
+					    输入框形状与上面的 Subsonic 地址逐字一致（type=text，仓库里 0 处数字输入控件，不新造控件形制）；
+					    校验用 settingsStore.validatePort（1024-65535 且 != 6600，与后端同一规则），不过只写红字不发请求 */}
+					<h3 className="ui dividing header">{t('settings.portSection')}</h3>
+					<div className="field port-field">
+						<label>{t('settings.port')}</label>
+						<input name="portInput" placeholder={t('settings.portPlaceholder')} type="text"
+							value={this.state.portInput} onInput={this.onPortInput} />
+						<div className="port-hint">{t('settings.portHint')}</div>
+						<div className="port-state">
+							<span className="port-effective">{t('settings.portEffective', {port: (this.state.portEffective > 0 ? this.state.portEffective : PORT_DEFAULT)})}</span>
+							<span className="port-saved">{t('settings.portSavedLabel', {port: (this.state.portSaved > 0 ? this.state.portSaved : PORT_DEFAULT)})}</span>
+							<button className="ui mini blue button port-save-btn" type="button" onClick={this.savePortClick}>{t('settings.save')}</button>
+						</div>
+						{this.state.portBad && this.state.portMsg ? (
+							<div className="ui pointing label port-error">{this.state.portMsg}</div>
+						) : null}
+						{(this.state.portBad === false && this.state.portSaved > 0 && this.state.portEffective > 0 && this.state.portSaved !== this.state.portEffective) ? (
+							<div className="ui pointing label port-restart">{t('settings.portRestartNeeded', {saved: this.state.portSaved, effective: this.state.portEffective})}</div>
+						) : null}
+					</div>
 
 					{/* Step 3：下载目录（可保存多个，默认目录可改；改动即 POST /api/download/dirs） */}
 					<h3 className="ui dividing header">{t('settings.downloadDirs')}</h3>

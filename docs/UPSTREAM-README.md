@@ -11,7 +11,7 @@ aurmpd名字的来源于[aurial](https://github.com/shrimpza/aurial)和[mpd](htt
 1. 预编译包下载地址：https://github.com/breezecloud/aurmpd/releases
 2. 本软件不需要安装，直接下载软件包解压到本机。windows平台已经集成了mpd软件，启动程序为winaurmpd.exe，启动后程序后台运行，状态栏有icon可以打开前端页面。在linux平台，确认电脑已经正确安装好mpd，启动程序为aurmpd。
 3. windows平台的mpd配置文件是当前目录下的mpd.conf。在第一次启动winaurmpd.exe时会自动生成mpd.conf，其中输出设备是系统默认设备，本地音乐目录默认缺省为系统“音乐”文件夹。可以手动修改配置(参考模板说明)，需重新启动才能生效。Linux平台依赖之前已经安装好mpd配置，不需要设置。
-4. 页面可以打开本机浏览器`http://127.0.0.1:8600`，或者从其它电脑打开浏览器`http://you.aurmpd.ip:8600`。
+4. 页面可以打开本机浏览器`http://127.0.0.1:8600`，或者从其它电脑打开浏览器`http://you.aurmpd.ip:8600`。8600是默认端口，可以在设置页「监听端口」改（存到`.mpd/aurmpd-settings.json`），改完要重启aurmpd才生效；命令行`-p`给的端口优先于这个文件，端口不能选6600（mpd自己的端口）。
 5. 在windows平台，程序在后台执行不会有任何信息显示；可以在命令行窗口手动执行winaurmpd.exe -d，这样程序不会退出命令并且会显示执行信息，方便问题查找。
 ## 编译
 ### 准备编译环境windows：

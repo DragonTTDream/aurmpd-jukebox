@@ -42,7 +42,7 @@ aurmpd 进程（单进程，内嵌 mongoose 事件循环）
 mpd  (127.0.0.1:6600)  ── 真实的播放引擎、本地曲库 DB、原生歌单目录
 ```
 
-- **监听地址/端口**：`0.0.0.0:8600`（`src/main.cpp:22`）——绑定全网卡，局域网任意机器可访问。
+- **监听地址/端口**：`0.0.0.0:8600`（默认常量 `src/main.cpp:23`）——绑定全网卡，局域网任意机器可访问。端口来源优先级 = `-p` 命令行（`src/main.cpp:197-212`）> 配置文件 `.mpd/aurmpd-settings.json`（`src/main.cpp:220`，读写在 `src/settings_store.c`）> 默认 `8600`；见 §5.7。
 - **静态站点根目录**：`./htdocs`（`src/main.cpp:24`），相对于进程**当前工作目录**。
 - **mpd 默认地址**：`127.0.0.1:6600`（`src/main.cpp:153-154`），可在页面里改（见 §2.9）。
 - **响应缓冲区**：单条 JSON 消息上限 `MAX_SIZE = 1024*100`（`src/mpd_client.h:34`）。
@@ -68,7 +68,7 @@ mpd  (127.0.0.1:6600)  ── 真实的播放引擎、本地曲库 DB、原生�
 1. `main()`：Windows 下先 `chcp 65001` 切 UTF-8 控制台（`src/main.cpp:144-147`）。
 2. 设置日志级别（`:151`，默认 `MG_LL_INFO`）、mpd 地址（`:153-154`）、初始化锁（`:156`）。
 3. `mg_mgr_init`（`:158`）→ Windows 启动管道线程（`:160`）→ 注册 `SIGINT` 处理器（`:164`）。
-4. `mg_http_listen("0.0.0.0:8600", server_callback, &mgr)`，失败即 `exit(EXIT_FAILURE)`（`:166-170`）。
+4. 定端口：`-p` 合法则用之（非法值忽略并 `MG_ERROR` 记因，`src/main.cpp:197-212`），否则读 `.mpd/aurmpd-settings.json`（`:220`），都没有就用默认 8600；`mg_http_listen(s_listen_on, server_callback, &mgr)`（**全仓唯一监听调用点**，`:254`），失败即 `exit(EXIT_FAILURE)`（`:254-258`）。启动日志一行 `Port source : cmdline|config|default (cmdline=…, saved=…, default=8600, listen=0.0.0.0:…)`（`:251-252`）。
 5. `mg_wakeup_init`（`:175`）→ 进入 `while(!force_exit) mg_mgr_poll(&mgr, 200)`（`:177-179`）。
 6. 退出：`mpd_clear_all()`（`:181`）→ `mg_mgr_free`（`:182`）。
 
@@ -123,7 +123,7 @@ mpd  (127.0.0.1:6600)  ── 真实的播放引擎、本地曲库 DB、原生�
 
 ### 2.3 多终端同步（同一队列，多浏览器）
 
-- **作用**：多个浏览器/终端打开 `http://<host>:8600`，看到同一份队列与播放状态，任意一端操作都在另一端可见。
+- **作用**：多个浏览器/终端打开 `http://<host>:<当前生效端口>`（默认 8600，改端口见 §5.7），看到同一份队列与播放状态，任意一端操作都在另一端可见。
 - **实现**：服务端只有**一份**队列状态（全局 `SQ`，`src/http_server.cpp:13`）与**一条** mpd 连接；状态变化由 1 Hz 轮询线程生成 JSON，经 `mg_wakeup` → `MG_EV_WAKEUP` **广播给所有 WS 连接**（`src/main.cpp:129-138`）。
 - 前端把广播消息在 `player.js:47-69` 分发：`state`→`mpdstatus` 事件、`update_queue`→`playerEnqueued`（触发重拉 `/api/queue`）、其余→`mpdMessage`（歌单等组件消费）。
 - 玩家按钮的「点亮」状态一律**跟随服务端广播**，而不是本地点击（`player.js:750-794` 注释明确写出这一点）。
@@ -227,11 +227,11 @@ mpd  (127.0.0.1:6600)  ── 真实的播放引擎、本地曲库 DB、原生�
 | **`music_directory` 规范化** | `src/winmain.c:106-175`（`NormalizeMusicDirectory`） | 把 `\` 换 `/`，相对路径补成「相对 exe 目录」的绝对路径 |
 | **命名管道退出** | `src/winpipe.cpp:3-58`（服务端）、`src/winmain.c:408-434`（客户端发 `CLOSE`） | 管道名 `\\.\pipe\AurmpdPipe`（`winpipe.hpp:7`）；收到 `CLOSE` → 置退出标志 → 最多等 3s → 强杀 |
 | **Job 对象保证子进程一起结束** | `src/winmain.c:41-61`、`:373`、`:389` | 启动器无论正常退出/崩溃/被任务管理器结束，`KILL_ON_JOB_CLOSE` 都会连带结束 `mpd.exe` 与 `aurmpd.exe` |
-| **自动打开浏览器** | `src/winmain.c:394-396`、`:486-490` | `ShellExecuteW` 打开 `http://127.0.0.1:8600`（`TARGET_URL` `:28`） |
+| **自动打开浏览器** | `src/winmain.c:394-396`、`:486-490` | `ShellExecuteW` 打开的地址**运行时按保存端口拼**：`TARGET_URL_FMT`（`src/winmain.c:42`，默认 8600）+ `BuildTargetUrl()`（`:140-147`，读同一份 `.mpd/aurmpd-settings.json`，读不到回 8600），两处调用点 `:527-529` 与 `:636-638`。启动器拉起 `aurmpd.exe` 时也把保存端口显式传成 `-p`（`:509-513`），保证浏览器打开的口与程序听的口一致 |
 
 ### 2.11 启动 / 退出 / 排错
 
-- **Linux 启动**：`cd build && setsid ./aurmpd`（需工作目录能找到 `htdocs`）。默认监听 `0.0.0.0:8600`。
+- **Linux 启动**：`cd build && setsid ./aurmpd`（需工作目录能找到 `htdocs`）。默认监听 `0.0.0.0:8600`；工作目录下的 `.mpd/aurmpd-settings.json` 里有保存端口时按它监听，`./aurmpd -p <port>` 再优先于它（见 §5.7）。
 - **Windows 启动**：双击 `winaurmpd.exe`（后台）；排错用 `winaurmpd.exe -d`（保留控制台）。
 - **退出**：
   - Linux：`Ctrl-C`（`SIGINT`，`src/main.cpp:37-42`）。⚠️ **只注册了 `SIGINT`**，`SIGTERM`/`kill` 走不到清理路径（`src/main.cpp:164`）。
@@ -546,7 +546,7 @@ curl: (7) Failed to connect           # 进程已死
 
 ### 5.6 端口 8600 / 6600 被占用
 
-**症状**：aurmpd 启动即 `Cannot listen on 0.0.0.0:8600` 并退出（`src/main.cpp:166-170`）；或 mpd 起来但连不上（6600 上跑的是**别的** mpd 实例、配置不是你以为的那份）。
+**症状**：aurmpd 启动即 `Cannot listen on 0.0.0.0:<端口>` 并退出（`src/main.cpp:254-258`；`<端口>` = `-p` 给的、或 `.mpd/aurmpd-settings.json` 里保存的、或默认 8600，启动日志的 `Port source` 行会写清用了哪一个）；或 mpd 起来但连不上（6600 上跑的是**别的** mpd 实例、配置不是你以为的那份）。
 
 **原因**：有旧进程残留；或从不同目录启动了第二个 mpd，各自读不同的 `mpd.conf`（相对路径问题，`FIX-PLAN.md` §3 记录过）。
 
@@ -555,13 +555,24 @@ curl: (7) Failed to connect           # 进程已死
 ss -ltnp | grep -E '8600|6600'      # 找占用者
 mpc -h 127.0.0.1 -p 6600 stats      # 确认 6600 上是哪个 mpd、曲库对不对
 ```
-先结束残留进程再启动；Windows 下确认 `winaurmpd.exe` 的工作目录被修正（`src/winmain.c:551-553`），避免"启动了两份 mpd、读了两份配置"。
+先结束残留进程再启动；Windows 下确认 `winaurmpd.exe` 的工作目录被修正（`src/winmain.c:551-553`），避免"启动了两份 mpd、读了两份配置"。端口若已改过，`ss -ltnp | grep -E '<当前生效端口>|6600'` 里查的应是新端口（`curl -s http://127.0.0.1:<旧端口>/api/settings/port` 的 `effective` 给出真值）。
+
+### 5.7 监听端口设置（写入 + 重启生效）
+
+- **文件**：`工作目录/.mpd/aurmpd-settings.json`，内容 `{"version":1,"port":8600}`；读写都在 `src/settings_store.c`（C99、零依赖、手写微型 JSON，写侧是「临时文件 + rename/MoveFileExA 原子替换」，与收藏卡的 `writeTextFileAtomic` 同一形制）。
+- **设置入口**：设置页「监听端口」（`aurial/src/js/jsx/settings.js`，请求封装在 `aurial/src/js/jsx/settingsStore.js`）。
+- **REST**：`GET /api/settings/port` → `{"ok":true,"saved":N,"effective":N,"restart_needed":bool,"source":"cmdline|config|default"}`；`POST /api/settings/port` + `{"port":N}` → 同形状且 `"saved":true`，非法端口回 **400** `{"error":"port must be 1024-65535 and must not be 6600 (mpd's own port)"}`（`src/http_server.cpp` 的 `replySettingsPort` / `saveSettingsPort`，两条白名单 `is_get_route`/`is_post_route` 都收了这条路由，否则会掉进静态文件分支）。
+- **优先级**：`-p` 命令行 **>** 配置文件 **>** 默认 `8600`（`src/main.cpp:197-227`，`settings_effective_port()`）。`-p` 只接受合法端口，非法则忽略并回落到配置文件/默认。
+- **生效语义**：**写入 + 重启生效**。全仓只有一个 `mg_http_listen()` 调用点（`src/main.cpp:254`），没有任何"运行时关旧监听/开新监听"的代码；保存后页面红字提示需重启（`settings.portRestartNeeded`），Windows 托盘重启会自动带 `-p <保存端口>` 拉起 aurmpd（`src/winmain.c:509-513`）并打开新端口的页面（`:527-529`、`:636-638`）。
+- **校验**：合法 = `1024–65535` 且 **≠ 6600**（mpd 自己的端口）。后端为准（`settings_port_valid()`，REST 侧 400）；前端同一规则先挡一层（`validatePort()`，正则 `^\d{4,5}$` + 范围 + `!=6600`，不过只写红字不发请求）。
+- **不开 `WITH_MPD_HOST_CHANGE`**：本轮未动 `src/mpd_client.c:1068-1111` 的死块，页面里换 mpd 后端地址/密码的入口照旧不可用（与端口设置无关）。
+- **生产环境**：换端口后防火墙放行、收藏、快捷方式、`docs/DEV.md` 的探针口径都要跟着改；`6600` 上若跑着别人的 mpd，本端口设置无法替你解决——先 `mpc -h 127.0.0.1 -p 6600 stats` 认清楚。
 
 ---
 
 ## 6. 功能边界与已知限制
 
-1. **无鉴权 + 绑定全网卡（刻意取舍）**：`0.0.0.0:8600`（`src/main.cpp:22`），HTTP 与 WS 均无任何认证/Origin 校验（`http_server.cpp`、`main.cpp:110-114`）。面向"局域网公共点歌机"是设计选择，但意味着**同一网段任何人都能完整控制播放、读曲库、枚举 mpd 输出，甚至切换 mpd 后端地址 / 设置 mpd 密码**（`MPD_API_SET_MPDHOST`/`SET_MPDPASS` 因 `WITH_MPD_HOST_CHANGE` 启用而在线可用，`src/mpd_client.c:382-426`）。
+1. **无鉴权 + 绑定全网卡（刻意取舍）**：`0.0.0.0:8600`（默认常量 `src/main.cpp:23`；端口可经设置页/配置文件/`-p` 改，见 §5.7，**改端口不改变"无鉴权"这件事**），HTTP 与 WS 均无任何认证/Origin 校验（`http_server.cpp`、`main.cpp:110-114`）。面向"局域网公共点歌机"是设计选择，但意味着**同一网段任何人都能完整控制播放、读曲库、枚举 mpd 输出，甚至切换 mpd 后端地址 / 设置 mpd 密码**（`MPD_API_SET_MPDHOST`/`SET_MPDPASS` 因 `WITH_MPD_HOST_CHANGE` 启用而在线可用，`src/mpd_client.c:382-426`）。
 2. **任意 URI 注入**：客户端 POST 的 `url` 被原样当 mpd uri（`http_server.cpp:101-106` → `mpdqueue.cpp:10`）。可以让 mpd 把任意路径当音频打开——仅限可信局域网。
 3. **输出设备切换（v1.0.2）**：Windows 上设置页可选系统检测到的扬声器（见 §7.5）；Linux 上列得出设备但 `canSet:false`（不代改系统 mpd 配置），页面上「应用」置灰。后端另有一套与 UI 无关的**输出实例**开关 `MPD_API_GET_OUTPUTS`/`TOGGLE_OUTPUT`（`mpd_client.c:196-207`），页面仍无入口。Windows 包启动时生成的是 `type "winmm"` + 系统默认设备（`src/winmain.c:282-297`）。
 4. **Subsonic 相关功能在本地场景不可用**：艺术家/专辑浏览、服务器端歌单、搜索、scrobble 全部依赖 Subsonic 服务器；未配置时这些区域不渲染（`browser.js:63-90`、`playlist.js:184-187`），scrobble 静默不生效。

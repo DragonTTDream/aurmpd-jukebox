@@ -39,6 +39,7 @@ extern char **environ;
 #include "library.hpp"
 #include "proxy.hpp"   // G7-S3 同源转发
 #include "queue_play_logic.h"
+#include "settings_store.h"   /* 端口设置：.mpd/aurmpd-settings.json（C 单元，extern "C" 已包好） */
 
 
 using json = nlohmann::json;
@@ -410,6 +411,66 @@ static void saveDownloadDirs(struct mg_connection *c, struct mg_http_message *hm
     json ok;
     ok["status"] = 1;
     replyJsonObj(c, 200, ok);
+}
+
+/* ---------------- settings: HTTP listening port ----------------
+ * File shape:  .mpd/aurmpd-settings.json   {"version":1,"port":8600}
+ * Semantics:  write + restart to take effect. src/main.cpp has the only
+ * mg_http_listen() call site in this repo, so a saved port shows up on the
+ * next aurmpd start; nothing here (re)opens a listener at runtime.
+ * Precedence: -p command line > this file > default 8600.
+ * Legal port: 1024..65535 and != 6600 (mpd's own port). The backend is the
+ * authority; the UI validates the same rule before it sends.
+ * http_cmdline_port() is defined in src/main.cpp (its -p value) and declared
+ * here locally, because this round may not touch http_server.hpp.
+ */
+extern "C" int http_cmdline_port(void);
+
+static void replySettingsPort(struct mg_connection *c) {
+    char err[160];
+    int saved, eff, cmd;
+    json out;
+    err[0] = '\0';
+    saved = settings_read_port(SETTINGS_FILE_PATH, 0, err, sizeof err);   /* 0 = 文件里没有可用值 */
+    eff = http_local_port();
+    cmd = http_cmdline_port();
+    out["ok"] = true;
+    out["saved"] = saved;
+    out["effective"] = eff;
+    out["restart_needed"] = (saved > 0 && saved != eff);
+    out["source"] = (cmd > 0) ? "cmdline" : ((saved > 0) ? "config" : "default");
+    replyJsonObj(c, 200, out);
+}
+
+static void saveSettingsPort(struct mg_connection *c, struct mg_http_message *hm) {
+    int port, eff;
+    json in, out, err;
+    if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
+    if (!parseJsonObjectText(std::string(hm->body.buf, (size_t) hm->body.len), in)) { replyBadRequest(c); return; }
+    /* 取整数用本文件既有的手段（nlohmann：is_number_integer + get<int>()，见 rmTrackBySid） */
+    if (!in.is_object() || !in.contains("port") || !in["port"].is_number_integer()) {
+        err["error"] = "port must be an integer";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    port = in["port"].get<int>();
+    if (settings_port_valid(port) == 0) {
+        err["error"] = "port must be 1024-65535 and must not be 6600 (mpd's own port)";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    if (settings_write_port(SETTINGS_FILE_PATH, port) != 0) {
+        err["error"] = "cannot write settings file";
+        replyJsonObj(c, 500, err);
+        return;
+    }
+    eff = http_local_port();
+    out["ok"] = true;
+    out["saved"] = true;                                   /* 已写进文件 */
+    out["effective"] = eff;                                /* 本次进程真正在听的口 */
+    out["restart_needed"] = (port != eff);                 /* 写了重启才生效 */
+    out["source"] = (http_cmdline_port() > 0) ? "cmdline" : "config";
+    replyJsonObj(c, 200, out);
 }
 
 /* ---------------- favorites (v2: multiple folders, legacy v1 auto-migrated) ---------------- */
@@ -2611,7 +2672,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str("/api/download/dirs"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/favorites"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/download"), NULL) ||
-                             mg_match(hm->uri, mg_str("/api/queue/cache"), NULL);
+                             mg_match(hm->uri, mg_str("/api/queue/cache"), NULL) ||
+                             mg_match(hm->uri, mg_str("/api/settings/port"), NULL);
         bool is_get_route  = mg_match(hm->uri, mg_str("/api/hello"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/queue"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/library"), NULL) ||
@@ -2621,6 +2683,7 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str("/api/download/status"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/cache/stats"), NULL) ||
                              mg_match(hm->uri, mg_str("/api/proxy"), NULL) ||
+                             mg_match(hm->uri, mg_str("/api/settings/port"), NULL) ||
                              mg_match(hm->uri, mg_str("/stream"), NULL);  // G7-S3b：/stream 为同源转发的兼容别名（同语义）
         bool method_ok = (is_post_route && mg_match(hm->method, mg_str("POST"), NULL)) ||
                          (is_get_route  && mg_match(hm->method, mg_str("GET"), NULL));
@@ -2757,6 +2820,13 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             replyDownloadDirs(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveDownloadDirs(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str("/api/settings/port"), NULL)) {
+        /* 端口设置：GET 读形状，POST 写文件（写 + 重启生效，不改本机任何监听） */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replySettingsPort(c);
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            saveSettingsPort(c, hm);
         }
     }else if(mg_match(hm->uri, mg_str("/api/favorites"), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {

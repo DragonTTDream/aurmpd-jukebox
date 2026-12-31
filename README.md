@@ -90,7 +90,7 @@
 | 开机自启 | ✅ 托盘右键 + 设置页开关（写 `HKCU\...\Run`，无需管理员权限） | ❌ 设置页自动隐藏该项；请用 `systemctl enable` |
 | 首次配置 | 首次运行自动生成 `mpd.conf`；`music_directory` 的反斜杠自动转正斜杠 | 自行编写 `mpd.conf`（路径用正斜杠；包内附 `mpd.conf.sample`） |
 | 退出方式 | 托盘右键 → Exit（连带结束 mpd 与 aurmpd） | `Ctrl+C` / `systemctl stop` |
-| 网络与播放 | `0.0.0.0:8600`，多终端共享同一队列 | 相同 |
+| 网络与播放 | `0.0.0.0:8600`（默认；设置页「监听端口」可改，重启生效），多终端共享同一队列 | 相同 |
 
 <details>
 <summary><strong>Linux：用 systemd 做开机自启</strong></summary>
@@ -123,7 +123,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now aurmpd
 
 1. 解压到**无中文、无空格**的目录（不要覆盖旧目录）；
 2. 双击 `winaurmpd.exe` → 托盘出现图标，自动拉起 mpd 与 aurmpd；
-3. 浏览器打开 `http://127.0.0.1:8600`（局域网用 `http://<本机IP>:8600`），首次按 **Ctrl+F5 强刷**；
+3. 浏览器打开 `http://127.0.0.1:8600`（局域网用 `http://<本机IP>:8600`），首次按 **Ctrl+F5 强刷**；改过「监听端口」就用改后的端口，托盘自动打开的也是那个端口；
 4. 编辑 `mpd.conf` 的 `music_directory` 指向音乐目录，再用曲库面板的 **Scan library** 扫描。
 
 ### Linux
@@ -132,7 +132,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now aurmpd
 # 1) 安装并启动 mpd（以 Debian/Ubuntu 为例）
 sudo apt install mpd libmpdclient2
 # 2) 解压发布包后运行
-./aurmpd          # 默认监听 0.0.0.0:8600
+./aurmpd          # 默认监听 0.0.0.0:8600；改过「监听端口」则按 .mpd/aurmpd-settings.json 里的端口
+./aurmpd -p 18600 # 命令行端口优先于配置文件（闸门/临时实例用）
 ```
 
 ## 配置要点
@@ -143,6 +144,15 @@ sudo apt install mpd libmpdclient2
 | `.mpd/` 目录（Windows 包） | mpd 的数据库 / 日志 / 歌单目录，**不要删除**（缺失会导致 mpd 启动失败、曲库为空） |
 | 改目录后曲库没更新 | 点曲库面板 **Scan library**；空曲库时程序会自动扫描一次 |
 | 页面无鉴权 | 仅建议在**可信局域网**内使用；如需公网访问请自行加反向代理与认证 |
+| 监听端口 | 默认 `8600`，设置页「监听端口」可改（见下方小节）；`6600` 是 mpd 自己的端口，不可占用 |
+
+### 监听端口（默认 8600）
+
+- **设置入口**：设置页 →「监听端口」→ 填数字 → 保存。写入 `工作目录/.mpd/aurmpd-settings.json`，内容形如 `{"version":1,"port":8600}`。
+- **优先级**：`-p` 命令行 **>** 配置文件 **>** 默认 `8600`。启动日志里有一行 `Port source : cmdline|config|default` 说明本次到底用了哪个。
+- **改了要重启生效**：全仓只有一处监听调用（`src/main.cpp`），保存端口**不会**在运行时换端口。保存后设置页会红字提示「已保存端口 X 与当前生效端口 Y 不同：重启 aurmpd 才生效」；Windows 托盘重启后会自动按新端口拉起 aurmpd 并打开浏览器。
+- **合法范围**：`1024–65535`，且必须 **≠ 6600**（mpd 自己的端口）。前后端同一套校验：非法值后端回 HTTP 400，前端直接红字不发请求。
+- **生产环境**：换端口后要把旧端口的防火墙/收藏/快捷方式一并改掉；同一台机器上跑多个 mpd 时，先确认 `6600` 上没有别人的 mpd（`ss -ltnp | grep -E '8600|6600'`）。
 
 ## 修复记录
 

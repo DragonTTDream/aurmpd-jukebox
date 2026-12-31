@@ -14,6 +14,8 @@ import Sources from './sources'
 import {ArrayDeleteElement, SecondsToTime} from '../util'
 import {getFavorites, getFolders, subscribeFavorites, subscribeFolders, loadFavorites, removeFavorite, createFolder, renameFolder, deleteFolder} from './favStore'
 import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
+// 端口口径：服务端真正在听的口（effective），失败时回退 JUKEBOX_PORT_FALLBACK
+import {fetchPort} from './settingsStore'
 
 /*
  * UI-6 布局（spec/ui6.md §二「目标形状」照参考面板 1 钉死）：
@@ -34,7 +36,10 @@ import {t, getLanguage, onLanguageChange, offLanguageChange} from '../i18n'
 
 // 输出与状态卡片里的端口口径（参考面板 1 右列下卡片；数字不是文案，文案在 i18n 键里）
 const MPD_PORT = 6600;
-const JUKEBOX_PORT = 8600;
+// 回退常量（唯一允许出现的一次 8600）：真实口径来自 GET /api/settings/port 的 effective
+// （端口可以是 -p 命令行、.mpd/aurmpd-settings.json 或默认值），请求失败/还没回包时用它，
+// 保证「本机 HTTP 端口」那一行永远有数字，不会白屏。
+const JUKEBOX_PORT_FALLBACK = 8600;
 
 // 导航条目（参考面板 1 左列导航列表；方案E 增加独立的「搜索」视图）
 const NAV_ITEMS = ['search', 'online', 'local', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
@@ -504,7 +509,9 @@ class FavoritesView extends Component {
 class OutputStatus extends Component {
 	state = {
 		volume: 1.0,
-		device: null
+		device: null,
+		// 本机 HTTP 端口口径：先给回退值，挂载后从 /api/settings/port 的 effective 取真值
+		port: JUKEBOX_PORT_FALLBACK
 	}
 
 	constructor(props, context) {
@@ -517,6 +524,16 @@ class OutputStatus extends Component {
 		this.onVolDown = this.onVolDown.bind(this);
 		this.onVolMove = this.onVolMove.bind(this);
 		this.onVolUp = this.onVolUp.bind(this);
+	}
+
+	componentDidMount() {
+		// 取「本进程真正在听的端口」：拿到就显示它，拿不到保持回退值（不许白屏）
+		var self = this;
+		fetchPort().then(function (p) {
+			if (p && typeof p.effective === 'number' && p.effective > 0) self.setState({port: p.effective});
+		}, function () {
+			/* 保持 JUKEBOX_PORT_FALLBACK */
+		});
 	}
 
 	componentWillUnmount() {
@@ -594,7 +611,7 @@ class OutputStatus extends Component {
 				</div>
 
 				<div className="ui6-out-row">{t('panel.output.mpd', {port: MPD_PORT})}</div>
-				<div className="ui6-out-row">{t('panel.output.http', {port: JUKEBOX_PORT})}</div>
+				<div className="ui6-out-row">{t('panel.output.http', {port: this.state.port})}</div>
 				{/* UI-6c C2（spec/ui6c.md §一 C2）：两行技术自述并成一行，文案改为用户话（i18n panel.output.sourcesNote / relayNote）；状态区总行数 -1，不新增节点类型、不引入外部资源。 */}
 				<div className="ui6-out-row ui6-out-soft">{t('panel.output.sourcesNote') + ' · ' + t('panel.output.relayNote')}</div>
 

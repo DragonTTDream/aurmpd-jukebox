@@ -40,10 +40,13 @@ cd aurial && npm ci && npm run dist          # node 12 / npm 6（lockfileVersion
 
 - **WS 探针**（不占端口）：`node /tmp/ws.js "MPD_API_GET_QUEUE,0"`；服务状态用 `/tmp/wsstate.js`
 - **REST**：`curl -s http://127.0.0.1:8600/api/queue | python3 -m json.tool | head`
+  端口不是写死的：`curl -s http://127.0.0.1:8600/api/settings/port` 回 `{"saved":…,"effective":…,"source":"cmdline|config|default"}`，探针一律用其中的 `effective`（默认 8600；`saved != effective` 说明改了端口还没重启）
 - **真浏览器**：puppeteer（`/tmp/pptr/probe2.js`）。启动参数 `{args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']}`；
   **`waitUntil:'networkidle2'` 现在可用**（框架已入库、页面零境外请求）；若测的是旧版 `htdocs`（首页仍指向 cdnjs），才需要退回 `'domcontentloaded'` + 显式等待
 - **看不了图片**：模型无图像输入，排版结论必须来自 `getBoundingClientRect()` 几何量测；截图只给用户看
-- **不抢 8600**：需要独立实例时用 `unshare -rn sh -c 'ip link set lo up; cd build && ./aurmpd &'`
+- **不抢 8600**：需要独立实例时用 `unshare -rn sh -c 'ip link set lo up; cd build && ./aurmpd &'`，
+  或在共享网络里用命令行端口 `./aurmpd -p 18600`（`-p` **优先于** `.mpd/aurmpd-settings.json`，也优先于默认 8600；
+  `-p` 只接受 1024–65535 且不等于 6600，给了非法值会被忽略并回落到配置文件/默认，日志里写原因）
   （真 mpd 集成检查：同一个 `unshare -rn` 里先 `mpd --no-daemon /home/loong/projects/aurmpd-testenv/mpd.conf &`）
 - **离线单测**（不需要 mpd / 声卡 / CMake）：`cd /tmp && gcc -I <repo>/src <repo>/test/audio_devices_test.c <repo>/src/audio_devices.c <repo>/src/json_encode.c -o t && ./t`；同一份用例可用 `x86_64-w64-mingw32-gcc ... -lwinmm` 编译后 `wine t.exe` 验证 Windows 代码路径
 - **前端断言（真浏览器 + 桩后端）**：`/tmp/pptr/wsstub.py`（静态站点 + 最小 WS，按 `SCENARIO` 回答新命令）+ `/tmp/pptr/check-audio.js`（旧版页面需拦 CDN 并补本地框架；框架入库后无需拦）

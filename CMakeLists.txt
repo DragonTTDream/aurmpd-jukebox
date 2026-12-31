@@ -70,6 +70,7 @@ set(SOURCES
     src/audio_devices.c
     src/mongoose.c
     src/json_encode.c
+    src/settings_store.c
     src/http_server.cpp
     src/song.cpp
     src/queue.cpp

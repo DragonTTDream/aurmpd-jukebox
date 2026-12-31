@@ -12,6 +12,7 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include "settings_store.h"   /* 端口设置：.mpd\aurmpd-settings.json（与 aurmpd.exe 同一份文件、同一套校验） */
 
 // 自定义布尔类型
 typedef int bool;
@@ -34,7 +35,12 @@ typedef int bool;
 #define RESTART_REQUEST_FILE L".mpd\\restart-request"
 #define RESTART_RESULT_FILE  L".mpd\\restart-result"
 
-#define TARGET_URL L"http://127.0.0.1:8600"
+/* 浏览器打开的地址跟着「保存端口」走（.mpd\aurmpd-settings.json，与 aurmpd.exe 同一份文件）：
+ * 端口设置写入文件后要重启才生效，重启时启动器读到的就是新端口，两处 ShellExecuteW 与
+ * aurmpd.exe 的 -p 用的是同一个读取函数，不会出现「浏览器打开旧端口、程序听新端口」。
+ * 读不到（没有文件 / 内容坏 / 越界）一律回默认 8600。 */
+#define TARGET_URL_FMT L"http://127.0.0.1:%d"
+#define TARGET_URL_DEFAULT L"http://127.0.0.1:8600"
 #define PIPE_NAME L"\\\\.\\pipe\\AurmpdPipe"
 #define BUFFER_SIZE 1024
 
@@ -114,6 +120,30 @@ static void ExeDirToUtf8Slashes(char* out, size_t cch) {
         out[j++] = (tmp[i] == '\\') ? '/' : tmp[i];
     }
     out[j] = '\0';
+}
+
+/* 保存的 HTTP 端口（端口设置卡写的 .mpd\aurmpd-settings.json）。
+ * 工作目录在 WinMain 开头已被 SetCurrentDirectoryW(g_exeDir) 定到 exe 目录，
+ * 所以这里的相对路径与 aurmpd.exe / mpd.exe / htdocs 解析到同一处。
+ * 文件不存在 = 还没设置过（不是错误）；内容坏 = 读函数往 errbuf 写原因并回退默认。
+ * 兜底再核一次范围：越界值（含 6600）一律当默认 8600 用。 */
+static int SavedHttpPort(void) {
+    char err[160];
+    int port;
+    err[0] = '\0';
+    port = settings_read_port(SETTINGS_FILE_PATH, SETTINGS_PORT_DEFAULT, err, sizeof(err));
+    if (settings_port_valid(port) == 0) return SETTINGS_PORT_DEFAULT;
+    return port;
+}
+
+/* 按保存端口拼浏览器地址（宽字符，缓冲区由调用方给足） */
+static void BuildTargetUrl(wchar_t *out, size_t cch) {
+    if (out == NULL || cch == 0) return;
+    out[0] = L'\0';
+    if (swprintf(out, cch, TARGET_URL_FMT, (int) SavedHttpPort()) < 0) {
+        wcsncpy(out, TARGET_URL_DEFAULT, cch - 1);
+        out[cch - 1] = L'\0';
+    }
 }
 
 /* 规范化 mpd.conf 里的 music_directory：
@@ -476,10 +506,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             // 创建aurmpd子进程   
             wchar_t command2[MAX_PATH * 2];
+            int aurmpdPort = SavedHttpPort();   /* 显式把保存端口交给 aurmpd：aurmpd 侧 -p 优先级最高 */
             if (g_exeDir[0] != L'\0') {
-                _snwprintf(command2, MAX_PATH * 2, L"\"%s\\aurmpd.exe\"", g_exeDir);
+                _snwprintf(command2, MAX_PATH * 2, L"\"%s\\aurmpd.exe\" -p %d", g_exeDir, aurmpdPort);
             } else {
-                wcscpy(command2, L"aurmpd.exe");
+                _snwprintf(command2, MAX_PATH * 2, L"aurmpd.exe -p %d", aurmpdPort);
             }
             if (!CreateProcessW(NULL, command2, NULL, NULL, FALSE, 0, NULL, g_exeDir[0] ? g_exeDir : NULL, &si, &pi)) {
                 MessageBox(hwnd, "Failed to start aurmpd process", "Error", MB_OK | MB_ICONERROR);
@@ -493,7 +524,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             
             // 启动后打开浏览器并访问指定网址
             ShowWindow(hwnd, SW_HIDE); 
-            ShellExecuteW(hwnd, L"open", TARGET_URL, NULL, NULL, SW_SHOWNOACTIVATE);
+            wchar_t targetUrl[64];
+            BuildTargetUrl(targetUrl, sizeof(targetUrl) / sizeof(targetUrl[0]));
+            ShellExecuteW(hwnd, L"open", targetUrl, NULL, NULL, SW_SHOWNOACTIVATE);
 
             // 定时检查「音频输出设备切换」请求（aurmpd 写 .mpd\restart-request）
             SetTimer(hwnd, IDT_RESTART_CHECK, 1000, NULL);
@@ -600,7 +633,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case IDM_OPEN: {
                     // 打开浏览器并访问指定网址
                     ShowWindow(hwnd, SW_HIDE); 
-                    ShellExecuteW(hwnd, L"open", TARGET_URL, NULL, NULL, SW_SHOWNOACTIVATE);
+                    wchar_t targetUrl[64];
+                    BuildTargetUrl(targetUrl, sizeof(targetUrl) / sizeof(targetUrl[0]));
+                    ShellExecuteW(hwnd, L"open", targetUrl, NULL, NULL, SW_SHOWNOACTIVATE);
                     break;
                 }
                 case IDM_AUTOSTART: {

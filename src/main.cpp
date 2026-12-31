@@ -8,6 +8,7 @@ extern "C" {
 
 #include <iostream>
 #include "http_server.hpp"
+#include "settings_store.h"   /* C 单元（extern "C" 已包好）：.mpd/aurmpd-settings.json 端口 */
 
 
 #ifdef _WIN32
@@ -173,6 +174,11 @@ static void server_callback(struct mg_connection *c, int ev, void *ev_data) {
 }
 
 static char s_listen_arg[64];   // -p 解析后的监听串（默认值 main.cpp:22 逐字不动）
+static int s_cmdline_port = 0;  // -p 命中的合法端口，0 = 命令行没给
+
+/* /api/settings/port 回复里的 "source" 用它区分 cmdline / config / default。
+ * 声明写在 http_server.cpp 里（本轮不许动 http_server.hpp）。 */
+extern "C" int http_cmdline_port(void) { return s_cmdline_port; }
 
 int main(int argc, char **argv)
 {
@@ -184,6 +190,10 @@ int main(int argc, char **argv)
     // G7-S3：闸门用 `aurmpd -p 18600` 起临时实例（规格 §五.5「不许碰生产 8600」），
     // 原来 argv 完全没解析 ⇒ -p 被无视、直接占 8600。这里只补 -p 的端口解析，
     // 监听地址（main.cpp:22 的 "0.0.0.0:8600"）与默认行为逐字不变：不给 -p 就照旧。
+    //
+    // 2026-12-31（端口设置卡）：端口来源优先级 = -p 命令行 > .mpd/aurmpd-settings.json > 默认 8600。
+    // 生效语义 = 写入 + 重启生效（全仓只有下面这一个 mg_http_listen 调用点，没有运行时换监听）。
+    // 合法端口 = 1024..65535 且 != 6600（mpd 自己的口）；-p 给了非法值时忽略 -p 并记录原因。
     for (int i = 1; i + 1 < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == 'p' && argv[i][2] == '\0') {
             const char *p = argv[i + 1];
@@ -191,10 +201,32 @@ int main(int argc, char **argv)
             for (const char *q = p; *q != '\0'; q++)
                 if (*q < '0' || *q > '9') digits = false;
             if (digits) {
-                snprintf(s_listen_arg, sizeof(s_listen_arg), "0.0.0.0:%s", p);
-                s_listen_on = s_listen_arg;
+                int parsed = atoi(p);
+                if (settings_port_valid(parsed) == 0) {
+                    MG_ERROR(("-p %s is not a valid HTTP port (need 1024-65535 and not 6600); ignoring it", p));
+                } else {
+                    snprintf(s_listen_arg, sizeof(s_listen_arg), "0.0.0.0:%s", p);
+                    s_listen_on = s_listen_arg;
+                    s_cmdline_port = parsed;
+                }
             }
         }
+    }
+
+    /* 无 -p 时用配置文件里的保存值（settings_read_port 的 fallback 传 0 ⇒ 返回 0 就是「文件里没有可用值」），
+     * 两者都没有就用默认 8600。s_listen_on 是指针，指常量还是指 s_listen_arg 都合法。 */
+    char port_err[160];
+    port_err[0] = '\0';
+    int saved_port = settings_read_port(SETTINGS_FILE_PATH, 0, port_err, sizeof(port_err));
+    int effective_port = settings_effective_port(s_cmdline_port, saved_port, SETTINGS_PORT_DEFAULT);
+    const char *port_source = (s_cmdline_port > 0) ? "cmdline"
+                            : ((saved_port > 0) ? "config" : "default");
+    if (effective_port != 0 && (s_cmdline_port > 0 || saved_port > 0)) {
+        snprintf(s_listen_arg, sizeof(s_listen_arg), "0.0.0.0:%d", effective_port);
+        s_listen_on = s_listen_arg;
+    }
+    if (port_err[0] != '\0') {
+        MG_ERROR(("Settings file %s ignored: %s", SETTINGS_FILE_PATH, port_err));
     }
     struct mg_mgr mgr;  // Mongoose 事件管理器
     struct mg_connection *c;  
@@ -215,7 +247,10 @@ int main(int argc, char **argv)
 
     // 注册信号处理函数
     signal(SIGINT, signal_handler);    
-    
+
+    MG_INFO(("Port source    : %s (cmdline=%d, saved=%d, default=%d, listen=%s)",
+             port_source, s_cmdline_port, saved_port, SETTINGS_PORT_DEFAULT, s_listen_on));
+
     if ((c = mg_http_listen(&mgr, s_listen_on, server_callback, &mgr)) == NULL) {
         MG_ERROR(("Cannot listen on %s. Use http://ADDR:PORT or :PORT",
                 s_listen_on));
