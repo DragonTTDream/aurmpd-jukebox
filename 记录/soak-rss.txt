@@ -1,0 +1,19 @@
+R5 soak probe 2026-12-31 12:57:38
+host=container debian stable-slim, production host NOT involved
+sample 1 t=60s aurmpd_RSS_KB=4764 threads=2 fds=8 mpd_RSS_KB=26052
+sample 2 t=120s aurmpd_RSS_KB=4876 threads=2 fds=11 mpd_RSS_KB=26052
+sample 3 t=180s aurmpd_RSS_KB=4876 threads=2 fds=11 mpd_RSS_KB=26052
+sample 4 t=240s aurmpd_RSS_KB=4876 threads=2 fds=11 mpd_RSS_KB=26052
+sample 5 t=300s aurmpd_RSS_KB=4876 threads=2 fds=11 mpd_RSS_KB=26052
+sample 6 t=360s aurmpd_RSS_KB=4884 threads=2 fds=11 mpd_RSS_KB=26052
+sample 7 t=420s aurmpd_RSS_KB=4884 threads=2 fds=11 mpd_RSS_KB=26052
+sample 8 t=480s aurmpd_RSS_KB=4892 threads=2 fds=11 mpd_RSS_KB=26056
+sample 9 t=540s aurmpd_RSS_KB=4892 threads=2 fds=11 mpd_RSS_KB=26056
+sample 10 t=600s aurmpd_RSS_KB=4904 threads=2 fds=11 mpd_RSS_KB=26056
+soak_sent=1200
+soak_recv=1740
+soak_recv_bytes=185092
+soak_get2xx=600
+soak_getfail=0
+soak_wsfail=0
+SOAK-CLIENT-DONE

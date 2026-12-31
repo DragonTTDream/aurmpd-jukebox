@@ -1,0 +1,33 @@
+nav_ms=2627
+dom_content_loaded_ms=1873
+load_event_ms=2459
+dom_nodes=357
+script_tags=3
+dom_serialized_bytes=17418
+js_heap_used_MB=12.7
+js_heap_total_MB=21.7
+layout_count=6
+recalc_style_count=10
+nodes_cdp=717
+requests_total=20
+requests_wire_bytes=3348247
+requests_with_content_encoding=0
+requests_failed=0
+asset index.js type=Script status=undefined wire=1386805 enc=none
+asset api/sources type=Fetch status=undefined wire=828725 enc=none
+asset css/semantic.min.css type=Stylesheet status=undefined wire=548183 enc=none
+asset js/semantic.min.js type=Script status=undefined wire=278556 enc=none
+asset js/jquery-2.2.1.min.js type=Script status=undefined wire=85744 enc=none
+asset css/themes/default/assets/fonts/icons.woff2 type=Font status=undefined wire=77269 enc=none
+asset css/default.css type=Stylesheet status=undefined wire=67753 enc=none
+asset api/queue type=Fetch status=undefined wire=10318 enc=none
+asset api/queue type=Fetch status=undefined wire=10318 enc=none
+asset api/queue type=Fetch status=undefined wire=10318 enc=none
+asset api/queue type=Fetch status=undefined wire=10318 enc=none
+asset api/queue type=Fetch status=undefined wire=10318 enc=none
+ws_messages_15s=30
+ws_bytes_15s=3870
+ws_types={"state":15,"outputs":15}
+fetch30_ms=1946
+js_heap_used_after30_MB=15.7
+R4B-DONE
