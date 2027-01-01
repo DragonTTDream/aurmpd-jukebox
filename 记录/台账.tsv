@@ -2,3 +2,7 @@
 2026-12-31T23:58	keep	/tmp/cfwork (mpd-0.23.5 源码 + cf1/cf2.mp3 + analyze.py)	中间物-受保护(可复算交叉淡变)
 2027-01-01T07:58	keep	/tmp/gate-b568.sh + /tmp/gate-b568.txt + /tmp/gate-b568.marker	中间物(B5/B6/B8 闸门脚本+日志+标记，可复跑：V110_ROOT=... bash /tmp/gate-b568.sh)
 2027-01-01T08:03	keep	/tmp/gate-b5-nc.sh + /tmp/gate-b5-nc.txt + /tmp/gate-b5-nc.marker	中间物(B5 负例闸门：根未知⇒能力位false+503，可复跑)
+2027-01-01 09:03	create	记录/进度.md(追加行)	交付物
+2027-01-01 09:03	create	build-win/aurmpd.exe	交付物
+2027-01-01 09:03	create	build-win/cross-CMakeCache.txt	交付物
+2027-01-01 09:03	create	build-win/cross-warnings.txt	交付物
