@@ -94,7 +94,9 @@ set(SOURCES
 )
 
 if(WIN32)
-    add_executable(winaurmpd src/winmain.c ${RESOURCE_FILE})
+    # winmain.c:134-135 calls settings_read_port/settings_port_valid (src/settings_store.c),
+    # so the tray target must compile that translation unit too - the link failed without it.
+    add_executable(winaurmpd src/winmain.c src/settings_store.c ${RESOURCE_FILE})
     target_link_libraries(winaurmpd PRIVATE ws2_32  ${OLE32_LIBRARY} ${UUID_LIBRARY}) 
 
     add_executable(aurmpd ${SOURCES} src/winpipe.cpp)
