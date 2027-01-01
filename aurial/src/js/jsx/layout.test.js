@@ -128,6 +128,63 @@ step('main-grid-uses-array-children',
 	returnsArray(npSrc) && returnsArray(srcSrc),
 	'nowplaying=' + returnsArray(npSrc) + ' sources=' + returnsArray(srcSrc));
 
+/* B2/B3 首屏排位（实测 2027-01-01：曲库浏览卡 top=836，视口 900）：
+ * 曲库浏览 / 曲库搜索两张卡在 .ui6-main 的 DOM 序里排到播放队列容器之前，
+ * CSS 再把中列行号钉死（卡=第 1 行、队列容器=第 2 行）；其它视图 DOM 序逐字不动，
+ * 播放队列卡不许被删。 */
+var appLayout = read(path.join(JSX_DIR, 'app.js'));
+var mainAt = appLayout.indexOf('<div className="ui6-main">');
+var mainBlock = mainAt < 0 ? '' : appLayout.slice(mainAt, mainAt + 900);
+var extraFirstAt = mainBlock.indexOf('{extraFirst ? extra : null}');
+var panelAt = mainBlock.indexOf('<div className="ui6-panel"');
+var queueAt = mainBlock.indexOf('{queue}');
+step('browse-libsearch-extra-comes-before-queue-panel-in-dom',
+	mainAt >= 0 && extraFirstAt >= 0 && panelAt >= 0 && extraFirstAt < panelAt &&
+	/var extraFirst = \(view === 'browse' \|\| view === 'libsearch'\);/.test(appLayout),
+	'extraFirstAt=' + extraFirstAt + ' panelAt=' + panelAt);
+step('browse-libsearch-css-card-row1-panel-row2',
+	/\.ui6-app\[data-view="browse"\] \.ui6-browse-card[\s\S]{0,120}?grid-row:\s*1/.test(css) &&
+	/\.ui6-app\[data-view="libsearch"\] \.ui6-libsearch-card[\s\S]{0,120}?grid-row:\s*1/.test(css) &&
+	/\.ui6-app\[data-view="browse"\] \.ui6-panel[\s\S]{0,120}?grid-row:\s*2/.test(css) &&
+	/\.ui6-app\[data-view="libsearch"\] \.ui6-panel[\s\S]{0,120}?grid-row:\s*2/.test(css),
+	'css rows missing');
+step('queue-card-stays-inside-panel-container',
+	panelAt >= 0 && queueAt > panelAt &&
+	/ui6-queue-card/.test(read(path.join(JSX_DIR, 'queue.js'))),
+	'queueAt=' + queueAt + ' panelAt=' + panelAt);
+step('other-views-keep-original-main-child-order',
+	/\{view === 'settings' \? sourcesManage : null\}\s*\{extraFirst \? null : extra\}/.test(mainBlock) &&
+	mainBlock.indexOf('{navCard}') < mainBlock.indexOf("{extraFirst ? null : extra}") &&
+	(mainBlock.match(/\{extra/g) || []).length === 2,
+	'extra slots=' + (mainBlock.match(/\{extra/g) || []).length);
+
+/* ---------- NAV-TRIM (2027-01-01, the user asked to drop the charts / artists nav items) ----------
+ * New list, verbatim, 8 ids: the old list minus charts and artists, every other id in the same
+ * relative order. Three new assertions: the array literal compared word for word, the item count
+ * is 8 with neither removed id present, and charts/artists appear zero times in app.js code lines
+ * (comment lines skipped) while the online-card branch answers 'online' only. */
+/* 2.0.0: user asked to remove the legacy 'online' (Selection) view; 7 ids remain. */
+var NAV_TRIM_EXPECT = ['search', 'local', 'browse', 'libsearch', 'playlists', 'queue', 'favorites'];
+var navLitAt = appLayout.indexOf('const NAV_ITEMS = [');
+var navLitEnd = navLitAt < 0 ? -1 : appLayout.indexOf('];', navLitAt);
+var navLit = (navLitAt < 0 || navLitEnd < 0) ? '' : appLayout.slice(navLitAt, navLitEnd + 2);
+var navIds = (navLit.match(/'[^']+'/g) || []).map(function (s) { return s.slice(1, -1); });
+step('nav-items-list-is-exactly-the-seven-approved-ids',
+	navIds.join(',') === NAV_TRIM_EXPECT.join(','),
+	'ids=' + navIds.join(','));
+step('nav-items-count-is-seven-and-charts-artists-online-are-gone',
+	navIds.length === 7 && navIds.indexOf('online') < 0 && navIds.indexOf('charts') < 0 && navIds.indexOf('artists') < 0,
+	'count=' + navIds.length);
+var appCodeLines = appLayout.split('\n').filter(function (s) {
+	var t = s.replace(/^\s+/, '');
+	return !(t.slice(0, 2) === '//' || t.slice(0, 1) === '*' || t.slice(0, 2) === '/*');
+});
+var navGoneHits = appCodeLines.filter(function (s) { return /charts|artists/.test(s); });
+step('charts-artists-online-zero-in-app-code',
+	navGoneHits.length === 0 &&
+	!/view === 'online'/.test(appLayout) && !/ui6-online-card/.test(appLayout),
+	'codeHits=' + navGoneHits.length);
+
 var i18n = read(I18N);
 var KEYS = ['panel.sources', 'panel.nowplaying', 'panel.queue', 'panel.results', 'panel.output', 'nav.menu'];
 var thinKeys = KEYS.filter(function (k) {

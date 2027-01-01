@@ -23,6 +23,11 @@
 
 ![主界面](docs/screenshots/01-main.png)
 
+## 版本：2.0（main）与 1.0 精简版（保留）
+
+- **2.0.0（当前 `main` 分支 / tag `v2.0.0`）**：在 1.0 基础上新增——本地曲库目录可配置（目录选择器 + MPD junction + 自动重扫）、本地曲库黑胶唱片动画（20s 旋转）、设置页拆为 6 个页签（基本/播放/曲库/音源/服务/Subsonic）、曲库浏览拆「缓存 / 用户自定义音乐目录」两个根并支持**当前根内单曲搜索**、在线队列链接过期重取（来源记账本 **服务端持久化** `/api/mint-book`，跨浏览器共用）、页面高度随窗口自适应、Windows 启动无 cmd 窗口（GUI 子系统）、WS 状态广播与曲库浏览卡死修复。
+- **1.0 最终版（1.0.4 精简版）**：原 `main` 的最终状态保留在分支 **`v1.0-lite`**（与 tag `v1.0.4`），**不删除**；原 Releases 中的 1.0.4 Windows/Linux 包继续可用。适合只需要基础点歌/队列/本地曲库的精简场景。
+
 ## 轻量：适合低配设备
 
 实测（x86_64 Linux，空闲状态，无播放任务）：
@@ -40,13 +45,17 @@
 
 ## 下载
 
+以下发布包为**1.0.4 精简版**（`v1.0-lite` 分支，原 1.0 最终版，保留不删除）：
+
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64** | `jukebox-1.0.4-win64.zip` | **推荐**：解压即用，自带 mpd 与托盘启动器 |
+| **Windows x64** | `jukebox-1.0.4-win64.zip` | 解压即用，自带 mpd 与托盘启动器 |
 | **Linux x86_64** | `jukebox-1.0.4-linux-x86_64.tar.gz` | 需自行安装并运行 mpd |
-| 只换前端（1.0.3 起） | `aurmpd-frontend-update.zip` | 只含 `htdocs/`：覆盖到程序目录即生效，不必重启（v1.0.4 = 界面框架去联网依赖） |
+| 只换前端（1.0.3 起） | `aurmpd-frontend-update.zip` | 只含 `htdocs/`：覆盖到程序目录即生效，不必重启 |
 
-发布页：<https://github.com/DragonTTDream/aurmpd-jukebox/releases/latest>
+发布页：<https://github.com/DragonTTDream/aurmpd-jukebox/releases>
+
+**2.0.0** 源码位于 `main` 分支（tag `v2.0.0`）；目前从源码构建（后端 + 前端命令见下文「从源码构建」，Linux 编译 `aurmpd`，Windows 交叉编译 `aurmpd.exe`/`winaurmpd.exe`，前端产物在 `build/htdocs`）。
 
 ## 功能
 

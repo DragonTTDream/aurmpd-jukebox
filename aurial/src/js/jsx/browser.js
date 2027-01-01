@@ -677,7 +677,11 @@ export class Library extends Component {
 	render() {
 		var search = (this.props.search || "").trim();
 
-		var albums = this.filteredAlbums().map(function (album) {
+		/* 2.0.0: show every filtered album; the list box itself is a fixed-height
+		 * scroll window (.library-album-list, max-height 420px + overflow auto),
+		 * the same pattern as the playback queue list (.ui6-q-list). */
+		var allAlbums = this.filteredAlbums();
+		var albums = allAlbums.map(function (album) {
 			var cached = this.albumCache[album.id];
 			return (
 				<LibraryAlbum key={album.id} subsonic={this.props.subsonic} events={this.props.events} data={album} iconSize={this.props.iconSize}
@@ -739,7 +743,7 @@ export class Library extends Component {
 						</button>
 					</div>
 					{trackSection}
-					<div className="ui inverted tiny selection list">
+					<div className="ui inverted tiny selection list library-album-list">
 						{albums}
 					</div>
 				</div>

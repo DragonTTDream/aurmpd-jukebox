@@ -228,6 +228,13 @@ int main(int argc, char **argv)
     if (port_err[0] != '\0') {
         MG_ERROR(("Settings file %s ignored: %s", SETTINGS_FILE_PATH, port_err));
     }
+    /* 2027-01-02: queue cache file limit (settings key "cache-max-files", 10..200).
+     * Read before any thread starts: the cache worker and the 1 Hz poll tick both
+     * read the runtime value. Declared in mpd_client.h (extern "C"). */
+    cache_limit_load_from_store();
+    /* 2.0.0: expose the local music directory inside the MPD music_directory
+     * (cache/local junction) and queue one rescan for the first library read. */
+    local_library_startup_apply();
     struct mg_mgr mgr;  // Mongoose 事件管理器
     struct mg_connection *c;  
 
@@ -239,6 +246,15 @@ int main(int argc, char **argv)
     mpd_lock_init(); // must run before any thread touches mpd.conn
     
     mg_mgr_init(&mgr);  // 初始化事件管理器
+    /* 2.0.0: create the wakeup socketpair BEFORE mg_http_listen starts the mpd
+     * poll thread (MG_EV_OPEN on the listening connection). Previously the poll
+     * thread could run first and mg_wakeup() was a no-op until init finished.
+     * Every WS reply and the 1 Hz state broadcast goes through mg_wakeup; with
+     * mgr->pipe invalid the UI freezes on "loading this folder" while HTTP
+     * keeps working (seen on the 12 host after the 2.0.0 deploy). */
+    if (!mg_wakeup_init(&mgr)) {
+        MG_ERROR(("wakeup socketpair init failed"));
+    }
     #ifdef _WIN32
         if (!start_thread(thread_pipe_function, NULL)) {
             MG_ERROR(("Failed to start pipe thread"));
@@ -260,9 +276,21 @@ int main(int argc, char **argv)
     MG_INFO(("Mongoose version : v%s", MG_VERSION));
     MG_INFO(("Listening on     : %s", s_listen_on));
     MG_INFO(("Web root         : [%s]", s_root_dir));    
-    mg_wakeup_init(&mgr);  // Initialise wakeup socket pair
-    // 处理事件，超时时间为 200 毫秒
+    /* 处理事件，超时时间为 200 毫秒。
+     * 2.0.0 watchdog: if mgr->pipe ever becomes invalid (wufn MG_EV_CLOSE closes
+     * both ends), re-create the socketpair so wakeup-driven replies and state
+     * broadcasts recover instead of staying dead until the next restart. */
+    uint64_t lastWakeupRetry = 0;
     while (!force_exit) {
+        if (mgr.pipe == MG_INVALID_SOCKET) {
+            uint64_t nowms = mg_millis();
+            if (nowms - lastWakeupRetry >= 2000) {
+                lastWakeupRetry = nowms;
+                if (mg_wakeup_init(&mgr)) {
+                    MG_ERROR(("wakeup socketpair re-initialised"));
+                }
+            }
+        }
         mg_mgr_poll(&mgr, 200);
     }    
     // 清理资源

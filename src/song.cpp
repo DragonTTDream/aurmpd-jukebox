@@ -71,6 +71,18 @@ int Song::getPos()const {
 void Song::setPos(unsigned int pos){
     m_pos= pos;
 }
+//get stale marker (2027-01-02)
+int Song::getStale() const {
+    return m_stale;
+}
+//set stale marker: 1 = last fetch of this entry's url failed, 0 = clean
+void Song::setStale(int stale){
+    m_stale = stale ? 1 : 0;
+}
+//set url: used by MPD_API_UPDATE_URL when the client supplies a fresh chain
+void Song::setURL(std::string url){
+    m_url = url;
+}
 //tojson
 std::string Song::toJson() const {
     json j;
@@ -83,6 +95,9 @@ std::string Song::toJson() const {
     j["year"] = m_year;
     j["duration"] = m_duration;
     j["pos"] = m_pos;
+    /* 2027-01-02: stale is always emitted (0 = present and clean). Queue::toJson()
+     * parses this string, so the queue broadcast carries the field too. */
+    j["stale"] = m_stale;
     if(m_queue_sid>=0)//-1不转queue_sid，否则会和queue默认停止时的id值混淆
         j["queue_sid"] = m_queue_sid;
     j["coverArt"] = m_coverart;

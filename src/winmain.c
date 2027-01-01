@@ -405,7 +405,9 @@ static BOOL StartMpdProcess(void) {
         wcscpy(command, L"mpd.exe mpd.conf");
     }
 
-    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL,
+    /* 2.0.0: CREATE_NO_WINDOW so mpd.exe (console subsystem) never flashes a
+     * console window at logon; SW_HIDE alone only hides it after creation. */
+    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
                         g_exeDir[0] ? g_exeDir : NULL, &si, &pi)) {
         return FALSE;
     }
@@ -512,7 +514,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             } else {
                 _snwprintf(command2, MAX_PATH * 2, L"aurmpd.exe -p %d", aurmpdPort);
             }
-            if (!CreateProcessW(NULL, command2, NULL, NULL, FALSE, 0, NULL, g_exeDir[0] ? g_exeDir : NULL, &si, &pi)) {
+            /* 2.0.0: no console window for the server child either */
+            if (!CreateProcessW(NULL, command2, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_exeDir[0] ? g_exeDir : NULL, &si, &pi)) {
                 MessageBox(hwnd, "Failed to start aurmpd process", "Error", MB_OK | MB_ICONERROR);
             } else {
                 // 保存子进程的句柄

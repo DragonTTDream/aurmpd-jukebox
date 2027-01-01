@@ -160,6 +160,37 @@ async function main() {
 	global.fetch = savedFetch;
 	step('no-fetch-load-resolves-snapshot', lf instanceof Array);
 
+	/* 11-13. 队列页收藏带 folder（2027-01-01）：favStore 收 folder 参数，
+	 *        默认夹可改名（服务端 renameFolder 对 default 无保护，前端不许挡） */
+	currentDoc = doc([defaultFolder([]), { id: 'f9', name: '队列落点', items: [] }]);
+	await store.loadFavorites();
+	var qFav = { source: 'kuwo', rid: '77', name: 'QueueFav' };
+	var okQ = await store.toggleFavorite(qFav, 'f9');
+	var cQ = lastCall();
+	step('queue-toggle-favorite-carries-selected-folder',
+		okQ === true && cQ.method === 'POST' && cQ.url === '/api/favorites' &&
+		cQ.body.action === 'add' && cQ.body.folder === 'f9' &&
+		cQ.body.items[0].id === 'kuwo:77:QueueFav',
+		JSON.stringify(cQ));
+
+	currentDoc = doc([defaultFolder([]), { id: 'f9', name: '队列落点', items: [
+		{ id: 'kuwo:77:QueueFav', name: 'QueueFav', artist: '', album: '', duration: 0, rid: '77', source: 'kuwo' }
+	] }]);
+	await store.loadFavorites();
+	var favSeenDefault = store.isFavorite(qFav);
+	var favSeenF9 = store.isFavorite(qFav, 'f9');
+	step('folder-scoped-isFavorite-does-not-leak-across-folders',
+		favSeenDefault === false && favSeenF9 === true,
+		'default=' + favSeenDefault + ' f9=' + favSeenF9);
+
+	currentDoc = doc([defaultFolder([]), { id: 'f9', name: '队列落点', items: [] }]);
+	var okRenameDefault = await store.renameFolder('default', '我的默认夹');
+	var cRen2 = lastCall();
+	step('rename-folder-accepts-default-id-without-client-guard',
+		okRenameDefault === true && cRen2.body.action === 'renameFolder' &&
+		cRen2.body.folder === 'default' && cRen2.body.name === '我的默认夹',
+		JSON.stringify(cRen2));
+
 	console.log('FAV2-TEST passed=' + passed + ' failed=' + failed);
 	if (failed > 0) process.exit(1);
 }

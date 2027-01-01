@@ -27,5 +27,7 @@
 void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char *s_root_dir);
 /* local listening port after -p parsing; used to rewrite same-origin relative URLs for downloads */
 int http_local_port(void);
+/* 2.0.0: apply the saved local-library directory link at startup (see http_server.cpp). */
+void local_library_startup_apply(void);
 #endif
 

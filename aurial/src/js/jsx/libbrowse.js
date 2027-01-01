@@ -32,6 +32,9 @@ import {EVENTS} from '../wsProtocol.js'
  */
 
 var ROOT = '/';
+/* 2.0.0: 曲库浏览分两个根：缓存（MPD music_directory 根 = cache 目录）与用户自定义音乐目录
+ * （MPD 侧是 cache/local junction，设置里的本地曲库目录）。 */
+var USER_ROOT = 'local';
 
 function baseName(uri) {
 	var s = String(uri == null ? '' : uri);
@@ -51,12 +54,23 @@ function entryKind(e) {
 
 export default class LibraryBrowse extends Component {
 	state = {
+		root: 'cache',
 		path: ROOT,
 		trail: [],
 		entries: [],
 		wrap: 0,
+		offset: 0,
+		pendingOffset: 0,
 		loading: true,
-		error: ''
+		loadingMore: false,
+		error: '',
+		/* 2.0.0: search single tracks in the current root (same idea as the local library search) */
+		search: '',
+		searchTerm: '',
+		searching: false,
+		searchResults: [],
+		searchWrapped: false,
+		searchError: ''
 	}
 
 	constructor(props, context) {
@@ -68,7 +82,13 @@ export default class LibraryBrowse extends Component {
 		props.events.subscribe(this._eventSub);
 
 		this.load = this.load.bind(this);
+		this.switchRoot = this.switchRoot.bind(this);
+		this.onSearchInput = this.onSearchInput.bind(this);
+		this.runSearch = this.runSearch.bind(this);
+		this.clearSearch = this.clearSearch.bind(this);
 		this.openDir = this.openDir.bind(this);
+		this.searchTimer = null;
+		this.searchSeq = 0;
 		this.goUp = this.goUp.bind(this);
 		this.enqueueSong = this.enqueueSong.bind(this);
 		this.playSong = this.playSong.bind(this);
@@ -76,29 +96,111 @@ export default class LibraryBrowse extends Component {
 
 	componentDidMount() {
 		// 进入浏览视图就发根目录浏览（offset=0，path='/'）
-		this.load(ROOT);
+		this.load(ROOT, 0);
 	}
 
 	componentWillUnmount() {
+		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
 		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
 			this.props.events.unsubscribe(this._eventSub);
 		}
 		this._eventSub = null;
 	}
 
-	load(path) {
+	load(path, offset) {
 		var p = String(path == null ? ROOT : path);
 		if (p === '') p = ROOT;
-		this.setState({loading: true, error: ''});
-		sendCommand(EVENTS.MPD_API_GET_BROWSE + ',0,' + p);
+		var off = Number(offset) > 0 ? Math.floor(Number(offset)) : 0;
+		var more = off > 0 && !this.state.loading;
+		this.setState({loading: !more, loadingMore: more, error: '', pendingOffset: off});
+		sendCommand(EVENTS.MPD_API_GET_BROWSE + ',' + off + ',' + p);
+	}
+
+	switchRoot(mode) {
+		var m = (mode === 'user') ? 'user' : 'cache';
+		if (m === this.state.root) return;
+		var rootPath = (m === 'user') ? USER_ROOT : ROOT;
+		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+		if (this.searchInput) this.searchInput.value = '';
+		this.setState({root: m, trail: [], path: rootPath, entries: [], wrap: 0, offset: 0,
+			loading: true, loadingMore: false, error: '', pendingOffset: 0,
+			search: '', searchTerm: '', searching: false, searchResults: [], searchWrapped: false, searchError: ''});
+		this.load(rootPath, 0);
+	}
+
+	/* ---------------- 2.0.0 search single tracks in the current root ---------------- */
+	onSearchInput(e) {
+		var self = this;
+		var raw = String((e && e.target && e.target.value) || '');
+		this.setState({search: raw});
+		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+		var term = raw.trim();
+		if (term === '') {
+			this.searchSeq++;
+			this.setState({searchTerm: '', searching: false, searchResults: [], searchWrapped: false, searchError: ''});
+			return;
+		}
+		this.searchTimer = setTimeout(function () {
+			self.searchTimer = null;
+			self.runSearch(term);
+		}, 250);
+	}
+
+	runSearch(term) {
+		var q = String(term == null ? '' : term).trim();
+		if (q === '') return;
+		q = q.replace(/[\r\n]/g, ' ');
+		this.searchSeq++;
+		this.setState({searchTerm: q, searching: true, searchResults: [], searchWrapped: false, searchError: ''});
+		sendCommand(EVENTS.MPD_API_SEARCH + ',' + q);
+	}
+
+	clearSearch() {
+		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+		this.searchSeq++;
+		if (this.searchInput) this.searchInput.value = '';
+		this.setState({search: '', searchTerm: '', searching: false, searchResults: [], searchWrapped: false, searchError: ''});
 	}
 
 	receive(event) {
 		if (event.event !== 'mpdMessage') return;
 		var msg = event.data;
-		if (!msg || msg.type !== EVENTS.BROWSE) return;
+		if (!msg) return;
+		// 2.0.0: errors (e.g. MPD "No such directory") used to leave the view stuck on
+		// "loading this folder" forever; show the server message instead.
+		if (msg.type === 'error') {
+			if (this.state.searching) {
+				this.setState({searching: false, searchError: String(msg.data || 'error')});
+				return;
+			}
+			if (!this.state.loading && !this.state.loadingMore) return;
+			this.setState({loading: false, loadingMore: false, pendingOffset: 0,
+				error: String(msg.data || 'error')});
+			return;
+		}
+		if (msg.type === EVENTS.SEARCH) {
+			if (!this.state.searching) return;
+			var sraw = Array.isArray(msg.data) ? msg.data : [];
+			var isUserRoot = this.state.root === 'user';
+			var results = [];
+			var swrapped = false;
+			for (var k = 0; k < sraw.length; k++) {
+				var row = sraw[k];
+				if (!row || typeof row !== 'object') continue;
+				if (row.type === EVENTS.WRAP) { swrapped = true; continue; }
+				if (row.type !== EVENTS.SONG) continue;
+				var uri = String(row.uri || '');
+				var inLocal = uri.indexOf(USER_ROOT + '/') === 0;
+				/* 缓存根只收缓存文件；用户自定义目录根只收 local/ 下的歌 */
+				if (isUserRoot ? !inLocal : inLocal) continue;
+				results.push(row);
+			}
+			this.setState({searching: false, searchResults: results, searchWrapped: swrapped, searchError: ''});
+			return;
+		}
+		if (msg.type !== EVENTS.BROWSE) return;
 		// 服务端 browse 回包不带请求路径，按「最近一次请求」归属：只认在飞请求期间的回包
-		if (!this.state.loading) return;
+		if (!this.state.loading && !this.state.loadingMore) return;
 		var raw = Array.isArray(msg.data) ? msg.data : [];
 		var entries = [];
 		var wrap = 0;
@@ -106,9 +208,15 @@ export default class LibraryBrowse extends Component {
 			var kind = entryKind(raw[i]);
 			if (kind === 'wrap') { wrap = Number(raw[i].count) || 0; continue; }
 			if (kind === null) continue;
+			/* 缓存根不列出 local：它是用户自定义音乐目录的 junction，单独归「用户自定义音乐目录」根 */
+			if (kind === 'directory' && this.state.root === 'cache' &&
+				String(raw[i].dir || '') === USER_ROOT) continue;
 			entries.push({kind: kind, raw: raw[i]});
 		}
-		this.setState({entries: entries, wrap: wrap, loading: false, error: ''});
+		var off = Number(this.state.pendingOffset) || 0;
+		var merged = off > 0 ? (this.state.entries || []).concat(entries) : entries;
+		this.setState({entries: merged, wrap: wrap, offset: off, pendingOffset: 0,
+			loading: false, loadingMore: false, error: ''});
 	}
 
 	openDir(entry) {
@@ -116,16 +224,16 @@ export default class LibraryBrowse extends Component {
 		var dir = String((entry.raw && entry.raw.dir) || '');
 		if (dir === '') return;
 		var trail = this.state.trail.concat([this.state.path]);
-		this.setState({trail: trail, path: dir, entries: [], wrap: 0});
-		this.load(dir);
+		this.setState({trail: trail, path: dir, entries: [], wrap: 0, offset: 0});
+		this.load(dir, 0);
 	}
 
 	goUp() {
 		var trail = this.state.trail.slice();
 		if (trail.length === 0) return;
 		var prev = trail.pop();
-		this.setState({trail: trail, path: prev, entries: [], wrap: 0});
-		this.load(prev);
+		this.setState({trail: trail, path: prev, entries: [], wrap: 0, offset: 0});
+		this.load(prev, 0);
 	}
 
 	/* 入队并播放 / 只入队：逐字照 settings.js:425-436 的既有封装形状 */
@@ -137,7 +245,8 @@ export default class LibraryBrowse extends Component {
 		this.props.events.publish({
 			event: 'playerEnqueue',
 			data: {action: play ? 'ADDPLAY' : 'ADD', tracks: [{
-				artist: '', album: '', title: entry.raw.title || baseName(uri),
+				artist: String(entry.raw.artist || ''), album: String(entry.raw.album || ''),
+				title: entry.raw.title || baseName(uri),
 				url: uri, source: 'local', duration: Number(entry.raw.duration) || 0
 			}]}
 		});
@@ -153,8 +262,11 @@ export default class LibraryBrowse extends Component {
 
 	render() {
 		var self = this;
-		var path = String(this.state.path || ROOT);
-		var atRoot = this.state.trail.length === 0 && path === ROOT;
+		var rootMode = (this.state.root === 'user') ? 'user' : 'cache';
+		var rootPath = (rootMode === 'user') ? USER_ROOT : ROOT;
+		var rootLabel = (rootMode === 'user') ? t('browse.rootUser') : t('browse.rootCache');
+		var path = String(this.state.path || rootPath);
+		var atRoot = this.state.trail.length === 0 && path === rootPath;
 		var entries = Array.isArray(this.state.entries) ? this.state.entries : [];
 		var dirs = 0, songs = 0;
 		for (var c = 0; c < entries.length; c++) {
@@ -162,69 +274,125 @@ export default class LibraryBrowse extends Component {
 			else if (entries[c].kind === 'song') songs++;
 		}
 
-		var rows = entries.map(function (entry, i) {
-			if (entry.kind === 'directory') {
+		var makeRows = function (list, prefix) {
+			return list.map(function (entry, i) {
+				if (entry.kind === 'directory') {
+					return (
+						<div className="ui6-browse-row ui6-browse-dir" key={prefix + 'd' + i} data-kind="directory"
+							data-path={entry.raw.dir}>
+							<button className="ui6-browse-dir-name" data-dir={entry.raw.dir}
+								onClick={function () { self.openDir(entry); }}>
+								<i className="folder icon"></i>
+								<span className="ui6-browse-dir-text">{entry.raw.dir}</span>
+							</button>
+							<span className="ui6-browse-kind">{t('browse.directory')}</span>
+						</div>
+					);
+				}
+				if (entry.kind === 'playlist') {
+					return (
+						<div className="ui6-browse-row ui6-browse-pl" key={prefix + 'p' + i} data-kind="playlist"
+							data-path={entry.raw.plist}>
+							<span className="ui6-browse-pl-name" data-plist={entry.raw.plist}>{entry.raw.plist}</span>
+							<span className="ui6-browse-kind">{t('browse.playlist')}</span>
+						</div>
+					);
+				}
+				var title = entry.raw.title || baseName(entry.raw.uri);
+				var artist = String(entry.raw.artist || '');
+				var label = artist !== '' ? (title + ' - ' + artist) : title;
 				return (
-					<div className="ui6-browse-row ui6-browse-dir" key={'d' + i} data-kind="directory"
-						data-path={entry.raw.dir}>
-						<button className="ui6-browse-dir-name" data-dir={entry.raw.dir}
-							onClick={function () { self.openDir(entry); }}>
-							<i className="folder icon"></i>
-							<span className="ui6-browse-dir-text">{entry.raw.dir}</span>
-						</button>
-						<span className="ui6-browse-kind">{t('browse.directory')}</span>
+					<div className="ui6-browse-row ui6-browse-song" key={prefix + 's' + i} data-kind="song"
+						data-uri={entry.raw.uri}>
+						<span className="ui6-browse-title" title={entry.raw.uri}>{label}</span>
+						<span className="ui6-browse-dur">{SecondsToTime(Number(entry.raw.duration) || 0)}</span>
+						<span className="ui6-browse-ops">
+							<button className="ui mini primary button ui6-browse-play" data-uri={entry.raw.uri}
+								onClick={function () { self.playSong(entry); }}>
+								{t('nowplaying.play')}
+							</button>
+							<button className="ui mini basic button ui6-browse-enq" data-uri={entry.raw.uri}
+								onClick={function () { self.enqueueSong(entry); }}>
+								{t('panel.enqueue')}
+							</button>
+						</span>
 					</div>
 				);
-			}
-			if (entry.kind === 'playlist') {
-				return (
-					<div className="ui6-browse-row ui6-browse-pl" key={'p' + i} data-kind="playlist"
-						data-path={entry.raw.plist}>
-						<span className="ui6-browse-pl-name" data-plist={entry.raw.plist}>{entry.raw.plist}</span>
-						<span className="ui6-browse-kind">{t('browse.playlist')}</span>
-					</div>
-				);
-			}
-			var title = entry.raw.title || baseName(entry.raw.uri);
-			return (
-				<div className="ui6-browse-row ui6-browse-song" key={'s' + i} data-kind="song"
-					data-uri={entry.raw.uri}>
-					<span className="ui6-browse-title" title={entry.raw.uri}>{title}</span>
-					<span className="ui6-browse-dur">{SecondsToTime(Number(entry.raw.duration) || 0)}</span>
-					<span className="ui6-browse-ops">
-						<button className="ui mini primary button ui6-browse-play" data-uri={entry.raw.uri}
-							onClick={function () { self.playSong(entry); }}>
-							{t('nowplaying.play')}
-						</button>
-						<button className="ui mini basic button ui6-browse-enq" data-uri={entry.raw.uri}
-							onClick={function () { self.enqueueSong(entry); }}>
-							{t('panel.enqueue')}
-						</button>
-					</span>
-				</div>
-			);
-		});
+			});
+		};
+		var rows = makeRows(entries, '');
+		var searchMode = String(this.state.search || '').trim() !== '';
+		var searchList = Array.isArray(this.state.searchResults) ? this.state.searchResults : [];
+		var searchEntries = searchList.map(function (s) { return {kind: 'song', raw: s}; });
+		var searchRows = makeRows(searchEntries, 'q');
+		var searchTerm = String(this.state.searchTerm || String(this.state.search || '').trim());
 
 		return (
-			<div className="ui6-browse" data-ui6="browse" data-path={path}
+			<div className="ui6-browse" data-ui6="browse" data-path={path} data-root={rootMode}
 				data-loading={this.state.loading ? '1' : '0'} data-count={entries.length}>
+				<div className="ui6-browse-roots" role="tablist">
+					<button className={'ui mini button ui6-browse-root-btn' + (rootMode === 'cache' ? ' active' : '')}
+						type="button" role="tab" data-browse-root="cache"
+						aria-selected={rootMode === 'cache' ? 'true' : 'false'}
+						onClick={function () { self.switchRoot('cache'); }}>
+						{t('browse.rootCache')}
+					</button>
+					<button className={'ui mini button ui6-browse-root-btn' + (rootMode === 'user' ? ' active' : '')}
+						type="button" role="tab" data-browse-root="user"
+						aria-selected={rootMode === 'user' ? 'true' : 'false'}
+						onClick={function () { self.switchRoot('user'); }}>
+						{t('browse.rootUser')}
+					</button>
+				</div>
+				<div className="ui6-browse-search">
+					<i className="search icon"></i>
+					<input ref={(el) => { this.searchInput = el; }} className="ui6-browse-search-input"
+						type="text" placeholder={t('browse.searchPlaceholder')}
+						value={this.state.search} onInput={this.onSearchInput} />
+					{this.state.search !== '' ?
+						<button type="button" className="ui mini basic button ui6-browse-search-clear"
+							onClick={this.clearSearch}>{t('search.clear')}</button> : null}
+				</div>
 				<div className="ui6-browse-bar">
 					<button className="ui mini basic button ui6-browse-up" disabled={atRoot}
 						onClick={this.goUp}>
 						{t('browse.up')}
 					</button>
 					<span className="ui6-browse-path" data-atroot={atRoot ? '1' : '0'}>
-						{atRoot ? t('browse.root') : path}
+						{atRoot ? rootLabel : path}
 					</span>
 					<span className="ui6-browse-count">{t('browse.count', {dirs: dirs, songs: songs})}</span>
 				</div>
-				{this.state.loading ? <div className="ui6-browse-loading">{t('browse.loading')}</div> : null}
-				{!this.state.loading && rows.length === 0 ?
-					<div className="ui6-browse-empty">{t('browse.empty')}</div> : null}
-				{rows.length > 0 ? <div className="ui6-browse-list">{rows}</div> : null}
-				{this.state.wrap > 0 ?
-					<div className="ui6-browse-more">{t('browse.more', {count: this.state.wrap})}</div> : null}
-				{this.state.error ? <div className="ui6-browse-error">{this.state.error}</div> : null}
+				{searchMode ? (
+					<div className="ui6-browse-search-area">
+						<div className="ui6-browse-search-status">
+							{this.state.searching ? t('browse.searching')
+								: t('browse.searchResults', {term: searchTerm, count: searchList.length})}
+						</div>
+						{this.state.searchError ? <div className="ui6-browse-error">{this.state.searchError}</div> : null}
+						{searchRows.length > 0 ? <div className="ui6-browse-list">{searchRows}</div> : null}
+						{!this.state.searching && !this.state.searchError && searchRows.length === 0 ?
+							<div className="ui6-browse-empty">{t('browse.searchNoResults')}</div> : null}
+						{this.state.searchWrapped ? <div className="ui6-browse-search-more">{t('search.more')}</div> : null}
+					</div>
+				) : (
+					<div className="ui6-browse-results">
+						{this.state.loading ? <div className="ui6-browse-loading">{t('browse.loading')}</div> : null}
+						{!this.state.loading && rows.length === 0 ?
+							<div className="ui6-browse-empty">{t('browse.empty')}</div> : null}
+						{rows.length > 0 ? <div className="ui6-browse-list">{rows}</div> : null}
+						{this.state.wrap > 0 ?
+							<div className="ui6-browse-more">
+								<span>{t('browse.more', {count: this.state.wrap})}</span>
+								<button className="ui mini basic button ui6-browse-more-btn" type="button"
+									disabled={this.state.loadingMore}
+									onClick={function () { self.load(path, self.state.wrap); }}>
+									{this.state.loadingMore ? t('browse.loading') : t('browse.loadMore')}
+								</button>
+							</div> : null}
+						{this.state.error ? <div className="ui6-browse-error">{this.state.error}</div> : null}
+					</div>
+				)}
 			</div>
 		);
 	}

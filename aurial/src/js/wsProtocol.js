@@ -41,6 +41,9 @@ export const EVENTS = {
 	 * 与 :1359-1360（每秒 poll 发开/关）。*/
 	OUTPUTNAMES: 'outputnames',
 	OUTPUTS: 'outputs',
+	/* S3b (2027-01-02): ack of MPD_API_UPDATE_URL. The reply is built verbatim as
+	 * "{\"type\":\"update_url\",\"ok\":true,\"queue_sid\":N}" in src/mpd_client.c:737-739. */
+	UPDATE_URL: 'update_url',
 	/* B2 曲库浏览 / B3 服务端搜索（2027-01-01）：
 	 * browse/search 是服务端回包的顶层 type（取证 src/mpd_client.c:1628 与 :1821）；
 	 * song/directory/playlist/wrap 是 browse 与 search 的 data[] 条目级 type
@@ -86,5 +89,9 @@ export const EVENTS = {
 	/* B2/B3（逐字节 = src/mpd_client.h:45 与 :56 的 X-macro 名；
 	 * 命令串前缀匹配取证 src/mpd_client.c:659-666，参数切分取证 :651-657） */
 	MPD_API_GET_BROWSE: 'MPD_API_GET_BROWSE',
-	MPD_API_SEARCH: 'MPD_API_SEARCH'
+	MPD_API_SEARCH: 'MPD_API_SEARCH',
+	/* S3b（2027-01-02，逐字节 = src/mpd_client.h:68 的 X-macro 名）：
+	 * 给队列条目换一条新链，参数形状 MPD_API_UPDATE_URL,<queue_sid>,<url>，
+	 * url 取第二个逗号之后的全部（取证 src/mpd_client.c:723-731） */
+	MPD_API_UPDATE_URL: 'MPD_API_UPDATE_URL'
 };

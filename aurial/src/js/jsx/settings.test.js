@@ -288,11 +288,48 @@ async function main() {
 		}
 		if (API[key] !== expect) apiMiss.push(pair[1] + '->' + key + '=' + JSON.stringify(API[key]) + ' vs ' + JSON.stringify(expect));
 	}
+	/* 计数锁 20 -> 21 -> 22 -> 23：2027-01-02 服务端新增 API_SETTINGS_CACHE，
+	   2.0.0 服务端新增 API_SETTINGS_LOCAL_LIBRARY、API_FS_DIRS、API_MINT_BOOK（src/api_paths.h），
+	   逐字节对拍一条不减，只把"常量条数"跟着契约表走；少一条依旧红。 */
 	step('api-paths-h-constants-all-match-api-js-byte-for-byte',
-		pairs === 20 && apiMiss.length === 0, 'constants=' + pairs + ' mismatch=' + apiMiss.join(','));
+		pairs === 24 && apiMiss.length === 0, 'constants=' + pairs + ' mismatch=' + apiMiss.join(','));
+	step('cache-endpoint-in-server-route-table',
+		API.SETTINGS_CACHE === '/api/settings/cache' &&
+		pathsSrc.indexOf('API_SETTINGS_CACHE') >= 0 &&
+		fs.readFileSync(path.resolve(__dirname, '../../../../src/http_server.cpp'), 'utf8')
+			.indexOf('{API_SETTINGS_CACHE,') >= 0,
+		JSON.stringify([API.SETTINGS_CACHE, 'api_paths.h=' + (pathsSrc.indexOf('API_SETTINGS_CACHE') >= 0)]));
 	step('three-new-endpoints-are-in-the-contract-table',
 		API.CAPABILITIES === '/api/capabilities' && API.LYRICS_LOCAL === '/api/lyrics/local' && API.BOOKMARK === '/api/bookmark',
 		JSON.stringify([API.CAPABILITIES, API.LYRICS_LOCAL, API.BOOKMARK]));
+	var httpSrcEarly = fs.readFileSync(path.resolve(__dirname, '../../../../src/http_server.cpp'), 'utf8');
+	step('local-library-endpoint-in-contract-and-route-table',
+		API.SETTINGS_LOCAL_LIBRARY === '/api/settings/local-library' &&
+		pathsSrc.indexOf('API_SETTINGS_LOCAL_LIBRARY') >= 0 &&
+		httpSrcEarly.indexOf('{API_SETTINGS_LOCAL_LIBRARY,') >= 0 &&
+		httpSrcEarly.indexOf('mg_str(API_SETTINGS_LOCAL_LIBRARY)') >= 0,
+		JSON.stringify([API.SETTINGS_LOCAL_LIBRARY]));
+	var llStore = require('./localLibraryStore');
+	step('local-library-store-fetches-and-saves-dir',
+		typeof llStore.fetchLocalLibrary === 'function' && typeof llStore.saveLocalLibrary === 'function' &&
+		llStore.fetchLocalLibrary.toString().indexOf('SETTINGS_LOCAL_LIBRARY') >= 0 &&
+		llStore.saveLocalLibrary.toString().indexOf('SETTINGS_LOCAL_LIBRARY') >= 0,
+		'fetch/save present');
+	step('local-library-settings-ui-block-exists',
+		fs.readFileSync(path.resolve(__dirname, './settings.js'), 'utf8').indexOf('ui6-local-library-block') >= 0 &&
+		fs.readFileSync(path.resolve(__dirname, './settings.js'), 'utf8').indexOf('saveLocalLibClick') >= 0,
+		'settings block present');
+	step('local-library-dir-picker-endpoint-and-store',
+		API.FS_DIRS === '/api/fs/dirs' &&
+		typeof llStore.fetchDirs === 'function' &&
+		llStore.fetchDirs.toString().indexOf('FS_DIRS') >= 0 &&
+		httpSrcEarly.indexOf('{API_FS_DIRS,') >= 0 && httpSrcEarly.indexOf('mg_str(API_FS_DIRS)') >= 0,
+		JSON.stringify([API.FS_DIRS]));
+	step('local-library-dir-picker-ui-exists',
+		fs.readFileSync(path.resolve(__dirname, './settings.js'), 'utf8').indexOf('ui6-dirbrowser') >= 0 &&
+		fs.readFileSync(path.resolve(__dirname, './settings.js'), 'utf8').indexOf('openDirBrowser') >= 0 &&
+		fs.readFileSync(path.resolve(__dirname, './settings.js'), 'utf8').indexOf('dirBrowserChoose') >= 0,
+		'picker ui present');
 
 	var httpSrc = fs.readFileSync(path.resolve(__dirname, '../../../../src/http_server.cpp'), 'utf8');
 	step('server-route-table-lists-the-three-new-endpoints',
@@ -482,6 +519,105 @@ async function main() {
 		(fs.readFileSync(path.join(__dirname, 'localLyricStore.js'), 'utf8').match(/fetch\(/g) || []).length === 1 &&
 		(nowSrc.match(/fetch\(/g) || []).length === 2,
 		'cap/bm/ly/nowplaying counts');
+
+	/* ---- 8. 缓存上限块（2027-01-01，前端半边；cacheStore.js 独占 fetch 调用点） ---- */
+	var cacheStore = require('./cacheStore');
+	step('cache-endpoint-is-in-the-contract-table',
+		API.SETTINGS_CACHE === '/api/settings/cache', JSON.stringify(API.SETTINGS_CACHE));
+	step('cache-store-owns-exactly-two-fetch-sites',
+		(fs.readFileSync(path.join(__dirname, 'cacheStore.js'), 'utf8').match(/fetch\(/g) || []).length === 2,
+		'cacheStore fetch sites=' + (fs.readFileSync(path.join(__dirname, 'cacheStore.js'), 'utf8').match(/fetch\(/g) || []).length);
+	step('cache-js-fetch-sites-stay-zero',
+		(settingsSrc.match(/fetch\(/g) || []).length === 0 &&
+		(settingsSrc.indexOf('fetchCache()') >= 0 || settingsSrc.indexOf('fetchCache.') >= 0),
+		'settings.js fetch( count=' + (settingsSrc.match(/fetch\(/g) || []).length);
+
+	currentPayload = {ok: true, max: 40};
+	var cg = await cacheStore.fetchCache();
+	step('cache-get-url-method-and-supported-true',
+		lastCall().url === '/api/settings/cache' && lastCall().method === 'GET' &&
+		lastCall().rawBody === null && cg.supported === true && cg.max === 40,
+		JSON.stringify(lastCall()) + ' || ' + JSON.stringify(cg));
+
+	httpFail = {status: 404, body: {ok: false, error: 'not found'}};
+	var cg404 = await cacheStore.fetchCache();
+	httpFail = null;
+	step('cache-404-hides-block-no-throw',
+		cg404.supported === false && cg404.max === 0, JSON.stringify(cg404));
+	httpFail = {status: 500, body: {ok: false, error: 'boom'}};
+	var cg500 = await cacheStore.fetchCache();
+	httpFail = null;
+	step('cache-500-also-hides-block-no-throw',
+		cg500.supported === false, JSON.stringify(cg500));
+
+	var savedCacheRes = await cacheStore.saveCache(40);
+	var cc = lastCall();
+	step('cache-save-post-url-method-body-verbatim',
+		cc.url === '/api/settings/cache' && cc.method === 'POST' && cc.rawBody === '{"max":40}' &&
+		cc.headers['Content-Type'] === 'application/json' && savedCacheRes && savedCacheRes.ok === true,
+		JSON.stringify(cc));
+	step('cache-store-refuses-out-of-range-before-fetch',
+		(await cacheStore.saveCache(9).then(function () { return 'resolved'; }, function () { return 'rejected'; })) === 'rejected' &&
+		(await cacheStore.saveCache(201).then(function () { return 'resolved'; }, function () { return 'rejected'; })) === 'rejected',
+		'range guard');
+
+	step('cache-validate-range-10-to-200',
+		cacheStore.validateCache('10') === '' && cacheStore.validateCache('200') === '' &&
+		cacheStore.validateCache('9') === 'settings.cacheBadRange' &&
+		cacheStore.validateCache('201') === 'settings.cacheBadRange' &&
+		cacheStore.validateCache('1x') === 'settings.cacheBadRange' &&
+		cacheStore.validateCache('') === 'settings.cacheBadRange' &&
+		cacheStore.CACHE_MIN === 10 && cacheStore.CACHE_MAX === 200,
+		'validate shape');
+
+	var CACHE_KEYS = ['settings.cacheSection', 'settings.cacheMax', 'settings.cacheHint',
+		'settings.cacheCurrent', 'settings.cacheBadRange', 'settings.cacheSaveFailed'];
+	var cacheStoreSrc = fs.readFileSync(path.join(__dirname, 'cacheStore.js'), 'utf8');
+	var ckEnMissing = [], ckZhMissing = [];
+	for (var ck = 0; ck < CACHE_KEYS.length; ck++) {
+		if (enBlock.indexOf("'" + CACHE_KEYS[ck] + "'") < 0) ckEnMissing.push(CACHE_KEYS[ck]);
+		if (zhBlock.indexOf("'" + CACHE_KEYS[ck] + "'") < 0) ckZhMissing.push(CACHE_KEYS[ck]);
+		/* 键的引用点：settings.js 直接 t(key)，校验键由 cacheStore.validateCache 返回后 t(bad) 显示 */
+		if (settingsSrc.indexOf("'" + CACHE_KEYS[ck] + "'") < 0 &&
+			cacheStoreSrc.indexOf("'" + CACHE_KEYS[ck] + "'") < 0) ckEnMissing.push('unused:' + CACHE_KEYS[ck]);
+	}
+	step('i18n-cache-keys-paired-en-zh-and-used',
+		ckEnMissing.length === 0 && ckZhMissing.length === 0 && CACHE_KEYS.length === 6,
+		'en=' + ckEnMissing.join(',') + ' zh=' + ckZhMissing.join(','));
+	step('cache-block-renders-only-when-endpoint-known',
+		/\{this\.state\.cacheKnown \? \(/.test(settingsSrc) &&
+		/data-cache-max=\{this\.state\.cacheMax\}/.test(settingsSrc) &&
+		/this\.saveCacheClick/.test(settingsSrc) && /onCacheInput/.test(settingsSrc) &&
+		/validateCache\(this\.state\.cacheInput\)/.test(settingsSrc) &&
+		settingsSrc.indexOf('cacheKnown: false') >= 0,
+		'render/save wiring');
+	step('cache-input-is-text-with-server-constant-range',
+		/<input className="cache-input"[^>]*type="text"/.test(settingsSrc.replace(/\s+/g, ' ')) &&
+		/settings\.cacheHint', \{min: CACHE_MIN, max: CACHE_MAX\}/.test(settingsSrc.replace(/\s+/g, ' ')),
+		'input/hint shape');
+	/* 2027-01-02: 这一条原本是"服务端 CACHE_MAX_FILES = 10 常量不许动"的死锁。
+	   上限已运行化（GET/POST /api/settings/cache 可改、持久化键 cache-max-files），
+	   常量本身按要求被删掉，所以锁改成"端点契约"：前端读写的形状、服务端必须提供的
+	   键与夹紧校验，逐条钉在这里。断言只增不减。 */
+	var serverSrc = fs.readFileSync(path.resolve(__dirname, '../../../../src/http_server.cpp'), 'utf8');
+	var storeHdr = fs.readFileSync(path.resolve(__dirname, '../../../../src/settings_store.h'), 'utf8');
+	step('cache-limit-served-by-endpoint-contract',
+		serverSrc.indexOf('mg_str(API_SETTINGS_CACHE)') >= 0 &&               /* 端点已派发（API_SETTINGS_CACHE 见 src/api_paths.h） */
+		API.SETTINGS_CACHE === '/api/settings/cache' &&
+		serverSrc.indexOf('replySettingsCache') >= 0 &&                       /* GET 处理器存在 */
+		serverSrc.indexOf('saveSettingsCache') >= 0 &&                        /* POST 处理器存在 */
+		/"cache_max_files"/.test(serverSrc) && /"max_allowed"/.test(serverSrc) &&
+		/"min"/.test(serverSrc) && /"default"/.test(serverSrc) && /"source"/.test(serverSrc) &&
+		serverSrc.indexOf('settings_cache_max_valid') >= 0 &&                 /* POST 越界先夹紧校验，不落盘 */
+		(serverSrc.match(/cacheLimitGet\(\)/g) || []).length >= 5 &&           /* 淘汰/预取/统计都读运行值 */
+		!/CACHE_MAX_FILES\s*=\s*10/.test(serverSrc),                          /* 旧常量锁的反面：常量确实已运行化 */
+		'endpoint+shape+runtime readers; server constant gone');
+	step('cache-limit-server-range-matches-frontend',
+		/#define\s+SETTINGS_CACHE_KEY\s+"cache-max-files"/.test(storeHdr) &&
+		/settings_cache_max_valid/.test(storeHdr) &&
+		parseInt((storeHdr.match(/#define\s+SETTINGS_CACHE_MIN\s+(\d+)/) || [])[1], 10) === cacheStore.CACHE_MIN &&
+		parseInt((storeHdr.match(/#define\s+SETTINGS_CACHE_MAX\s+(\d+)/) || [])[1], 10) === cacheStore.CACHE_MAX,
+		'server min/max == CACHE_MIN/CACHE_MAX (' + cacheStore.CACHE_MIN + '/' + cacheStore.CACHE_MAX + ')');
 
 	console.log('SETTINGS-TEST passed=' + passed + ' failed=' + failed);
 	if (failed > 0) process.exit(1);

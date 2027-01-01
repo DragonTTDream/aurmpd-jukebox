@@ -34,6 +34,10 @@ constexpr const char *API_SOURCES = "/api/sources";
 constexpr const char *API_FAVORITES = "/api/favorites";
 constexpr const char *API_DOWNLOAD_DIRS = "/api/download/dirs";
 constexpr const char *API_SETTINGS_PORT = "/api/settings/port";
+constexpr const char *API_SETTINGS_CACHE = "/api/settings/cache";   /* 2027-01-02: queue cache file limit (GET read + POST write, runtime effect) */
+constexpr const char *API_SETTINGS_LOCAL_LIBRARY = "/api/settings/local-library"; /* 2.0.0: local library directory (GET read + POST write, junction + MPD rescan) */
+constexpr const char *API_FS_DIRS = "/api/fs/dirs"; /* 2.0.0: directory picker for the local library folder (GET ?path=abs, one level of subdirs + roots) */
+constexpr const char *API_MINT_BOOK = "/api/mint-book"; /* 2.0.0: server-side source book for online queue entries (GET ?fp= lookup / GET all / POST upsert) */
 
 /* --- reads (GET) --- */
 constexpr const char *API_HELLO = "/api/hello";

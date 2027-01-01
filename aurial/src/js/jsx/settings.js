@@ -11,6 +11,8 @@ import {RELAY_KEY, RELAY_DEFAULT_BASE} from './sources'
 import {fetchDownloadDirs, saveDownloadDirs} from './downloadStore'
 // 端口设置卡：保存端口（服务端 .mpd/aurmpd-settings.json，写入 + 重启生效）
 import {fetchPort, savePort, validatePort, PORT_DEFAULT} from './settingsStore'
+import {fetchCache, saveCache, validateCache, CACHE_MIN, CACHE_MAX} from './cacheStore'
+import {fetchLocalLibrary, saveLocalLibrary, fetchDirs} from './localLibraryStore'
 // B8 能力自报 + B6 书签（2027-01-01）：取数封装各自一个文件（照 settingsStore.js 的形状），
 // 本文件保持 0 个 fetch 调用点（settings.test.js 有 fetch 调用点计数锁）
 import {fetchCapabilities, capabilityRows} from './capabilityStore'
@@ -62,6 +64,31 @@ export default class Settings extends Component {
 		portInput: '',
 		portBad: false,
 		portMsg: '',
+		// 缓存上限块（2027-01-01，前端半边）：cacheKnown=GET /api/settings/cache 探到端点才渲染，
+		// 探不到（404/网络拒绝/形状不认识）整块不出现，不写错误文案、不弹提示。
+		cacheKnown: false,
+		cacheMax: 0,
+		cacheInput: '',
+		cacheBad: false,
+		cacheMsg: '',
+		// 本地曲库目录（2.0.0）：探到 GET /api/settings/local-library 才渲染这一块
+		// 2.0.0 settings sub-pages (tabs)
+		settingsTab: 'general',
+		localLibKnown: false,
+		localLibDir: '',
+		localLibEffective: '',
+		localLibDefault: '',
+		localLibExists: false,
+		localLibInput: '',
+		localLibBad: false,
+		localLibMsg: '',
+		// 2.0.0 目录选择器（GET /api/fs/dirs）：打开后列子目录，点「选择此目录」即保存
+		dirBrowserOpen: false,
+		dirBrowserPath: '',
+		dirBrowserParent: '',
+		dirBrowserRoots: [],
+		dirBrowserDirs: [],
+		dirBrowserErr: '',
 		// B1 出声设备（MPD 输出）：名字与开/关分两条广播来，合并后一行一路；空数组 ⇒ 空态文案
 		outputs: [],
 		// B4 交叉淡变：crossfade=服务端 state 广播里的真值（秒），crossfadePending=最后一次点下的预设
@@ -110,6 +137,16 @@ export default class Settings extends Component {
 		this.installStateListener = this.installStateListener.bind(this);
 		this.removeStateListener = this.removeStateListener.bind(this);
 		// B8 / B6
+		this.loadLocalLibrary = this.loadLocalLibrary.bind(this);
+		this.onLocalLibInput = this.onLocalLibInput.bind(this);
+		this.saveLocalLibClick = this.saveLocalLibClick.bind(this);
+		this.openDirBrowser = this.openDirBrowser.bind(this);
+		this.loadDirBrowser = this.loadDirBrowser.bind(this);
+		this.closeDirBrowser = this.closeDirBrowser.bind(this);
+		this.dirBrowserUp = this.dirBrowserUp.bind(this);
+		this.dirBrowserRoot = this.dirBrowserRoot.bind(this);
+		this.dirBrowserEnter = this.dirBrowserEnter.bind(this);
+		this.dirBrowserChoose = this.dirBrowserChoose.bind(this);
 		this.loadCapabilities = this.loadCapabilities.bind(this);
 		this.loadBookmarks = this.loadBookmarks.bind(this);
 		this.saveCurrentBookmark = this.saveCurrentBookmark.bind(this);
@@ -137,6 +174,10 @@ export default class Settings extends Component {
 		this.queryOutputs();
 		this.loadDownloadDirs();
 		this.loadPort();
+		// 缓存上限块：先探端点，探不到就不渲染（GET 只在挂载时发一次，不在渲染路径里）
+		this.loadCache();
+		// 2.0.0 本地曲库目录：同样先探端点
+		this.loadLocalLibrary();
 		// B8/B6：打开设置页就看到服务端当前申报与当前书签列表（服务端是唯一真相）
 		this.loadCapabilities();
 		this.loadBookmarks();
@@ -671,6 +712,141 @@ export default class Settings extends Component {
 		});
 	}
 
+	/* ---------------- 缓存上限（前端半边；端点探不到就整块不渲染，见 cacheStore.js） ---------------- */
+
+	loadCache() {
+		var self = this;
+		fetchCache().then(function (c) {
+			if (!c || c.supported !== true) {
+				/* 端点不存在/形状不认识：保持 cacheKnown=false ⇒ 整块不出现，不写任何错误文案 */
+				return;
+			}
+			var n = (typeof c.max === 'number' && isFinite(c.max) && c.max > 0) ? Math.floor(c.max) : 0;
+			self.setState({cacheKnown: true, cacheMax: n, cacheInput: String(n > 0 ? n : CACHE_MIN), cacheBad: false, cacheMsg: ''});
+		}, function () {
+			/* fetchCache 自己把失败折叠成 supported:false；这里的拒绝只兜底，不显示 */
+		});
+	}
+
+	onCacheInput(e) {
+		this.setState({cacheInput: e.target.value, cacheBad: false, cacheMsg: ''});
+	}
+
+	saveCacheClick() {
+		var self = this;
+		var bad = validateCache(this.state.cacheInput);
+		if (bad !== '') {
+			// 前端拦下：只写红字，不发请求
+			this.setState({cacheBad: true, cacheMsg: t(bad, {min: CACHE_MIN, max: CACHE_MAX})});
+			return;
+		}
+		var n = parseInt(String(this.state.cacheInput).trim(), 10);
+		saveCache(n).then(function (r) {
+			var echo = (r && typeof r.max === 'number' && isFinite(r.max) && r.max > 0) ? Math.floor(r.max) : n;
+			self.setState({cacheMax: echo, cacheInput: String(echo), cacheBad: false, cacheMsg: ''});
+			Messages.message(self.props.events, t('settings.saved'), "success", "Save");
+		}, function (err) {
+			self.setState({cacheBad: true, cacheMsg: t('settings.cacheSaveFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
+	/* ---------------- 本地曲库目录（2.0.0；端点探不到就整块不渲染） ---------------- */
+
+	loadLocalLibrary() {
+		var self = this;
+		fetchLocalLibrary().then(function (c) {
+			if (!c || c.supported !== true) return;
+			self.setState({
+				localLibKnown: true,
+				localLibDir: c.dir || '',
+				localLibEffective: c.effective || '',
+				localLibDefault: c.defaultDir || '',
+				localLibExists: !!c.exists,
+				localLibInput: c.dir || '',
+				localLibBad: false,
+				localLibMsg: ''
+			});
+		}, function () {});
+	}
+
+	onLocalLibInput(e) {
+		this.setState({localLibInput: e.target.value, localLibBad: false, localLibMsg: ''});
+	}
+
+	saveLocalLibClick() {
+		this.saveLocalLibraryPath(this.state.localLibInput);
+	}
+
+	saveLocalLibraryPath(input) {
+		var self = this;
+		saveLocalLibrary(input).then(function (r) {
+			var dir = (r && typeof r.dir === 'string') ? r.dir : '';
+			var eff = (r && typeof r.effective === 'string') ? r.effective : dir;
+			self.setState({
+				localLibDir: dir,
+				localLibEffective: eff,
+				localLibDefault: (r && typeof r['default'] === 'string') ? r['default'] : self.state.localLibDefault,
+				localLibExists: !!(r && r.exists),
+				localLibInput: dir,
+				localLibBad: false,
+				localLibMsg: ''
+			});
+			Messages.message(self.props.events, t('settings.saved'), "success", "Save");
+		}, function (err) {
+			self.setState({localLibBad: true, localLibMsg: t('settings.localLibrarySaveFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
+	/* ---------------- 目录选择器（2.0.0） ---------------- */
+
+	openDirBrowser() {
+		var start = String(this.state.localLibInput || this.state.localLibEffective || '').trim();
+		this.setState({dirBrowserOpen: true, dirBrowserErr: ''});
+		this.loadDirBrowser(start);
+	}
+
+	loadDirBrowser(path) {
+		var self = this;
+		fetchDirs(path).then(function (r) {
+			if (!r || r.supported !== true) {
+				self.setState({dirBrowserOpen: false, dirBrowserErr: ''});
+				return;
+			}
+			self.setState({
+				dirBrowserPath: r.path,
+				dirBrowserParent: r.parent || '',
+				dirBrowserRoots: r.roots || [],
+				dirBrowserDirs: r.dirs || [],
+				dirBrowserErr: ''
+			});
+		}, function (err) {
+			self.setState({dirBrowserErr: t('settings.localLibraryPickFailed', {error: err && err.message ? err.message : String(err)})});
+		});
+	}
+
+	closeDirBrowser() {
+		this.setState({dirBrowserOpen: false, dirBrowserErr: ''});
+	}
+
+	dirBrowserUp() {
+		if (this.state.dirBrowserParent) this.loadDirBrowser(this.state.dirBrowserParent);
+	}
+
+	dirBrowserRoot(p) {
+		if (p) this.loadDirBrowser(p);
+	}
+
+	dirBrowserEnter(p) {
+		if (p) this.loadDirBrowser(p);
+	}
+
+	dirBrowserChoose() {
+		var path = this.state.dirBrowserPath;
+		if (!path) return;
+		this.setState({localLibInput: path, dirBrowserOpen: false, dirBrowserErr: ''});
+		this.saveLocalLibraryPath(path);
+	}
+
 	render() {
 		var testIcon = "circle thin";
 		switch (this.state.testState) {
@@ -688,6 +864,20 @@ export default class Settings extends Component {
 		return (
 			<div className="ui basic segment">
 				<form className="ui form" onSubmit={this.save}>
+					<div className="ui6-settings-tabs" role="tablist">
+						{[['general', 'settings.tabGeneral'], ['playback', 'settings.tabPlayback'], ['library', 'settings.tabLibrary'], ['sources', 'settings.tabSources'], ['service', 'settings.tabService'], ['subsonic', 'settings.tabSubsonic']].map(function (tab) {
+							var active = this.state.settingsTab === tab[0];
+							return (
+								<button key={tab[0]} type="button" role="tab" aria-selected={active ? 'true' : 'false'}
+									className={'ui6-settings-tab' + (active ? ' active' : '')}
+									data-settings-tab={tab[0]}
+									onClick={function () { this.setState({settingsTab: tab[0]}); }.bind(this)}>
+									{t(tab[1])}
+								</button>
+							);
+						}.bind(this))}
+					</div>
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'general' ? ' active' : '')} data-settings-section="lang">
 					<h3 className="ui dividing header">
 						{t('settings.language')}
 					</h3>
@@ -699,9 +889,13 @@ export default class Settings extends Component {
 						</select>
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'subsonic' ? ' active' : '')} data-settings-section="subsonic">
 					<h3 className="ui dividing header">
 						{t('settings.connection')}
 					</h3>
+					<p className="subsonic-hint">{t('settings.subsonicHint')}</p>
 					<div className="field">
 						<label>{t('settings.url')}</label>
 						<input name="url" placeholder="http://yourname.subsonic.com" type="text" onChange={this.change} value={this.state.url} />
@@ -716,7 +910,17 @@ export default class Settings extends Component {
 							<input name="password" placeholder="password" type="password" onChange={this.change} value={this.state.password} />
 						</div>
 					</div>
+					<div className="subsonic-actions">
+						<button className="ui button" type="button" onClick={this.demo}>{t('settings.demo')}</button>
+						<button className="ui icon button" type="button" onClick={this.test}>
+							<i className={testIcon + " icon"}></i>
+							{t('settings.test')}
+						</button>
+					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'general' ? ' active' : '')} data-settings-section="prefs">
 					<h3 className="ui dividing header">
 						{t('settings.preferences')}
 					</h3>
@@ -749,7 +953,9 @@ export default class Settings extends Component {
 							</div>
 						</div>
 					) : null}
+					</div>
 
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'playback' ? ' active' : '')} data-settings-section="audio">
 					{/* 音频输出设备：supported=false（未检测到设备）时整块不渲染，与「开机自启」一致；
 					    canSet=false（例如 Linux）时禁用「应用」并提示手改 mpd.conf */}
 					{this.state.audioSupported === true ? (
@@ -769,7 +975,9 @@ export default class Settings extends Component {
 							)}
 						</div>
 					) : null}
+					</div>
 
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'playback' ? ' active' : '')} data-settings-section="outputs">
 					{/* B1 出声设备开关（一路一行：名称 + 当前开/关 + 开关按钮）。
 					    名字来自 type=outputnames（GET_OUTPUTS 的回包：mpd_client.c:887-889 → mpd_put_outputs(buf,1)），
 					    开/关来自 type=outputs（每秒 poll 全量广播：:1359-1360 → mpd_put_outputs(buf,0)）；
@@ -792,6 +1000,9 @@ export default class Settings extends Component {
 						}.bind(this))}
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'playback' ? ' active' : '')} data-settings-section="crossfade">
 					{/* B4 交叉淡变：四个预设按钮，点哪个就发哪个值。服务端是**设值**不是翻转
 					    （mpd_client.c:883-885：mpd_run_crossfade(毫秒)）；当前值取服务端 state 广播里的
 					    data.crossfade（:1450,1458，单位=秒，服务端不回显毫秒）。 */}
@@ -813,6 +1024,9 @@ export default class Settings extends Component {
 						<div className="crossfade-hint">{t('settings.crossfadeHint')}</div>
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'service' ? ' active' : '')} data-settings-section="port">
 					{/* 端口设置卡：写进服务端 .mpd/aurmpd-settings.json，重启 aurmpd 才生效（全仓只有一个 mg_http_listen 调用点，不做运行时换监听）。
 					    输入框形状与上面的 Subsonic 地址逐字一致（type=text，仓库里 0 处数字输入控件，不新造控件形制）；
 					    校验用 settingsStore.validatePort（1024-65535 且 != 6600，与后端同一规则），不过只写红字不发请求 */}
@@ -835,6 +1049,100 @@ export default class Settings extends Component {
 						) : null}
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'library' ? ' active' : '')} data-settings-section="cache">
+					{/* 缓存上限块（2027-01-01，前端半边）：GET /api/settings/cache 探到才渲染。
+					    服务端当前把上限写死成 CACHE_MAX_FILES（src/http_server.cpp:1937，本轮不许碰），
+					    这条路由还没有 ⇒ GET 404 ⇒ 整块一个节点都不出现（不刷错、不弹提示）。
+					    探到之后：数字输入 + 保存，范围 10-200（与后端常量同一口径，前端先拦，拦下不发请求）。 */}
+					{this.state.cacheKnown ? (
+						<div className="ui6-cache-block" data-cache-max={this.state.cacheMax}
+							data-cache-min={CACHE_MIN} data-cache-upper={CACHE_MAX}>
+							<h3 className="ui dividing header cache-header">{t('settings.cacheSection')}</h3>
+							<div className="field cache-field">
+								<label>{t('settings.cacheMax')}</label>
+								<input className="cache-input" name="cacheInput" type="text"
+									value={this.state.cacheInput} onInput={this.onCacheInput} />
+								<div className="cache-hint">{t('settings.cacheHint', {min: CACHE_MIN, max: CACHE_MAX})}</div>
+								<div className="cache-state">
+									<span className="cache-current">{t('settings.cacheCurrent', {max: this.state.cacheMax})}</span>
+									<button className="ui mini blue button cache-save-btn" type="button"
+										onClick={this.saveCacheClick}>{t('settings.save')}</button>
+								</div>
+								{this.state.cacheBad && this.state.cacheMsg ? (
+									<div className="ui pointing label cache-error">{this.state.cacheMsg}</div>
+								) : null}
+							</div>
+						</div>
+					) : null}
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'library' ? ' active' : '')} data-settings-section="locallib">
+					{/* 2.0.0 本地曲库目录：GET /api/settings/local-library 探到才渲染。
+					    服务端保存目录并在 cache/local 建 junction，然后让 MPD 重扫曲库。 */}
+					{this.state.localLibKnown ? (
+						<div className="ui6-local-library-block" data-local-library-dir={this.state.localLibDir}
+							data-local-library-effective={this.state.localLibEffective}>
+							<h3 className="ui dividing header local-library-header">{t('settings.localLibrarySection')}</h3>
+							<div className="field local-library-field">
+								<label>{t('settings.localLibraryDir')}</label>
+								<input className="local-library-input" name="localLibraryInput" type="text"
+									placeholder={t('settings.localLibraryPlaceholder')}
+									value={this.state.localLibInput} onInput={this.onLocalLibInput} />
+								<button className="ui mini button local-library-browse-btn" type="button"
+									onClick={this.openDirBrowser}>{t('settings.localLibraryBrowse')}</button>
+								<div className="local-library-hint">{t('settings.localLibraryHint')}</div>
+								<div className="local-library-state">
+									<span className="local-library-current">{t('settings.localLibraryCurrent', {dir: (this.state.localLibEffective || t('settings.localLibraryDefault'))})}</span>
+									<button className="ui mini blue button local-library-save-btn" type="button"
+										onClick={this.saveLocalLibClick}>{t('settings.save')}</button>
+								</div>
+								{this.state.localLibBad && this.state.localLibMsg ? (
+									<div className="ui pointing label local-library-error">{this.state.localLibMsg}</div>
+								) : null}
+								{this.state.dirBrowserOpen ? (
+									<div className="ui6-dirbrowser" data-dirbrowser-path={this.state.dirBrowserPath}>
+										<div className="dirbrowser-head">
+											<span className="dirbrowser-path">{t('settings.localLibraryCurrentPath', {path: this.state.dirBrowserPath || '...'})}</span>
+											<button className="ui mini button dirbrowser-up-btn" type="button" disabled={!this.state.dirBrowserParent}
+												onClick={this.dirBrowserUp}>{t('settings.localLibraryUp')}</button>
+											<button className="ui mini button dirbrowser-close-btn" type="button"
+												onClick={this.closeDirBrowser}>×</button>
+										</div>
+										{this.state.dirBrowserErr ? (
+											<div className="ui pointing label dirbrowser-error">{this.state.dirBrowserErr}</div>
+										) : null}
+										{(this.state.dirBrowserRoots || []).length > 0 ? (
+											<div className="dirbrowser-roots">
+												<span className="dirbrowser-roots-label">{t('settings.localLibraryRoots')}:</span>
+												{(this.state.dirBrowserRoots || []).map(function (r) {
+													return <button key={r} type="button" className="ui mini button dirbrowser-root-btn"
+														onClick={this.dirBrowserRoot.bind(this, r)}>{r}</button>;
+												}.bind(this))}
+											</div>
+										) : null}
+										<div className="dirbrowser-list">
+											{(this.state.dirBrowserDirs || []).length === 0 ? (
+												<div className="dirbrowser-empty">{t('settings.localLibraryNoSubdirs')}</div>
+											) : (this.state.dirBrowserDirs || []).map(function (d) {
+												return <button key={d.path} type="button" className="ui mini button dirbrowser-dir-btn"
+													title={d.path} onClick={this.dirBrowserEnter.bind(this, d.path)}>
+													<i className="folder icon"></i>{d.name}</button>;
+											}.bind(this))}
+										</div>
+										<div className="dirbrowser-actions">
+											<button className="ui mini blue button dirbrowser-choose-btn" type="button"
+												onClick={this.dirBrowserChoose}>{t('settings.localLibraryChoose')}</button>
+										</div>
+									</div>
+								) : null}
+							</div>
+						</div>
+					) : null}
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'service' ? ' active' : '')} data-settings-section="cap">
 					{/* B8 能力自报：GET /api/capabilities 的原文（服务端由代码事实导出），纯展示 */}
 					<h3 className="ui dividing header capabilities-header">{t('settings.capabilitiesHeader')}</h3>
 					<div className="field capabilities-field">
@@ -872,6 +1180,9 @@ export default class Settings extends Component {
 						)}
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'general' ? ' active' : '')} data-settings-section="bookmarks">
 					{/* B6 书签：GET /api/bookmark 列表；点一行 = 现有队列 API 入队并播放；「收藏当前播放」= POST add */}
 					<h3 className="ui dividing header bookmarks-header">{t('settings.bookmarksHeader')}</h3>
 					<div className="field bookmarks-field">
@@ -899,6 +1210,9 @@ export default class Settings extends Component {
 						</div>
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'sources' ? ' active' : '')} data-settings-section="dldirs">
 					{/* Step 3：下载目录（可保存多个，默认目录可改；改动即 POST /api/download/dirs） */}
 					<h3 className="ui dividing header">{t('settings.downloadDirs')}</h3>
 					<div className="field dl-dirs-field">
@@ -932,6 +1246,9 @@ export default class Settings extends Component {
 						) : null}
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'sources' ? ' active' : '')} data-settings-section="relay">
 					{/* G3 代流基址：输入框形状与上面的 Subsonic 地址逐字一致；
 					    在线直链播放前会被改写成 `<基址>?u=<编码后的直链>&h=<base64 头>`，
 					    由代流替 mpd 注入 Referer/User-Agent（mpd 该 build 的 curl 插件无 header 项） */}
@@ -945,6 +1262,9 @@ export default class Settings extends Component {
 						) : null}
 					</div>
 
+					</div>
+
+					<div className={"ui6-settings-section" + (this.state.settingsTab === 'service' ? ' active' : '')} data-settings-section="about">
 					<div className="ui section divider"></div>
 
 					<h3 className="ui dividing header">
@@ -956,12 +1276,9 @@ export default class Settings extends Component {
 						<p><strong>{t('settings.version')}:</strong> {APP_VERSION} &nbsp;·&nbsp; <strong>{t('settings.license')}:</strong> {LICENSE_NAME}</p>
 						<p className="repo-note">{t('settings.repoNote')}</p>
 					</div>
+					</div>
+
 										<button className="ui blue button" type="submit">{t('settings.save')}</button>
-					<button className="ui button" onClick={this.demo}>{t('settings.demo')}</button>
-					<button className="ui icon button" onClick={this.test}>
-						<i className={testIcon + " icon"}></i>
-						{t('settings.test')}
-					</button>
 				</form>
 
 				<Prompt ref={(r) => {this.demoPrompt = r;} } title={t('settings.demoTitle')}

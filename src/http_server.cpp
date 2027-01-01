@@ -10,6 +10,7 @@
 #include <set>
 #include <algorithm>
 #include <cstring>
+#include <cctype>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -29,6 +30,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <fcntl.h>     /* 2027-01-02: O_WRONLY/O_CREAT/O_TRUNC for the curl -w capture */
 extern char **environ;
 #endif
 #include "http_server.hpp"
@@ -472,6 +474,92 @@ static void saveSettingsPort(struct mg_connection *c, struct mg_http_message *hm
     out["effective"] = eff;                                /* 本次进程真正在听的口 */
     out["restart_needed"] = (port != eff);                 /* 写了重启才生效 */
     out["source"] = (http_cmdline_port() > 0) ? "cmdline" : "config";
+    replyJsonObj(c, 200, out);
+}
+
+/* ---------------- settings: queue cache file limit (2027-01-02) ----------------
+ * File shape:  .mpd/aurmpd-settings.json   {"version":1,"port":8600,"cache-max-files":10}
+ * Runtime shape: the cache scheduler keeps the value in g_cacheMaxFiles (see the
+ * cache section), so POST takes effect on the next prefetch/eviction - NO restart.
+ * Legal range and default: SETTINGS_CACHE_MIN / SETTINGS_CACHE_MAX /
+ * SETTINGS_CACHE_DEFAULT in src/settings_store.h (10 / 200 / 10). An out-of-range
+ * POST is a 400 and writes nothing; the same range is what the frontend validates.
+ * Response shape (both verbs):
+ *   {"ok":true,"cache_max_files":N,"max":N,"min":10,"max_allowed":200,"default":10,
+ *    "source":"config|default"}
+ * "max" is the CURRENT limit (the key aurial/src/js/jsx/cacheStore.js reads), and
+ * "cache_max_files" carries the same number under the spec name. "max_allowed" is
+ * the upper bound, so the range never lives only in the frontend.
+ * The cache-limit getters live in the cache section below; forward-declared here
+ * because this endpoint is registered above it.
+ */
+static int cacheLimitGet(void);
+static void cacheLimitSetRuntime(int v);
+/* 2.0.0 local library directory setting (implementation lives in the cache
+ * helper block below so it can use cacheDirPath/utf8ToWide). */
+static void replySettingsLocalLibrary(struct mg_connection *c);
+static void saveSettingsLocalLibrary(struct mg_connection *c, struct mg_http_message *hm);
+static void replyFsDirs(struct mg_connection *c, struct mg_http_message *hm);
+static void replyMintBook(struct mg_connection *c, struct mg_http_message *hm);
+static void saveMintBook(struct mg_connection *c, struct mg_http_message *hm);
+
+static void replySettingsCache(struct mg_connection *c) {
+    json out;
+    int cur = cacheLimitGet();
+    out["ok"] = true;
+    out["cache_max_files"] = cur;
+    out["max"] = cur;
+    out["min"] = SETTINGS_CACHE_MIN;
+    out["max_allowed"] = SETTINGS_CACHE_MAX;
+    out["default"] = SETTINGS_CACHE_DEFAULT;
+    out["source"] = "config";   /* a saved value, the default, or a clamped saved value */
+    replyJsonObj(c, 200, out);
+}
+
+static void saveSettingsCache(struct mg_connection *c, struct mg_http_message *hm) {
+    int value, eff;
+    json in, out, err;
+
+    if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
+    if (!parseJsonObjectText(std::string(hm->body.buf, (size_t) hm->body.len), in)) { replyBadRequest(c); return; }
+    /* "max" is the key the frontend sends; "cache_max_files" is accepted as an alias */
+    if (!in.is_object() ||
+        (!in.contains("max") && !in.contains("cache_max_files"))) {
+        err["error"] = "max must be an integer";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    {
+        const json &v = in.contains("max") ? in["max"] : in["cache_max_files"];
+        if (!v.is_number_integer()) {
+            err["error"] = "max must be an integer";
+            replyJsonObj(c, 400, err);
+            return;
+        }
+        value = v.get<int>();
+    }
+    if (settings_cache_max_valid(value) == 0) {
+        err["error"] = "max must be " + std::to_string(SETTINGS_CACHE_MIN) + "-" +
+                       std::to_string(SETTINGS_CACHE_MAX);
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    if (settings_write_cache_max(SETTINGS_FILE_PATH, value) != 0) {
+        err["error"] = "cannot write settings file";
+        replyJsonObj(c, 500, err);
+        return;
+    }
+    cacheLimitSetRuntime(value);          /* takes effect on the next prefetch/eviction */
+    eff = cacheLimitGet();
+    out["ok"] = true;
+    out["cache_max_files"] = eff;
+    out["max"] = eff;
+    out["min"] = SETTINGS_CACHE_MIN;
+    out["max_allowed"] = SETTINGS_CACHE_MAX;
+    out["default"] = SETTINGS_CACHE_DEFAULT;
+    out["source"] = "config";
+    out["saved"] = true;
+    out["restart_needed"] = false;        /* runtime value, no restart involved */
     replyJsonObj(c, 200, out);
 }
 
@@ -1026,6 +1114,10 @@ static const ApiRouteInfo kApiRoutes[] = {
     {API_DOWNLOAD,           false, true,  false},
     {API_DOWNLOAD_STATUS,    true,  false, false},
     {API_SETTINGS_PORT,      true,  true,  false},
+    {API_SETTINGS_CACHE,     true,  true,  false},   /* 2027-01-02: cache file limit */
+    {API_SETTINGS_LOCAL_LIBRARY, true, true, false}, /* 2.0.0: local library directory */
+    {API_FS_DIRS,            true,  false, false},   /* 2.0.0: directory picker listing */
+    {API_MINT_BOOK,          true,  true,  false},   /* 2.0.0: server-side source book (mint book) */
     {API_PROXY,              true,  false, false},
     {API_CAPABILITIES,       true,  false, false},
     {API_LYRICS_LOCAL,       true,  false, false},
@@ -1041,6 +1133,7 @@ static const char *kWsFrontendCommands[] = {
     "MPD_API_ADD_PLAYLIST",
     "MPD_API_RM_PLAYLIST",
     "MPD_API_UPDATE_DB",
+    "MPD_API_UPDATE_URL",   /* 2027-01-02: client-fed chain refresh (ws_commands self-report) */
     "MPD_API_GET_AUTOSTART",
     "MPD_API_SET_AUTOSTART",
     "MPD_API_GET_AUDIO_DEVICES",
@@ -1605,10 +1698,16 @@ static std::wstring quoteW(const std::wstring &a) {
     return out;
 }
 
-/* 直接传 argv（CreateProcessW），不再经过 cmd.exe：中文路径按 UTF-16 传，元字符不解释 */
-static int runCurlDirect(const std::string &fullPath, const std::string &url) {
-    std::wstring cmd = L"curl.exe -L --fail --silent --show-error --max-redirs 3 --proto-redir =http,https -o " +
-        quoteW(utf8ToWide(fullPath)) + L" " + quoteW(utf8ToWide(url));
+/* 直接传 argv（CreateProcessW），不再经过 cmd.exe：中文路径按 UTF-16 传，元字符不解释。
+ * 2027-01-02: -w %{http_code} makes curl print the FINAL response code (after -L
+ * redirects) on stdout; when httpCodeOut != NULL that stdout is captured through an
+ * inherited pipe so the worker can log the HTTP code next to the curl exit code.
+ * rc semantics are unchanged (curl's exit code), so every existing caller behaves
+ * exactly as before. */
+static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut) {
+    std::wstring cmd = L"curl.exe -L --fail --silent --show-error --max-redirs 3 --proto-redir =http,https " +
+        (httpCodeOut != NULL ? std::wstring(L"-w %{http_code} ") : std::wstring()) +
+        L"-o " + quoteW(utf8ToWide(fullPath)) + L" " + quoteW(utf8ToWide(url));
     std::vector<wchar_t> cmdline(cmd.begin(), cmd.end());
     cmdline.push_back(L'\0');
     STARTUPINFOW si;
@@ -1616,14 +1715,50 @@ static int runCurlDirect(const std::string &fullPath, const std::string &url) {
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
-    if (!CreateProcessW(NULL, &cmdline[0], NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+    HANDLE hRead = NULL, hWrite = NULL;
+    if (httpCodeOut != NULL) {
+        SECURITY_ATTRIBUTES sa;
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = NULL;
+        sa.bInheritHandle = TRUE;                       /* the write end is inheritable */
+        if (!CreatePipe(&hRead, &hWrite, &sa, 0)) { hRead = NULL; hWrite = NULL; }
+        else SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);   /* keep the read end ours */
+        si.hStdOutput = hWrite;
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);  /* curl's --show-error text stays on ours */
+        si.dwFlags |= STARTF_USESTDHANDLES;
+    }
+    if (!CreateProcessW(NULL, &cmdline[0], NULL, NULL, (hWrite != NULL) ? TRUE : FALSE,
+                        CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        if (hWrite != NULL) { CloseHandle(hWrite); CloseHandle(hRead); }
         return -1;
+    }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (httpCodeOut != NULL) {
+        char num[24];
+        size_t got = 0;
+        *httpCodeOut = 0;
+        if (hWrite != NULL) CloseHandle(hWrite);        /* our copy: EOF after the child exits */
+        if (hRead != NULL) {
+            for (;;) {
+                DWORD n = 0;
+                if (!ReadFile(hRead, num + got, (DWORD) (sizeof num - got - 1), &n, NULL) || n == 0) break;
+                got += (size_t) n;
+                if (got >= sizeof num - 1) break;
+            }
+            num[got] = '\0';
+            *httpCodeOut = (long) strtoll(num, NULL, 10);
+            CloseHandle(hRead);
+        }
+    }
     return (int) code;
+}
+
+static int runCurlDirect(const std::string &fullPath, const std::string &url) {
+    return runCurlDirectHttp(fullPath, url, NULL);
 }
 
 static bool curlExists(void) {
@@ -1651,21 +1786,72 @@ static bool curlExists(void) {
     return access("/usr/bin/curl", X_OK) == 0 || access("/usr/local/bin/curl", X_OK) == 0;
 }
 
-/* 直接传 argv（posix_spawnp），不再经过 shell：URL/路径中的元字符只是一段数据 */
-static int runCurlDirect(const std::string &fullPath, const std::string &url) {
-    char *argv[] = {
+/* 直接传 argv（posix_spawnp），不再经过 shell：URL/路径中的元字符只是一段数据。
+ * 2027-01-02: -w %{http_code} prints the FINAL response code (after -L redirects) on
+ * stdout; when httpCodeOut != NULL, stdout is redirected into a side file through the
+ * spawn file actions, so the worker logs the HTTP code next to the curl exit code.
+ * rc semantics unchanged (curl's exit code) => every existing caller behaves as before. */
+static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut) {
+    char *argv_plain[] = {
         (char *) "curl", (char *) "-L", (char *) "--fail", (char *) "--silent",
         (char *) "--show-error", (char *) "--max-redirs", (char *) "3",
         (char *) "--proto-redir", (char *) "=http,https",
         (char *) "-o", (char *) fullPath.c_str(),
         (char *) url.c_str(), NULL
     };
+    char *argv_code[] = {
+        (char *) "curl", (char *) "-L", (char *) "--fail", (char *) "--silent",
+        (char *) "--show-error", (char *) "--max-redirs", (char *) "3",
+        (char *) "--proto-redir", (char *) "=http,https", (char *) "-w", (char *) "%{http_code}",
+        (char *) "-o", (char *) fullPath.c_str(),
+        (char *) url.c_str(), NULL
+    };
     pid_t pid;
-    if (posix_spawnp(&pid, "curl", NULL, NULL, argv, environ) != 0) return -1;
+    std::string codePath;
+
+    if (httpCodeOut == NULL) {
+        if (posix_spawnp(&pid, "curl", NULL, NULL, argv_plain, environ) != 0) return -1;
+    } else {
+        posix_spawn_file_actions_t fa;
+        *httpCodeOut = 0;
+        codePath = fullPath + ".httpcode";
+        remove(codePath.c_str());
+        if (posix_spawn_file_actions_init(&fa) != 0) return -1;
+        /* child's fd 1 (curl's -w write-out) -> side file, read back after the exit */
+        if (posix_spawn_file_actions_addopen(&fa, 1, codePath.c_str(),
+                                             O_WRONLY | O_CREAT | O_TRUNC, 0644) != 0) {
+            posix_spawn_file_actions_destroy(&fa);
+            return -1;
+        }
+        if (posix_spawnp(&pid, "curl", &fa, NULL, argv_code, environ) != 0) {
+            posix_spawn_file_actions_destroy(&fa);
+            remove(codePath.c_str());
+            return -1;
+        }
+        posix_spawn_file_actions_destroy(&fa);
+    }
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return -1;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return -1;
+    if (waitpid(pid, &status, 0) < 0) {
+        if (httpCodeOut != NULL) remove(codePath.c_str());
+        return -1;
+    }
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (httpCodeOut != NULL) {
+        FILE *f = fopen(codePath.c_str(), "rb");
+        if (f != NULL) {
+            char num[24];
+            size_t got = fread(num, 1, sizeof num - 1, f);
+            fclose(f);
+            num[got] = '\0';
+            *httpCodeOut = (long) strtoll(num, NULL, 10);
+        }
+        remove(codePath.c_str());
+    }
+    return rc;
+}
+
+static int runCurlDirect(const std::string &fullPath, const std::string &url) {
+    return runCurlDirectHttp(fullPath, url, NULL);
 }
 #endif
 
@@ -1928,13 +2114,52 @@ static void replyDownloadStatus(struct mg_connection *c) {
  * <hash>.mp3.tmp and are atomically renamed. A local index lives in
  * <cache dir>/.cache-index. A single worker thread downloads one FIFO job at a time.
  * The 1 Hz mpd poll tick (cache_poll_tick) predicts the next queue entry and prefetches
- * it when needed. Eviction keeps at most CACHE_MAX_FILES mp3 files (oldest mtime first,
+ * it when needed. Eviction keeps at most the runtime file limit (cacheLimitGet(),
+ * default 10, 10..200, set by POST /api/settings/cache) mp3 files (oldest mtime first,
  * one by one) and never evicts the current or predicted-next file. A queue entry that
  * still points at an evicted local file is first restored to its remote url (same
  * position) before the file is removed. All mpd calls are guarded by mpd_lock() +
  * mpd_conn_ready(); downloads never hold mpd_lock. Comments stay ASCII-only (mingw).
  */
-static const int CACHE_MAX_FILES = 10;
+/* 2027-01-02: the file limit is a RUNTIME value (default 10, legal 10..200), not a
+ * compile-time constant any more. The legal range and the default come from the
+ * settings store (src/settings_store.h SETTINGS_CACHE_*), which is also where the
+ * value is persisted under the key "cache-max-files". cacheLimitLoadFromStore()
+ * reads it at startup; POST /api/settings/cache replaces it at once. Every reader
+ * below (eviction, the 1 Hz tick, the stats reply) reads the variable, so the very
+ * next prefetch/eviction uses the new value - no restart. Out-of-range values are
+ * clamped to 10..200. std::atomic keeps the worker / poll / HTTP threads consistent
+ * without touching mpd_lock. */
+static std::atomic<int> g_cacheMaxFiles(SETTINGS_CACHE_DEFAULT);
+
+static int cacheLimitClamp(int v) {
+    if (v < SETTINGS_CACHE_MIN) return SETTINGS_CACHE_MIN;
+    if (v > SETTINGS_CACHE_MAX) return SETTINGS_CACHE_MAX;
+    return v;
+}
+
+static int cacheLimitGet(void) {
+    return g_cacheMaxFiles.load();
+}
+
+/* Apply a new limit to the running scheduler (the caller persists it first). */
+static void cacheLimitSetRuntime(int v) {
+    g_cacheMaxFiles.store(cacheLimitClamp(v));
+}
+
+/* Startup: read the persisted limit; missing/invalid value = default 10.
+ * Exported as cache_limit_load_from_store() (declared in mpd_client.h, extern "C")
+ * and called once from main() before any thread starts. */
+static void cacheLimitLoadFromStore(void) {
+    char err[160];
+    int v = settings_read_cache_max(SETTINGS_FILE_PATH, SETTINGS_CACHE_DEFAULT, err, sizeof err);
+    cacheLimitSetRuntime(v);
+    fprintf(stderr, "CACHE: max files = %d at startup\n", cacheLimitGet());
+}
+
+extern "C" void cache_limit_load_from_store(void) {
+    cacheLimitLoadFromStore();
+}
 
 struct CacheJob {
     std::string url;
@@ -2098,6 +2323,239 @@ static void cacheEnsureDir(const std::string &dir) {
 #endif
 }
 
+/* ---------------- local library directory (2.0.0) ----------------
+ * MPD's music_directory is the cache dir so cached online tracks stay playable.
+ * The user's own music dir is exposed inside it through a directory junction
+ * (Windows) or symlink (POSIX) named "local"; MPD 0.23 follows it (verified on
+ * the host: 340 local songs indexed under local/). Settings stores the path in
+ *   .mpd/aurmpd-local-library.json   {"version":1,"dir":"C:/Users/.../Music"}
+ * Empty dir = use the default Music folder (%USERPROFILE%/Music or $HOME/Music).
+ * POST applies the link at once and asks MPD to rescan the database. */
+static const char *kLocalLibraryFile = ".mpd/aurmpd-local-library.json";
+static const char *kLocalLibraryLinkName = "local";
+static std::atomic<bool> s_localLibUpdatePending(false);
+
+static std::string localLibrarySavedDir(void) {
+    json doc;
+    if (!readJsonObjectFile(kLocalLibraryFile, doc)) return "";
+    return safeJsonString(doc, "dir");
+}
+
+static std::string localLibraryDefaultDir(void) {
+#ifdef _WIN32
+    const char *p = getenv("USERPROFILE");
+    if (p != NULL && *p != '\0') {
+        std::string d(p);
+        for (size_t i = 0; i < d.size(); ++i) if (d[i] == '\\') d[i] = '/';
+        return d + "/Music";
+    }
+#else
+    const char *p = getenv("HOME");
+    if (p != NULL && *p != '\0') return std::string(p) + "/Music";
+#endif
+    return "";
+}
+
+static bool localLibraryDirExists(const std::string &dir) {
+    if (dir.empty()) return false;
+#ifdef _WIN32
+    DWORD a = GetFileAttributesW(utf8ToWide(dir).c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+    struct stat st;
+    return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static std::string localLibraryEffectiveDir(void) {
+    std::string saved = localLibrarySavedDir();
+    if (!saved.empty()) return saved;
+    return localLibraryDefaultDir();
+}
+
+static bool localLibraryDirAllowed(const std::string &dir) {
+    /* absolute path, no shell metacharacters: the Windows junction is created
+     * through "cmd /c mklink /J", so quotes and % & | < > ^ are refused. */
+    if (dir.empty() || dir.size() > 512) return false;
+#ifdef _WIN32
+    bool abs = (dir.size() >= 3 && isalpha((unsigned char) dir[0]) && dir[1] == ':' &&
+                (dir[2] == '/' || dir[2] == '\\')) ||
+               (dir.size() >= 2 && dir[0] == '\\' && dir[1] == '\\');
+#else
+    bool abs = dir[0] == '/';
+#endif
+    if (!abs) return false;
+    for (size_t i = 0; i < dir.size(); ++i) {
+        unsigned char c = (unsigned char) dir[i];
+        if (c < 0x20) return false;
+        if (c == '"' || c == '%' || c == '&' || c == '|' || c == '<' || c == '>' || c == '^') return false;
+    }
+    return true;
+}
+
+static std::string localLibraryLinkPath(void) {
+    return joinPath(cacheDirPath(), kLocalLibraryLinkName);
+}
+
+static bool localLibraryLinkPresent(void) {
+    std::string link = localLibraryLinkPath();
+#ifdef _WIN32
+    DWORD a = GetFileAttributesW(utf8ToWide(link).c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    struct stat st;
+    return lstat(link.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+#endif
+}
+
+static bool localLibraryApplyLink(const std::string &dir) {
+    if (!localLibraryDirExists(dir)) return false;
+    std::string link = localLibraryLinkPath();
+    cacheEnsureDir(cacheDirPath());
+#ifdef _WIN32
+    DWORD a = GetFileAttributesW(utf8ToWide(link).c_str());
+    if (a != INVALID_FILE_ATTRIBUTES) {
+        if ((a & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false; /* real entry: never delete */
+        if (!RemoveDirectoryW(utf8ToWide(link).c_str())) return false;
+    }
+    std::wstring wl = utf8ToWide(link);
+    std::wstring wt = utf8ToWide(dir);
+    for (size_t i = 0; i < wl.size(); ++i) if (wl[i] == L'/') wl[i] = L'\\';
+    for (size_t i = 0; i < wt.size(); ++i) if (wt[i] == L'/') wt[i] = L'\\';
+    std::wstring cmd = L"cmd.exe /c mklink /J \"" + wl + L"\" \"" + wt + L"\"";
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(NULL, &buf[0], NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+        return false;
+    DWORD wait = WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 1;
+    if (wait == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return wait == WAIT_OBJECT_0 && code == 0;
+#else
+    struct stat st;
+    if (lstat(link.c_str(), &st) == 0) {
+        if (!S_ISLNK(st.st_mode)) return false;
+        unlink(link.c_str());
+    }
+    return symlink(dir.c_str(), link.c_str()) == 0;
+#endif
+}
+
+static void localLibraryRequestRescan(void) {
+    bool ok = false;
+    if (mpd_conn_ready()) {
+        mpd_lock();
+        if (mpd_conn_ready()) {
+            ok = mpd_run_update(mpd.conn, NULL) != 0;
+            if (!ok) mpd_connection_clear_error(mpd.conn);
+        }
+        mpd_unlock();
+    }
+    s_localLibUpdatePending.store(!ok);
+}
+
+static void localLibraryFlushPendingRescan(void) {
+    if (!s_localLibUpdatePending.load()) return;
+    if (!mpd_conn_ready()) return;
+    mpd_lock();
+    if (mpd_conn_ready()) {
+        if (mpd_run_update(mpd.conn, NULL) != 0) s_localLibUpdatePending.store(false);
+        else mpd_connection_clear_error(mpd.conn);
+    }
+    mpd_unlock();
+}
+
+void local_library_startup_apply(void) {
+    std::string dir = localLibraryEffectiveDir();
+    if (!localLibraryDirExists(dir)) return;
+    if (localLibraryApplyLink(dir)) {
+        s_localLibUpdatePending.store(true);
+        fprintf(stderr, "LOCAL-LIB: startup link %s -> %s\n", localLibraryLinkPath().c_str(), dir.c_str());
+    }
+}
+
+static void localLibraryReplyState(struct mg_connection *c) {
+    json out;
+    std::string saved = localLibrarySavedDir();
+    std::string eff = saved.empty() ? localLibraryDefaultDir() : saved;
+    out["ok"] = true;
+    out["dir"] = saved;
+    out["effective"] = eff;
+    out["default"] = localLibraryDefaultDir();
+    out["exists"] = localLibraryDirExists(eff);
+    out["linked"] = localLibraryLinkPresent();
+    out["link"] = kLocalLibraryLinkName;
+    replyJsonObj(c, 200, out);
+}
+
+static void replySettingsLocalLibrary(struct mg_connection *c) {
+    localLibraryReplyState(c);
+}
+
+static void saveSettingsLocalLibrary(struct mg_connection *c, struct mg_http_message *hm) {
+    json in, out, err;
+    std::string dir;
+    if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
+    if (!parseJsonObjectText(std::string(hm->body.buf, (size_t) hm->body.len), in) ||
+        !in.is_object() || !in.contains("dir") || !in["dir"].is_string()) {
+        err["error"] = "dir must be a string";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    dir = in["dir"].get<std::string>();
+    {
+        size_t a = 0, b = dir.size();
+        while (a < b && (dir[a] == ' ' || dir[a] == '\t')) ++a;
+        while (b > a && (dir[b - 1] == ' ' || dir[b - 1] == '\t')) --b;
+        dir = dir.substr(a, b - a);
+    }
+    if (dir.empty()) {
+        /* empty string = clear the override (falls back to the default Music folder) */
+    } else {
+        if (!localLibraryDirAllowed(dir)) {
+            err["error"] = "dir must be an absolute path without shell metacharacters";
+            replyJsonObj(c, 400, err);
+            return;
+        }
+        if (!localLibraryDirExists(dir)) {
+            err["error"] = "directory not found";
+            replyJsonObj(c, 400, err);
+            return;
+        }
+    }
+    {
+        json doc;
+        doc["version"] = 1;
+        if (!dir.empty()) doc["dir"] = dir;
+        cacheEnsureDir(".mpd");
+        if (!writeTextFileAtomic(kLocalLibraryFile, doc.dump())) {
+            err["error"] = "cannot write settings file";
+            replyJsonObj(c, 500, err);
+            return;
+        }
+    }
+    {
+        std::string eff = dir.empty() ? localLibraryDefaultDir() : dir;
+        if (localLibraryDirExists(eff)) {
+            if (!localLibraryApplyLink(eff)) {
+                err["error"] = "cannot create the library link";
+                replyJsonObj(c, 500, err);
+                return;
+            }
+            localLibraryRequestRescan();
+        }
+    }
+    localLibraryReplyState(c);
+}
+
 #ifdef _WIN32
 static std::string wideToUtf8(const wchar_t *ws) {
     if (ws == NULL) return "";
@@ -2108,6 +2566,265 @@ static std::string wideToUtf8(const wchar_t *ws) {
     return std::string(buf.data(), (size_t) (len - 1));
 }
 #endif
+
+/* ---------------- directory picker: GET /api/fs/dirs?path=<abs> ----------------
+ * 2.0.0: the settings page can pick the local library folder instead of typing
+ * it. Lists one level of subdirectories plus the known roots (drives on Windows,
+ * "/" on POSIX). Absolute paths only; replies use forward slashes. */
+static std::string fsNormDir(std::string p) {
+    for (size_t i = 0; i < p.size(); ++i) if (p[i] == '\\') p[i] = '/';
+    while (p.size() > 1 && p[p.size() - 1] == '/') {
+        if (p.size() == 3 && p[1] == ':') break; /* "C:/" root */
+        p.erase(p.size() - 1);
+    }
+    return p;
+}
+
+static void replyFsDirs(struct mg_connection *c, struct mg_http_message *hm) {
+    json out, err;
+    char raw[1024];
+    raw[0] = '\0';
+    int n = mg_http_get_var(&hm->query, "path", raw, sizeof(raw));
+    std::string path = (n > 0) ? fsNormDir(std::string(raw)) : "";
+    json roots = json::array();
+    out["dirs"] = json::array();
+#ifdef _WIN32
+    {
+        wchar_t drives[512];
+        DWORD got = GetLogicalDriveStringsW(511, drives);
+        if (got > 0) {
+            for (wchar_t *p = drives; *p != L'\0'; p += wcslen(p) + 1) {
+                std::string s = wideToUtf8(p);
+                for (size_t i = 0; i < s.size(); ++i) if (s[i] == '\\') s[i] = '/';
+                roots.push_back(s);
+            }
+        }
+    }
+    if (path.empty()) {
+        const char *up = getenv("USERPROFILE");
+        if (up != NULL && *up != '\0') path = fsNormDir(std::string(up));
+        else if (!roots.empty()) path = roots[0].get<std::string>();
+    }
+    bool abs = (path.size() >= 3 && isalpha((unsigned char) path[0]) && path[1] == ':' && path[2] == '/') ||
+               (path.size() >= 2 && path[0] == '/' && path[1] == '/');
+    if (!abs || !localLibraryDirExists(path)) {
+        err["error"] = "directory not found";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    {
+        std::wstring wpath = utf8ToWide(path);
+        for (size_t i = 0; i < wpath.size(); ++i) if (wpath[i] == L'/') wpath[i] = L'\\';
+        std::wstring pat = wpath;
+        if (!pat.empty() && pat[pat.size() - 1] != L'\\') pat += L'\\';
+        pat += L'*';
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+                std::string nm = wideToUtf8(fd.cFileName);
+                if (nm == "." || nm == "..") continue;
+                if (out["dirs"].size() >= 1000) break;
+                json item;
+                item["name"] = nm;
+                item["path"] = (path == "/" ? "" : path) + "/" + nm;
+                out["dirs"].push_back(item);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+#else
+    roots.push_back("/");
+    if (path.empty()) {
+        const char *home = getenv("HOME");
+        path = (home != NULL && *home != '\0') ? fsNormDir(std::string(home)) : "/";
+    }
+    if (path.empty() || path[0] != '/' || !localLibraryDirExists(path)) {
+        err["error"] = "directory not found";
+        replyJsonObj(c, 400, err);
+        return;
+    }
+    {
+        DIR *d = opendir(path.c_str());
+        if (d != NULL) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL) {
+                if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+                std::string full = joinPath(path, e->d_name);
+                struct stat st;
+                if (stat(full.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+                if (out["dirs"].size() >= 1000) break;
+                json item;
+                item["name"] = e->d_name;
+                item["path"] = full;
+                out["dirs"].push_back(item);
+            }
+            closedir(d);
+        }
+    }
+#endif
+    {
+        std::vector<json> v(out["dirs"].begin(), out["dirs"].end());
+        std::sort(v.begin(), v.end(), [](const json &a, const json &b) {
+            std::string x = a.value("name", ""), y = b.value("name", "");
+            for (size_t i = 0; i < x.size(); ++i) x[i] = (char) tolower((unsigned char) x[i]);
+            for (size_t i = 0; i < y.size(); ++i) y[i] = (char) tolower((unsigned char) y[i]);
+            return x < y;
+        });
+        out["dirs"] = json::array();
+        for (size_t i = 0; i < v.size(); ++i) out["dirs"].push_back(v[i]);
+    }
+    std::string parent;
+    {
+        size_t pos = path.find_last_of('/');
+        if (pos != std::string::npos) {
+            if (pos == 0) parent = "/";
+            else parent = path.substr(0, pos);
+#ifdef _WIN32
+            if (parent.size() == 2 && parent[1] == ':') parent += "/";
+            if (path.size() == 3 && path[1] == ':' && path[2] == '/') parent = "";
+#endif
+        }
+    }
+    out["ok"] = true;
+    out["path"] = path;
+    out["parent"] = parent;
+    out["roots"] = roots;
+    replyJsonObj(c, 200, out);
+}
+
+/* ---------------- 2.0.0 server-side mint book ----------------
+ * Source record for online queue entries (formerly only browser localStorage
+ * 'aurmpd.mintBook'). Any browser / after restart can look it up by fingerprint.
+ * File shape: .mpd/aurmpd-mint-book.json
+ *   {"version":1,"entries":[{fp,title,artist,duration,provider,mid,key,recordId,quality,headers,use}]}
+ * Endpoints (API_MINT_BOOK in src/api_paths.h):
+ *   GET  /api/mint-book            -> {"ok":true,"entries":[...]}
+ *   GET  /api/mint-book?fp=<enc>   -> {"ok":true,"entry":{...}|null}
+ *   POST /api/mint-book            -> body is one entry, upsert by fp (LRU cap 200)
+ */
+static const char *kMintBookFile = ".mpd/aurmpd-mint-book.json";
+static const size_t kMintBookMaxEntries = 200;
+static const size_t kMintBookMaxBytes = 1024UL * 1024UL;
+
+static json mintBookLoadDoc(void) {
+    json stored;
+    json doc;
+    doc["version"] = 1;
+    doc["entries"] = json::array();
+    if (readJsonObjectFile(kMintBookFile, stored) &&
+        stored.contains("entries") && stored["entries"].is_array()) {
+        for (const auto &it : stored["entries"])
+            if (it.is_object()) doc["entries"].push_back(it);
+    }
+    return doc;
+}
+
+static void mintBookReplyError(struct mg_connection *c, int status, const std::string &msg) {
+    json err;
+    err["ok"] = false;
+    err["error"] = msg;
+    replyJsonObj(c, status, err);
+}
+
+static void replyMintBook(struct mg_connection *c, struct mg_http_message *hm) {
+    char raw[4096];
+    raw[0] = '\0';
+    int n = mg_http_get_var(&hm->query, "fp", raw, sizeof(raw));
+    json doc = mintBookLoadDoc();
+    json out;
+    out["ok"] = true;
+    if (n > 0) {
+        std::string fp(raw, (size_t) n);
+        out["entry"] = nullptr;
+        for (const auto &it : doc["entries"]) {
+            if (it.is_object() && favText(it, "fp") == fp) { out["entry"] = it; break; }
+        }
+    } else {
+        out["entries"] = doc["entries"];
+    }
+    replyJsonObj(c, 200, out);
+}
+
+static void saveMintBook(struct mg_connection *c, struct mg_http_message *hm) {
+    if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
+    if (hm->body.len > kMintBookMaxBytes) {
+        mintBookReplyError(c, 400, "mint book payload too large");
+        return;
+    }
+    json in;
+    if (!parseJsonObjectText(std::string(hm->body.buf, (size_t) hm->body.len), in)) { replyBadRequest(c); return; }
+    std::string fp = favText(in, "fp");
+    if (fp.empty()) { mintBookReplyError(c, 400, "fp is required"); return; }
+    if (fp.size() > 2048) { mintBookReplyError(c, 400, "fp too long"); return; }
+    std::string provider = favText(in, "provider");
+    if (provider != "kuwo" && provider != "record") {
+        mintBookReplyError(c, 400, "provider must be kuwo or record");
+        return;
+    }
+    std::string mid = favText(in, "mid");
+    if (mid.empty()) { mintBookReplyError(c, 400, "mid is required"); return; }
+    if (mid.size() > 512) { mintBookReplyError(c, 400, "mid too long"); return; }
+    std::string recordId = favText(in, "recordId");
+    if (provider == "record" && recordId.empty()) {
+        mintBookReplyError(c, 400, "recordId is required for provider record");
+        return;
+    }
+    std::string title = favText(in, "title");
+    std::string artist = favText(in, "artist");
+    std::string key = favText(in, "key");
+    std::string quality = favText(in, "quality");
+    if (title.size() > 1024 || artist.size() > 1024 || key.size() > 512 ||
+        recordId.size() > 512 || quality.size() > 128) {
+        mintBookReplyError(c, 400, "mint book field too long");
+        return;
+    }
+    long long dur = bookmarkNumber(in, "duration");
+    if (dur < 0) dur = 0;
+    long long use = bookmarkNumber(in, "use");
+    if (use <= 0) use = (long long) time(NULL);
+    json ne;
+    ne["fp"] = fp;
+    ne["title"] = title;
+    ne["artist"] = artist;
+    ne["duration"] = dur;
+    ne["provider"] = provider;
+    ne["mid"] = mid;
+    ne["key"] = key;
+    ne["recordId"] = recordId;
+    ne["quality"] = quality;
+    ne["headers"] = (provider == "record") ? "record" : "kw";
+    ne["use"] = use;
+    json doc = mintBookLoadDoc();
+    json arr = json::array();
+    arr.push_back(ne);
+    for (const auto &it : doc["entries"]) {
+        if (it.is_object() && favText(it, "fp") != fp) arr.push_back(it);
+    }
+    if (arr.size() > kMintBookMaxEntries) {
+        std::stable_sort(arr.begin(), arr.end(), [](const json &a, const json &b) {
+            return bookmarkNumber(a, "use") > bookmarkNumber(b, "use");
+        });
+        while (arr.size() > kMintBookMaxEntries) arr.erase(arr.end() - 1);
+    }
+    doc["entries"] = arr;
+    std::string body = doc.dump();
+    if (body.size() > kMintBookMaxBytes) {
+        mintBookReplyError(c, 400, "mint book would exceed 1MB limit");
+        return;
+    }
+    cacheEnsureDir(".mpd");
+    if (!writeTextFileAtomic(kMintBookFile, body)) {
+        mintBookReplyError(c, 500, "cannot write mint book file");
+        return;
+    }
+    json out;
+    out["ok"] = true;
+    out["fp"] = fp;
+    out["count"] = (long long) doc["entries"].size();
+    replyJsonObj(c, 200, out);
+}
 
 static FILE *cacheOpenFile(const std::string &path, const char *mode) {
 #ifdef _WIN32
@@ -2646,14 +3363,14 @@ static std::set<std::string> cacheProtectedFilenamesLocked(void) {
     return out;
 }
 
-/* ---------------- eviction: one file at a time until <= CACHE_MAX_FILES ---------------- */
+/* ---------------- eviction: one file at a time until <= the runtime limit ---------------- */
 
 static void cacheEvictIfNeededLocked(void) {
     if (!mpd_conn_ready()) return;
     for (int guard = 0; guard < 1000; ++guard) {
         std::vector<CacheFileInfo> files;
         cacheListFiles(files);
-        if ((int) files.size() <= CACHE_MAX_FILES) return;
+        if ((int) files.size() <= cacheLimitGet()) return;
         std::set<std::string> protect = cacheProtectedFilenamesLocked();
         std::sort(files.begin(), files.end(), [](const CacheFileInfo &a, const CacheFileInfo &b) {
             if (a.mtime != b.mtime) return a.mtime < b.mtime;
@@ -2711,10 +3428,30 @@ static void cacheFinishJob(const std::string &url) {
     g_cachePlayUrls.erase(url);
 }
 
+/* 2027-01-02: stale marker writer for the queue mirror.
+ * stale=1 means "the chain this queue entry points at did not produce a file";
+ * stale=0 means "the last fetch worked (or nothing was tried yet)". SQ is the
+ * mpd-queue mirror, so like every other SQ touch this runs under mpd_lock, and
+ * the field lands in Song::toJson() => GET /api/queue, the queue broadcast and
+ * every POST /api/queue/* reply all show it. */
+static void cacheMarkStale(int queueSid, int stale) {
+    if (queueSid < 0) return;
+    mpd_lock();
+    std::optional<Song> s = SQ.getSongBySId((unsigned int) queueSid);
+    if (s) {
+        s->setStale(stale);
+        SQ.updateSonge(*s);
+    }
+    mpd_unlock();
+}
+
 static void processCacheJob(const CacheJob &job) {
+    /* one log line per fetch attempt: sid / url (first 80 chars) / HTTP code / curl rc */
     if (job.url.empty() || hasUrlCtrl(job.url) ||
         !(job.url[0] == '/' || isHttpUrl(job.url))) {
-        fprintf(stderr, "CACHE: fetch failed invalid url: %s\n", job.url.c_str());
+        fprintf(stderr, "CACHE: fetch failed sid=%d http=0 rc=-1 url=%.80s (invalid url)\n",
+                job.old_song_id, job.url.c_str());
+        cacheMarkStale(job.old_song_id, 1);
         cacheFinishJob(job.url);
         return;
     }
@@ -2729,23 +3466,35 @@ static void processCacheJob(const CacheJob &job) {
         std::string dlUrl = job.url;
         if (dlUrl[0] == '/')
             dlUrl = "http://127.0.0.1:" + std::to_string(http_local_port()) + dlUrl;
-        int rc = runCurlDirect(tmpPath, dlUrl);
+        long httpCode = 0;
+        int rc = runCurlDirectHttp(tmpPath, dlUrl, &httpCode);
         long long bytes = (rc == 0) ? fileSizeOf(tmpPath) : 0;
+        /* Failure = curl rc != 0, or 0 bytes (an empty 302 whose Location was dropped
+         * still gives rc=0), or a non-2xx final HTTP code. httpCode == 0 means the
+         * -w write-out produced nothing readable, then the curl rc decides alone. */
+        bool badCode = (httpCode != 0 && (httpCode < 200 || httpCode > 299));
         // 0 字节也算失败：上游空 302（Location 被丢）时 curl 仍 rc=0，旧日志会写成 fetch failed rc=0
-        if (rc != 0 || bytes <= 0) {
+        if (rc != 0 || bytes <= 0 || badCode) {
             removeFileAt(tmpPath);
-            fprintf(stderr, "CACHE: fetch failed rc=%d bytes=%lld url=%s\n", rc, bytes, job.url.c_str());
+            fprintf(stderr, "CACHE: fetch failed sid=%d http=%ld rc=%d bytes=%lld url=%.80s\n",
+                    job.old_song_id, httpCode, rc, bytes, job.url.c_str());
+            cacheMarkStale(job.old_song_id, 1);
             cacheFinishJob(job.url);
             return;
         }
         if (!cacheReplaceFile(tmpPath, fullPath)) {
             removeFileAt(tmpPath);
-            fprintf(stderr, "CACHE: rename failed url=%s\n", job.url.c_str());
+            fprintf(stderr, "CACHE: fetch failed sid=%d http=%ld rc=%d bytes=%lld url=%.80s (rename failed)\n",
+                    job.old_song_id, httpCode, rc, bytes, job.url.c_str());
+            cacheMarkStale(job.old_song_id, 1);
             cacheFinishJob(job.url);
             return;
         }
-        fprintf(stderr, "CACHE: fetched %lld bytes -> %s\n", bytes, fullPath.c_str());
+        fprintf(stderr, "CACHE: fetched sid=%d http=%ld rc=%d bytes=%lld -> %s\n",
+                job.old_song_id, httpCode, rc, bytes, fullPath.c_str());
     }
+    /* the chain answered with a usable file: the entry is fresh again */
+    cacheMarkStale(job.old_song_id, 0);
 
     CacheEntry eff;
     {
@@ -3033,6 +3782,12 @@ extern "C" void cache_poll_tick(int state, int song_pos, int queue_len, int repe
                 job.play = false;
                 enqueueCacheJob(job);
             } else if (url[0] != '/') {
+                /* 2.0.0: local library entries look like "local/.../song.mp3" and
+                 * exist directly under the music_directory (the cache dir). Do not
+                 * fall through to the basename-only cache lookup for them. */
+                if (fileSizeOf(joinPath(cacheDirPath(), url)) > 0) {
+                    /* local file already exists: nothing to prefetch */
+                } else {
                 std::string base = cacheBaseName(url);
                 if (fileSizeOf(joinPath(cacheDirPath(), base)) <= 0) {
                     CacheEntry ent;
@@ -3059,10 +3814,13 @@ extern "C" void cache_poll_tick(int state, int song_pos, int queue_len, int repe
                                 url.c_str());
                     }
                 }
+                }
             }
         }
     }
-    if (cacheCountMp3Files() > CACHE_MAX_FILES) cacheEvictIfNeededLocked();
+    /* runtime limit: a limit lowered via POST /api/settings/cache takes effect on
+     * the very next tick, no restart needed */
+    if (cacheCountMp3Files() > cacheLimitGet()) cacheEvictIfNeededLocked();
     mpd_unlock();
 }
 
@@ -3168,6 +3926,125 @@ extern "C" bool cache_request_play_by_pos(unsigned int pos) {
     return ok;
 }
 
+/* ---------------- MPD_API_UPDATE_URL (2027-01-02, client-fed chain refresh) ----------
+ * mpd has no "set uri" command, so replacing an entry's chain is the same swap the
+ * cache layer already uses (addid the new uri, delete the old id, move the new id
+ * back to the old position):
+ *   1. look the entry up in the queue mirror by queue_sid (0 = not found => error line),
+ *   2. add the new url, delete the old entry, move the new one to the old position,
+ *   3. clear the stale marker - queueMetaSaveFields + syncFromMpd rebuild the mirror
+ *      entry with stale = 0 and the new url,
+ *   4. ask the worker to prefetch the new chain through the SAME entry point the
+ *      prediction tick uses (enqueueCacheJob, play=false: swap in when ready).
+ * The server never goes and fetches a new chain by itself; the url arrives from the
+ * client. Refuses mpd's current song (deleting the playing id makes mpd jump).
+ * Returns: 1 swapped / 0 no such queue_sid / -1 bad args / -2 entry is playing /
+ * -3 mpd refused the swap.
+ */
+extern "C" int cache_update_url_by_sid(int queue_sid, const char *url) {
+    if (url == NULL || queue_sid < 0) return -1;
+    std::string newUrl(url);
+    while (!newUrl.empty() && (newUrl[newUrl.size() - 1] == ' ' || newUrl[newUrl.size() - 1] == '\t'))
+        newUrl.erase(newUrl.size() - 1);
+    if (newUrl.empty() || hasUrlCtrl(newUrl) || !(isHttpUrl(newUrl) || newUrl[0] == '/')) return -1;
+
+    mpd_lock();
+    if (!mpd_conn_ready()) {
+        mpd_unlock();
+        return -1;
+    }
+    std::optional<Song> s = SQ.getSongBySId((unsigned int) queue_sid);
+    if (!s) {
+        mpd_unlock();
+        return 0;
+    }
+    std::string title = s->getTitle();
+    std::string artist = s->getArtist();
+    std::string album = s->getAlbum();
+    int duration = s->getDuration();
+
+    std::string oldUri;
+    unsigned pos = 0;
+    if (!queueFindEntryById(queue_sid, oldUri, pos)) {
+        mpd_unlock();
+        return 0;
+    }
+    if (oldUri == newUrl) {
+        /* same chain, fresh attempt: clear stale and prefetch, nothing to swap */
+        s->setStale(0);
+        SQ.updateSonge(*s);
+        mpd_unlock();
+        return 1;
+    }
+    int curBefore = -1;
+    struct mpd_status *stBefore = mpd_run_status(mpd.conn);
+    if (stBefore != NULL) {
+        curBefore = (int) mpd_status_get_song_id(stBefore);
+        mpd_status_free(stBefore);
+    } else {
+        mpd_connection_clear_error(mpd.conn);
+    }
+    if (curBefore == queue_sid) {
+        mpd_unlock();
+        return -2;
+    }
+    int newId = mpd_run_add_id(mpd.conn, newUrl.c_str());
+    if (newId < 0) {
+        fprintf(stderr, "UPDATE_URL: addid failed sid=%d url=%.80s: %s\n", queue_sid,
+                newUrl.c_str(), mpd_connection_get_error_message(mpd.conn));
+        mpd_connection_clear_error(mpd.conn);
+        mpd_unlock();
+        return -3;
+    }
+    int curAfter = -1;
+    struct mpd_status *stAfter = mpd_run_status(mpd.conn);
+    if (stAfter != NULL) {
+        curAfter = (int) mpd_status_get_song_id(stAfter);
+        mpd_status_free(stAfter);
+    } else {
+        mpd_connection_clear_error(mpd.conn);
+    }
+    if (curAfter == queue_sid) {
+        fprintf(stderr, "UPDATE_URL: sid=%d became current during addid; declined\n", queue_sid);
+        if (!mpd_run_delete_id(mpd.conn, (unsigned int) newId))
+            mpd_connection_clear_error(mpd.conn);
+        mpd_unlock();
+        return -2;
+    }
+    if (!mpd_run_delete_id(mpd.conn, (unsigned int) queue_sid)) {
+        fprintf(stderr, "UPDATE_URL: delete id=%d failed: %s\n", queue_sid,
+                mpd_connection_get_error_message(mpd.conn));
+        mpd_connection_clear_error(mpd.conn);
+        if (!mpd_run_delete_id(mpd.conn, (unsigned int) newId))
+            mpd_connection_clear_error(mpd.conn);
+        mpd_unlock();
+        return -3;
+    }
+    if (!mpd_run_move_id(mpd.conn, (unsigned int) newId, pos)) {
+        fprintf(stderr, "UPDATE_URL: move id=%d to pos=%u failed: %s\n", newId, pos,
+                mpd_connection_get_error_message(mpd.conn));
+        mpd_connection_clear_error(mpd.conn);
+    }
+    randomNoteQueueIdChanged(queue_sid, newId);
+    /* stale is cleared by construction: the mirror entry for the new id is rebuilt
+     * from this record with the default (0) and the new url. */
+    queueMetaSaveFields(newUrl, title, artist, album, duration);
+    SQ.syncFromMpd();
+    CacheJob job;
+    job.url = newUrl;
+    job.title = title;
+    job.artist = artist;
+    job.album = album;
+    job.duration = duration;
+    job.old_song_id = newId;
+    job.play = false;
+    enqueueCacheJob(job);      /* the prefetch entry point the tick uses */
+    fprintf(stderr, "UPDATE_URL: sid=%d -> id=%d pos=%u url=%.80s (stale cleared, prefetch queued)\n",
+            queue_sid, newId, pos, newUrl.c_str());
+    mpd_unlock();
+    return 1;
+}
+
 static void handleQueueCachePost(struct mg_connection *c, struct mg_http_message *hm) {
     if (hm->body.len == 0 || hm->body.buf[0] != '{') { replyBadRequest(c); return; }
     json in;
@@ -3229,7 +4106,7 @@ static void replyCacheStats(struct mg_connection *c) {
     out["files"] = (int) files.size();
     out["bytes"] = bytes;
     out["dir"] = cacheDirPath();
-    out["max"] = CACHE_MAX_FILES;
+    out["max"] = cacheLimitGet();   /* 2027-01-02: runtime limit, not a constant */
     replyJsonObj(c, 200, out);
 }
 
@@ -3252,6 +4129,9 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str(API_DOWNLOAD), NULL) ||
                              mg_match(hm->uri, mg_str(API_QUEUE_CACHE), NULL) ||
                              mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SETTINGS_CACHE), NULL) ||   /* 2027-01-02: cache limit POST */
+                             mg_match(hm->uri, mg_str(API_SETTINGS_LOCAL_LIBRARY), NULL) || /* 2.0.0: local library dir POST */
+                             mg_match(hm->uri, mg_str(API_MINT_BOOK), NULL) || /* 2.0.0: mint book upsert */
                              mg_match(hm->uri, mg_str(API_BOOKMARK), NULL);   /* B6: POST add/delete */
         bool is_get_route  = mg_match(hm->uri, mg_str(API_HELLO), NULL) ||
                              mg_match(hm->uri, mg_str(API_QUEUE), NULL) ||
@@ -3263,6 +4143,10 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                              mg_match(hm->uri, mg_str(API_CACHE_STATS), NULL) ||
                              mg_match(hm->uri, mg_str(API_PROXY), NULL) ||
                              mg_match(hm->uri, mg_str(API_SETTINGS_PORT), NULL) ||
+                             mg_match(hm->uri, mg_str(API_SETTINGS_CACHE), NULL) ||   /* 2027-01-02: cache limit GET */
+                             mg_match(hm->uri, mg_str(API_SETTINGS_LOCAL_LIBRARY), NULL) || /* 2.0.0: local library dir GET */
+                             mg_match(hm->uri, mg_str(API_FS_DIRS), NULL) ||             /* 2.0.0: directory picker GET */
+                             mg_match(hm->uri, mg_str(API_MINT_BOOK), NULL) ||           /* 2.0.0: mint book lookup/list */
                              mg_match(hm->uri, mg_str(API_CAPABILITIES), NULL) ||   /* B8 */
                              mg_match(hm->uri, mg_str(API_LYRICS_LOCAL), NULL) ||   /* B5 */
                              mg_match(hm->uri, mg_str(API_BOOKMARK), NULL) ||       /* B6: list */
@@ -3342,6 +4226,8 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
         }
     }else if(mg_match(hm->uri, mg_str(API_LIBRARY), NULL)) { //查询专辑列表
         if(mg_match(hm->method, mg_str("GET"),NULL)){
+            // 2.0.0: if the local library link was just applied, ask MPD to rescan once.
+            localLibraryFlushPendingRescan();
             // 只回快照并置刷新（下一 tick 由 mpd 轮询线程扫全库）；不再在事件线程里持锁 list_all_meta
             s_libDirty.store(true);
             // 与 library_refresh_if_needed() 的写侧同一把 mpd_lock：锁内拷贝快照，锁外回复
@@ -3409,6 +4295,32 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
             replySettingsPort(c);
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
             saveSettingsPort(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_SETTINGS_CACHE), NULL)) {
+        /* 2027-01-02 缓存上限：GET 读运行值，POST 写文件 + 立刻改运行值（不需重启） */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replySettingsCache(c);
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            saveSettingsCache(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_SETTINGS_LOCAL_LIBRARY), NULL)) {
+        /* 2.0.0 本地曲库目录：GET 读当前设置，POST 写文件 + 重建 junction + 让 MPD 重扫 */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replySettingsLocalLibrary(c);
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            saveSettingsLocalLibrary(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_FS_DIRS), NULL)) {
+        /* 2.0.0 目录选择器：列一层子目录 + 盘符/根 */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replyFsDirs(c, hm);
+        }
+    }else if(mg_match(hm->uri, mg_str(API_MINT_BOOK), NULL)) {
+        /* 2.0.0 服务端记账本：在线队列条目的来源与取链参数（跨浏览器/重启共用） */
+        if (mg_match(hm->method, mg_str("GET"), NULL)) {
+            replyMintBook(c, hm);
+        } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
+            saveMintBook(c, hm);
         }
     }else if(mg_match(hm->uri, mg_str(API_FAVORITES), NULL)) {
         if (mg_match(hm->method, mg_str("GET"), NULL)) {

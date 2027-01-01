@@ -3,6 +3,8 @@ import {loadServerSources, saveServerSources} from './sourceStore'
 import {getFavorites, getFolders, isFavorite, toggleFavorite, loadFavorites, subscribeFavorites, subscribeFolders, addFavorites, createFolder} from './favStore'
 import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
 import {queueCacheRequest, postQueueCache} from './queueCacheStore'
+/* S3b（2027-01-02）记账本：入队那一刻记下这条在线歌的来源与取链参数（本地文件不记） */
+import {mintWrite, PROVIDER_KUWO, PROVIDER_RECORD} from './mintBook'
 import {entityTrack, resolveEntityTracks, entityShouldFetchNextPage, MAX_ENTITY_SONGS, MAX_ENTITY_PAGES} from './entityQueue'
 import {UniqueID} from '../util'
 import {t} from '../i18n'
@@ -301,6 +303,7 @@ export default class Sources extends Component {
 		this.toggleRowSelect = this.toggleRowSelect.bind(this);
 		this.favoriteSelected = this.favoriteSelected.bind(this);
 		this.favoriteEntity = this.favoriteEntity.bind(this);
+		this.refetchMintedUrl = this.refetchMintedUrl.bind(this);
 
 		this.hydrate();
 		this.favUnsub = subscribeFavorites(this.onFavStore);
@@ -596,6 +599,10 @@ export default class Sources extends Component {
 			if (event && event.event === 'favDownload') {
 				var fd = event.data || {};
 				this.downloadItem(fd.item);
+			}
+			// S3b（2027-01-02）：队列行链过期的重取也只在常驻主区实例跑（同一规则）
+			if (event && event.event === 'mintRefetch') {
+				this.refetchMintedUrl(event.data);
 			}
 		}
 	}
@@ -919,7 +926,13 @@ export default class Sources extends Component {
 				if (self.props.events) self.props.events.publish({
 					event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
 				});
-				return entityTrack(item, playUrl, KUWO_SOURCE);
+				var kuwoRow = entityTrack(item, playUrl, KUWO_SOURCE);
+				/* S3b：整批入队（歌手/专辑/歌单）也逐条记账，链参数用这条的 rid */
+				mintWrite({
+					title: kuwoRow.title, artist: kuwoRow.artist, duration: kuwoRow.duration,
+					provider: PROVIDER_KUWO, mid: String(item.rid), key: KUWO_SOURCE
+				});
+				return kuwoRow;
 			});
 		}
 		var record = null;
@@ -953,7 +966,15 @@ export default class Sources extends Component {
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: target, source: key, quality: quality}
 			});
-			return entityTrack(item, playUrl, key);
+			var recRow = entityTrack(item, playUrl, key);
+			/* S3b：导入源整批入队的记账（记录 id + 平台键 + 该条目的 id/hash/songmid） */
+			mintWrite({
+				title: recRow.title, artist: recRow.artist, duration: recRow.duration,
+				provider: PROVIDER_RECORD,
+				mid: String(item.uid || item.musicrid || ''),
+				key: key, recordId: String(record.id), quality: quality
+			});
+			return recRow;
 		});
 	}
 
@@ -1057,6 +1078,12 @@ export default class Sources extends Component {
 				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: key,
 				duration: Number(item.duration) || 0
 			}];
+			/* S3b：入队前记下这条的来源（导入源：脚本记录 + 平台键 + 取链用的 id） */
+			mintWrite({
+				title: tracks[0].title, artist: tracks[0].artist, duration: tracks[0].duration,
+				provider: PROVIDER_RECORD, mid: String(item.uid || item.musicrid || ''), key: key,
+				recordId: String(record.id), quality: quality
+			});
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: target, source: key, quality: quality}
 			});
@@ -1091,6 +1118,70 @@ export default class Sources extends Component {
 			var failText = t('sources.sourcePlayFailed', {error: msg});
 			self.setState({kuwoPlayBusy: '', kuwoError: failText});
 			self.logLine(failText);
+		});
+	}
+
+	/**
+	 * S3b（2027-01-02）：队列条目链过期后重取一条新链（事件 mintRefetch，由 queue.js 发）。
+	 *
+	 * 只有常驻挂载的主区实例（section='results'）执行，与 favPlay/favDownload 同一规则，
+	 * 请求全部走本文件现成的取链函数（内置酷我 kuwoFetchJson + playUrlTargetUrl +
+	 * parsePlayUrlResponse；导入源 hostRequest），代流地址由现成 relayTargetUrl 拼，
+	 * 参数名与逐字形状与点歌链路完全一致（本方法不发 fetch，不改 fetch 调用点数）。
+	 * 结果一律经事件 mintRefetchResult 回给 queue.js，由它发 MPD_API_UPDATE_URL。
+	 */
+	refetchMintedUrl(payload) {
+		var self = this;
+		var d = (payload && typeof payload === 'object') ? payload : {};
+		var entry = (d.entry && typeof d.entry === 'object') ? d.entry : null;
+		var sid = d.sid;
+		function reply(ok, url, error) {
+			if (self.props.events) self.props.events.publish({
+				event: 'mintRefetchResult', data: {sid: sid, name: d.name || '', ok: ok, url: url, error: error}
+			});
+		}
+		if (!entry) { reply(false, '', t('sources.noUsableSource')); return; }
+		var mid = String(entry.mid || '');
+		var key = String(entry.key || '');
+		if (entry.provider === 'kuwo') {
+			if (!(Number(mid) > 0)) { reply(false, '', t('kw.noPlayableId')); return; }
+			this.kuwoFetchJson(playUrlTargetUrl(mid)).then(function (json) {
+				var link = parsePlayUrlResponse(json);
+				if (!link.ok) { reply(false, '', link.msg !== '' ? link.msg : link.error); return; }
+				reply(true, relayTargetUrl(link.url, KUWO_HOMEPAGE, kuwoHeadersJson()), '');
+			}, function (err) {
+				reply(false, '', err && err.message ? err.message : String(err));
+			});
+			return;
+		}
+		if (entry.provider !== 'record' || mid === '') { reply(false, '', t('sources.noUsableSource')); return; }
+		var recordId = String(entry.recordId || '');
+		var record = null;
+		this.usableRecords().forEach(function (rec) {
+			if (record) return;
+			if (String(rec.id) !== recordId) return;
+			var s = rec.sources ? rec.sources[key] : null;
+			if (!s || !(s.actions instanceof Array) || s.actions.indexOf('musicUrl') < 0) return;
+			record = rec;
+		});
+		if (!record) { reply(false, '', t('sources.noUsableSource')); return; }
+		this.hostRequest(record, 'musicUrl', key, {
+			type: String(entry.quality || ''),
+			musicInfo: {
+				name: String(entry.title || ''), singer: String(entry.artist || ''), artist: String(entry.artist || ''),
+				title: String(entry.title || ''), album: '',
+				duration: Number(entry.duration) || 0, source: key,
+				hash: key === 'kg' ? mid : '',
+				id: mid,
+				songmid: key === 'wy' ? mid : ''
+			}
+		}).then(function (r) {
+			var target = String((r && r.data && r.data.url) || '');
+			if (target === '') { reply(false, '', t('sources.noUsableSource')); return; }
+			var viaRelay = record.relay !== false;
+			reply(true, viaRelay ? relayTargetUrl(target, record.homepage, record.headersJson) : target, '');
+		}, function (err) {
+			reply(false, '', err && err.message ? err.message : String(err));
 		});
 	}
 
@@ -1267,6 +1358,11 @@ export default class Sources extends Component {
 				title: item.name !== '' ? item.name : item.rawName, url: playUrl, source: KUWO_SOURCE,
 				duration: Number(item.duration) || 0
 			}];
+			/* S3b：入队前记下这条的来源（内置酷我：rid 就是取链参数 mid） */
+			mintWrite({
+				title: tracks[0].title, artist: tracks[0].artist, duration: tracks[0].duration,
+				provider: PROVIDER_KUWO, mid: String(item.rid), key: KUWO_SOURCE
+			});
 			if (self.props.events) self.props.events.publish({
 				event: 'lxOnlineMeta', data: {url: playUrl, target: link.url, source: KUWO_SOURCE, quality: ''}
 			});

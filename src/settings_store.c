@@ -41,6 +41,13 @@ int settings_port_valid(int port) {
     return 1;
 }
 
+/* 2027-01-02: validity rule of the cache file limit key. */
+int settings_cache_max_valid(int value) {
+    if (value < SETTINGS_CACHE_MIN) return 0;
+    if (value > SETTINGS_CACHE_MAX) return 0;
+    return 1;
+}
+
 int settings_effective_port(int cmdline_port, int saved_port, int default_port) {
     if (cmdline_port > 0) return cmdline_port;
     if (saved_port > 0) return saved_port;
@@ -219,6 +226,111 @@ int settings_read_port(const char *path, int fallback, char *errbuf, size_t errl
     return port;
 }
 
+/* Read an integer value at *i for the generic field parser (same rules as
+ * read_int_value, with key-neutral messages). 2027-01-02, cache-max-files. */
+static int read_int_generic(const char *s, size_t n, size_t *i, long *out, const char **why) {
+    size_t p = *i;
+    long v = 0;
+    int neg = 0, digits = 0;
+    if (p < n && (s[p] == '-' || s[p] == '+')) {
+        if (s[p] == '-') neg = 1;
+        p++;
+    }
+    while (p < n && s[p] >= '0' && s[p] <= '9') {
+        if (v > 4294967295L) { *why = "value is too large"; return 0; }
+        v = v * 10 + (long) (s[p] - '0');
+        digits++;
+        p++;
+    }
+    if (digits == 0) { *why = "value is not a number"; return 0; }
+    while (p < n && isspace((unsigned char) s[p]) != 0) p++;
+    if (p < n && s[p] != ',' && s[p] != '}') { *why = "value is not a number"; return 0; }
+    *out = (neg != 0) ? -v : v;
+    *i = p;
+    return 1;
+}
+
+/* Find one integer key in a JSON object. 1 = found (*value set), 0 = not found
+ * or the document is unusable (*why explains). Same walker as parse_port_field,
+ * only the key is a parameter. */
+static int parse_int_field(const char *s, size_t n, const char *key, long *value, const char **why) {
+    size_t i = 0;
+    *why = NULL;
+    skip_ws(s, n, &i);
+    if (i >= n) { *why = "settings file is empty"; return 0; }
+    if (s[i] != '{') { *why = "settings file is not a JSON object"; return 0; }
+    i++;
+    for (;;) {
+        char kbuf[SS_KEY_CAP];
+        skip_ws(s, n, &i);
+        if (i >= n) { *why = "settings file is truncated"; return 0; }
+        if (s[i] == '}') { *why = NULL; return 0; }             /* key absent: not an error */
+        if (s[i] == ',') { i++; continue; }
+        if (read_key(s, n, &i, kbuf, sizeof kbuf) == 0) { *why = "settings file has a bad key"; return 0; }
+        skip_ws(s, n, &i);
+        if (i >= n || s[i] != ':') { *why = "settings file is missing a colon"; return 0; }
+        i++;
+        skip_ws(s, n, &i);
+        if (strcmp(kbuf, key) == 0) {
+            if (read_int_generic(s, n, &i, value, why) == 0) return 0;
+            return 1;
+        }
+        if (skip_value(s, n, &i) == 0) { *why = "settings file is truncated"; return 0; }
+    }
+}
+
+/* Read the whole document once; returns the byte count (0 = nothing usable). */
+static size_t read_document(const char *path, char *buf, size_t cap, const char **why,
+                            int *missing) {
+    FILE *f;
+    size_t got;
+
+    *missing = 0;
+    *why = NULL;
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        *missing = 1;                                        /* no file yet: not an error */
+        return 0;
+    }
+    got = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[got] = '\0';
+    if (got == 0) {
+        *why = "settings file is empty";
+        return 0;
+    }
+    return got;
+}
+
+int settings_read_cache_max(const char *path, int fallback, char *errbuf, size_t errlen) {
+    char buf[SS_MAX_FILE_BYTES + 1];
+    const char *why = NULL;
+    long v = 0;
+    int missing = 0;
+    size_t got;
+
+    if (errbuf != NULL && errlen > 0) errbuf[0] = '\0';
+    if (path == NULL) {
+        set_err(errbuf, errlen, "no settings path");
+        return fallback;
+    }
+    got = read_document(path, buf, sizeof buf, &why, &missing);
+    if (missing) return fallback;                            /* no file yet: not an error */
+    if (got == 0) {
+        set_err(errbuf, errlen, (why != NULL) ? why : "cannot read settings file");
+        return fallback;
+    }
+    if (parse_int_field(buf, got, SETTINGS_CACHE_KEY, &v, &why) == 0) {
+        set_err(errbuf, errlen, (why != NULL) ? why : "cannot parse settings file");
+        return fallback;
+    }
+    if (settings_cache_max_valid((int) v) == 0) {
+        set_err(errbuf, errlen, "saved cache-max-files is out of range");
+        return fallback;
+    }
+    return (int) v;
+}
+
 /* Best effort: create the directory part of `path` (single level, same
  * fallback the rest of the repo uses for .mpd). */
 static void ensure_parent_dir(const char *path) {
@@ -237,22 +349,29 @@ static void ensure_parent_dir(const char *path) {
     SS_MKDIR(dir);
 }
 
-int settings_write_port(const char *path, int port) {
-    char body[64];
+/* Emit the document and replace `path` atomically. A key with value 0 is
+ * omitted (0 is never a legal port/cache-limit). 2027-01-02: both public
+ * writers go through here, so saving one key never drops the other. */
+static int write_document(const char *path, int port, int cache_max) {
+    char body[96];
     char *tmp;
     FILE *f;
     size_t len, wr;
     int ok;
 
-    if (path == NULL) return -1;
-    if (settings_port_valid(port) == 0) return -1;
+    if (port > 0 && cache_max > 0)
+        snprintf(body, sizeof body, "{\"version\":1,\"port\":%d,\"%s\":%d}", port, SETTINGS_CACHE_KEY, cache_max);
+    else if (port > 0)
+        snprintf(body, sizeof body, "{\"version\":1,\"port\":%d}", port);
+    else if (cache_max > 0)
+        snprintf(body, sizeof body, "{\"version\":1,\"%s\":%d}", SETTINGS_CACHE_KEY, cache_max);
+    else
+        snprintf(body, sizeof body, "{\"version\":1}");
+    len = strlen(body);
 
     tmp = (char *) malloc(strlen(path) + 6);
     if (tmp == NULL) return -2;
     sprintf(tmp, "%s%s", path, ".tmp");
-
-    snprintf(body, sizeof body, "{\"version\":1,\"port\":%d}", port);
-    len = strlen(body);
 
     f = fopen(tmp, "wb");
     if (f == NULL) {
@@ -284,4 +403,22 @@ int settings_write_port(const char *path, int port) {
 #endif
     free(tmp);
     return 0;
+}
+
+int settings_write_port(const char *path, int port) {
+    char err[96];
+
+    if (path == NULL) return -1;
+    if (settings_port_valid(port) == 0) return -1;
+    /* keep a previously saved cache limit: read it, 0 = none saved */
+    return write_document(path, port, settings_read_cache_max(path, 0, err, sizeof err));
+}
+
+int settings_write_cache_max(const char *path, int value) {
+    char err[96];
+
+    if (path == NULL) return -1;
+    if (settings_cache_max_valid(value) == 0) return -1;
+    /* keep a previously saved port: read it, 0 = none saved */
+    return write_document(path, settings_read_port(path, 0, err, sizeof err), value);
 }

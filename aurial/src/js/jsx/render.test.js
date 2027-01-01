@@ -30,6 +30,8 @@
 
 var fs = require('fs');
 var path = require('path');
+var crypto = require('crypto');
+
 
 var JSX_DIR = __dirname;                       // .../aurial/src/js/jsx
 var SRC_JS = path.resolve(JSX_DIR, '..');      // .../aurial/src/js
@@ -296,6 +298,16 @@ render(h(LibrarySearch, {
 	subsonic: {url: 'http://subsonic.test', user: 'u', token: 't', salt: 's', version: '1.8.0', appName: 'aurial'}
 }), searchBox);
 var sentAtLibSearchMount = sent.slice(sentBeforeLibSearch);
+
+/* S3b（2027-01-02）：队列卡的 stale 行标记与换链命令串在 main() 末段验（4z 块）：
+   挂载必须排在「订阅者计数」「设置页无弹条」这两条既有断言之后的时机跑，
+   否则队列卡自己会多出一个 mpdstatus 订阅者、并会因为弹提示动到 messages 桶。 */
+var MINT = require(path.join(JSX_DIR, 'mintBook.js'));
+var PlayerQueue = require(path.join(JSX_DIR, 'queue.js')).default;
+var STALE_URL = '/api/proxy?u=https%3A%2F%2Fkw.test%2Fcold.mp3%2C128&h=abc,def';
+var STALE_ROW = {queue_sid: 7, title: 'Cold Day', artist: 'Jay', duration: 245, stale: 1, url: STALE_URL};
+var NOMINT_ROW = {queue_sid: 8, title: 'Never Minted', artist: 'X', duration: 111, stale: 1, url: '/api/proxy?u=zz'};
+var CLEAN_ROW = {queue_sid: 9, title: 'Clean Row', artist: 'C', duration: 12, stale: 0, url: '/clean.mp3'};
 
 function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
 function countOf(label) { return counts[label] || 0; }
@@ -677,6 +689,7 @@ function main() {
 		var BROWSE_ROOT = {type: 'browse', data: [
 			{type: 'directory', dir: 'Jay/Fantasy'},
 			{type: 'directory', dir: 'Beyond'},
+			{type: 'directory', dir: 'local'},
 			{type: 'playlist', plist: 'my-fav.m3u'},
 			{type: 'song', uri: 'Jay/Fantasy/01 cowboy.mp3', duration: 250, title: 'Cowboy Busy'},
 			{type: 'song', uri: 'Beyond/01 sea.mp3', duration: 323, title: 'Sea Sky'},
@@ -711,15 +724,86 @@ function main() {
 			'count=' + JSON.stringify(browseBox.querySelector('.ui6-browse-count') ? browseBox.querySelector('.ui6-browse-count').textContent : 'none'));
 		step('browse-wrap-count-shown-as-more-items',
 			!!browseBox.querySelector('.ui6-browse-more') &&
-			browseBox.querySelector('.ui6-browse-more').textContent === i18nT('browse.more', {count: 137}),
-			'more=' + (browseBox.querySelector('.ui6-browse-more') ? JSON.stringify(browseBox.querySelector('.ui6-browse-more').textContent) : 'none'));
+			!!browseBox.querySelector('.ui6-browse-more span') &&
+			browseBox.querySelector('.ui6-browse-more span').textContent === i18nT('browse.more', {count: 137}) &&
+			!!browseBox.querySelector('.ui6-browse-more-btn'),
+			'more=' + (browseBox.querySelector('.ui6-browse-more') ? JSON.stringify(browseBox.querySelector('.ui6-browse-more > span') ? browseBox.querySelector('.ui6-browse-more > span').textContent : browseBox.querySelector('.ui6-browse-more').textContent) : 'none'));
+		sent.length = 0;
+		browseBox.querySelector('.ui6-browse-more-btn').click();
+		await tick();
+		step('browse-load-more-sends-next-offset',
+			sent.join('|').indexOf('MPD_API_GET_BROWSE,137,/') >= 0,
+			'sent=' + sent.join('|'));
 		var upBtn = browseBox.querySelector('.ui6-browse-up');
 		step('browse-root-path-shown-and-up-disabled-at-root',
-			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.root') &&
+			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.rootCache') &&
 			browseBox.querySelector('.ui6-browse-path').getAttribute('data-atroot') === '1' &&
+			browseBox.querySelector('.ui6-browse').getAttribute('data-root') === 'cache' &&
 			!!upBtn && upBtn.disabled === true,
 			'path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent) +
 			' disabled=' + (upBtn ? String(upBtn.disabled) : 'no-btn'));
+		step('browse-cache-root-hides-local-junction-dir',
+			browseBox.querySelectorAll('.ui6-browse-dir').length === 2 &&
+			!Array.prototype.some.call(browseBox.querySelectorAll('.ui6-browse-dir'), function (el) {
+				return el.getAttribute('data-path') === 'local';
+			}),
+			'dirs=' + browseBox.querySelectorAll('.ui6-browse-dir').length);
+		/* 2.0.0: switch to the custom music folder root (MPD path 'local') */
+		sent.length = 0;
+		browseBox.querySelector('.ui6-browse-root-btn[data-browse-root="user"]').click();
+		await tick();
+		step('browse-switch-to-user-root-sends-local-and-disables-up',
+			sent.indexOf('MPD_API_GET_BROWSE,0,local') >= 0 &&
+			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.rootUser') &&
+			browseBox.querySelector('.ui6-browse-path').getAttribute('data-atroot') === '1' &&
+			browseBox.querySelector('.ui6-browse').getAttribute('data-root') === 'user' &&
+			browseBox.querySelector('.ui6-browse-up').disabled === true,
+			'sent=' + JSON.stringify(sent) + ' path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent));
+		events.publish({event: 'mpdMessage', data: {type: 'browse', data: [
+			{type: 'song', uri: 'local/a.mp3', duration: 3, title: 'User Dir Song'}
+		]}});
+		await tick();
+		step('browse-user-root-renders-songs-from-local',
+			browseBox.querySelectorAll('.ui6-browse-song').length === 1 &&
+			browseBox.querySelector('.ui6-browse-title').textContent === 'User Dir Song',
+			'songs=' + browseBox.querySelectorAll('.ui6-browse-song').length);
+		/* back to cache root and restore the root payload for the directory-click step */
+		sent.length = 0;
+		browseBox.querySelector('.ui6-browse-root-btn[data-browse-root="cache"]').click();
+		await tick();
+		step('browse-switch-back-to-cache-root-sends-root',
+			sent.indexOf('MPD_API_GET_BROWSE,0,/') >= 0 &&
+			browseBox.querySelector('.ui6-browse').getAttribute('data-root') === 'cache',
+			'sent=' + JSON.stringify(sent));
+		events.publish({event: 'mpdMessage', data: BROWSE_ROOT});
+		await tick();
+
+		/* 2.0.0: browse search single tracks in the current root (cache root -> only cache songs) */
+		sent.length = 0;
+		var bsInput = browseBox.querySelector('.ui6-browse-search-input');
+		bsInput.value = 'Track';
+		bsInput.dispatchEvent(new w.Event('input', {bubbles: true}));
+		await new Promise(function (resolve) { setTimeout(resolve, 320); });
+		step('browse-search-input-sends-mpd-search-command',
+			sent.indexOf('MPD_API_SEARCH,Track') >= 0,
+			'sent=' + JSON.stringify(sent));
+		events.publish({event: 'mpdMessage', data: {type: 'search', data: [
+			{type: 'song', uri: 'local/a.mp3', duration: 3, title: 'Local Only', artist: 'LA', album: 'LX'},
+			{type: 'song', uri: 'abcdef.mp3', duration: 60, title: 'Cached Track', artist: 'Online', album: 'CX'}
+		]}});
+		await tick();
+		step('browse-search-filters-to-current-root-and-renders-song-rows',
+			browseBox.querySelectorAll('.ui6-browse-search-area .ui6-browse-song').length === 1 &&
+			browseBox.querySelector('.ui6-browse-search-area .ui6-browse-title').textContent === 'Cached Track - Online' &&
+			(browseBox.querySelector('.ui6-browse-search-area').textContent.indexOf(i18nT('browse.searchResults', {term: 'Track', count: 1})) >= 0),
+			'rows=' + browseBox.querySelectorAll('.ui6-browse-search-area .ui6-browse-song').length +
+			' text=' + (browseBox.querySelector('.ui6-browse-search-area') ? browseBox.querySelector('.ui6-browse-search-area').textContent.slice(0, 120) : 'none'));
+		browseBox.querySelector('.ui6-browse-search-clear').click();
+		await tick();
+		step('browse-search-clear-restores-directory-listing',
+			!browseBox.querySelector('.ui6-browse-search-area') &&
+			browseBox.querySelectorAll('.ui6-browse-dir').length === 2,
+			'dirs=' + browseBox.querySelectorAll('.ui6-browse-dir').length);
 
 		// 点目录 ⇒ 用该路径发浏览命令，路径显示跟着走
 		sent.length = 0;
@@ -770,7 +854,7 @@ function main() {
 		await tick();
 		step('browse-up-click-sends-get-browse-for-parent-path',
 			sent.indexOf('MPD_API_GET_BROWSE,0,/') >= 0 &&
-			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.root'),
+			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.rootCache'),
 			'sent=' + JSON.stringify(sent) + ' path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent));
 
 		// 空目录：回到根后重新收到根条目，再点第二个目录；它的回包 data 为空 ⇒ 出提示文案
@@ -922,7 +1006,7 @@ function main() {
 			'browse=' + fetchBrowse + ' search=' + fetchSearch);
 		step('app-js-fetch-call-sites-unchanged-zero', fetchApp === 0, 'fetch=' + fetchApp);
 		step('b23-new-files-send-commands-only-via-mpdws-wrapper',
-			/sendCommand\(EVENTS\.MPD_API_GET_BROWSE \+ ',0,' \+ p\)/.test(browseSrc) &&
+			/sendCommand\(EVENTS\.MPD_API_GET_BROWSE \+ ',' \+ off \+ ',' \+ p\)/.test(browseSrc) &&
 			/sendCommand\(EVENTS\.MPD_API_SEARCH \+ ',' \+ term\)/.test(searchSrc) &&
 			/import \{sendCommand\} from '\.\.\/mpdws'/.test(browseSrc) &&
 			/import \{sendCommand\} from '\.\.\/mpdws'/.test(searchSrc),
@@ -970,6 +1054,619 @@ function main() {
 			/view === 'browse'/.test(appSrc) && /view === 'libsearch'/.test(appSrc) &&
 			/ui6-browse-card/.test(appSrc) && /ui6-libsearch-card/.test(appSrc),
 			'nav=' + /'browse'/.test(appSrc) + ' view=' + /view === 'browse'/.test(appSrc));
+
+		/* ---- 4e2) NAV-TRIM locks (2027-01-01: the user asked to drop the charts / artists nav
+		 * items for good). Three locks: (a) the nav list that NavCard maps over has exactly the
+		 * 8 approved ids and none of the two removed ones, (b) the online-card branch answers
+		 * 'online' only (it used to answer charts and artists too), (c) default.css has no
+		 * [data-view="charts"] / [data-view="artists"] rule left.
+		 * Source-level on purpose: app.js is stubbed at the top of this harness (APP_PATH =>
+		 * stubModule) and NavCard is not an export, so the nav card cannot be mounted here. ---- */
+		var navTrimLit = (appSrc.match(/const NAV_ITEMS = \[[^\]]*\];/) || [''])[0];
+		var navTrimIds = (navTrimLit.match(/'[^']+'/g) || []).map(function (s) { return s.slice(1, -1); });
+		step('navtrim-nav-list-has-no-charts-artists-or-online',
+			navTrimIds.length === 7 && navTrimIds.indexOf('charts') < 0 && navTrimIds.indexOf('artists') < 0 &&
+			navTrimIds.indexOf('online') < 0 &&
+			navTrimIds.join(',') === 'search,local,browse,libsearch,playlists,queue,favorites',
+			'ids=' + navTrimIds.join(','));
+		step('navtrim-online-view-branch-is-gone',
+			!/view === 'online'/.test(appSrc) && !/ui6-online-card/.test(appSrc) &&
+			!/view === 'charts'/.test(appSrc) && !/view === 'artists'/.test(appSrc),
+			'onlineHits=' + (appSrc.match(/view === 'online'/g) || []).length);
+		var navTrimCss = fs.readFileSync(path.join(AURIAL, 'css', 'default.css'), 'utf8');
+		var navTrimCssHits = (navTrimCss.match(/\[data-view="charts"\]|\[data-view="artists"\]/g) || []).length;
+		step('navtrim-css-has-no-charts-or-artists-view-rules',
+			navTrimCssHits === 0, 'hits=' + navTrimCssHits);
+
+		/* ---- 4f) VinylCover: CSS record as the default cover (no cover art, has a track).
+		 * The now-playing card is mounted on its OWN bus (vEvents) so the
+		 * "6 mpdstatus handlers" assertion above keeps its 6 subscribers; the bottom
+		 * bar keeps the shared bus. Track data comes from the existing /api/queue
+		 * stub (queuePayload) - no new request, no new fetch call site. */
+		var NOWPLAYING_PATH = path.join(JSX_DIR, 'nowplaying.js');
+		var NowPlaying = require(NOWPLAYING_PATH).default;
+		var vEvents = new Events();
+		var vinylBox = w.document.createElement('div');
+		vinylBox.id = 'vinyl-box';
+		w.document.body.appendChild(vinylBox);
+		var vSubsonic = {
+			url: 'http://sub.test', user: 'u', token: 't', salt: 's', version: '1.8.0', appName: 'aurial',
+			getUrl: function (action, params) {
+				return 'http://sub.test/rest/' + action + '.view?id=' + params.id + '&size=' + params.size;
+			}
+		};
+		var NOCOVER = {queue_sid: 7, title: 'NoCover', artist: 'AA', url: 'file:///music/nocover.mp3', duration: 100};
+		var WITHCOVER = {queue_sid: 8, title: 'HasCover', artist: 'BB', url: 'file:///music/hascover.mp3', duration: 120, coverArt: '900'};
+		queuePayload = [NOCOVER];
+		render(h(NowPlaying, {events: vEvents, subsonic: vSubsonic, iconSize: '20'}), vinylBox);
+		await tick(); await tick();
+		vEvents.publish({event: 'mpdstatus', data: {state: 2, currentsongid: 7, elapsedTime: 5, totalTime: 100, volume: 50, queueLength: 1}});
+		await tick();
+		var npBox = vinylBox.querySelector('.ui6-np-cover');
+		var rec1 = vinylBox.querySelector('.ui6-vinyl');
+		step('vinyl-nocover-playing-record-spins-220',
+			!!rec1 && rec1.getAttribute('data-spin') === '1' && rec1.getAttribute('data-size') === '220' &&
+			rec1.getAttribute('aria-hidden') === 'true' && !!npBox && npBox.getAttribute('data-cover') === '0' &&
+			rec1.style.getPropertyValue('--ui6-vinyl-size') === '220px',
+			'record=' + !!rec1 + ' spin=' + (rec1 && rec1.getAttribute('data-spin')) +
+			' size=' + (rec1 && rec1.getAttribute('data-size')) +
+			' var=' + (rec1 && rec1.style.getPropertyValue('--ui6-vinyl-size')) +
+			' data-cover=' + (npBox && npBox.getAttribute('data-cover')));
+		/* 4f-1) 2.0.0: one community image layer (div.ui6-vinyl-fig), no inline svg,
+		 * no tonearm node in the big cover any more. */
+		step('vinyl-record-is-single-image-layer-no-inline-svg',
+			!!rec1 && rec1.querySelectorAll('svg').length === 0 &&
+			rec1.querySelectorAll('path').length === 0 &&
+			!!rec1.querySelector('.ui6-vinyl-fig') &&
+			!rec1.querySelector('.ui6-vinyl-arm') && rec1.getAttribute('data-arm') === null,
+			rec1 ? 'svg=' + rec1.querySelectorAll('svg').length + ' fig=' + !!rec1.querySelector('.ui6-vinyl-fig') +
+				' arm=' + !!rec1.querySelector('.ui6-vinyl-arm') : 'no record');
+
+		vEvents.publish({event: 'mpdstatus', data: {state: 3, currentsongid: 7, elapsedTime: 6, totalTime: 100, volume: 50, queueLength: 1}});
+		await tick();
+		var rec2 = vinylBox.querySelector('.ui6-vinyl');
+		step('vinyl-nocover-paused-record-stays-spin0',
+			!!rec2 && rec2.getAttribute('data-spin') === '0' &&
+			vinylBox.querySelector('.ui6-np-cover').getAttribute('data-cover') === '0',
+			'record=' + !!rec2 + ' spin=' + (rec2 && rec2.getAttribute('data-spin')));
+
+		/* cover art => CoverArt only, no record, image path byte-equal to the
+		 * existing getUrl("getCoverArt", {id, size}) shape */
+		vEvents.publish({event: 'songchange', data: WITHCOVER});
+		await tick();
+		var coverImg = vinylBox.querySelector('.ui6-np-cover img');
+		step('vinyl-coverart-shown-no-record-path-unchanged',
+			!vinylBox.querySelector('.ui6-vinyl') && !!coverImg &&
+			coverImg.getAttribute('src') === vSubsonic.getUrl('getCoverArt', {id: '900', size: 220}) &&
+			vinylBox.querySelector('.ui6-np-cover').getAttribute('data-cover') === '1',
+			'record=' + !!vinylBox.querySelector('.ui6-vinyl') + ' src=' + (coverImg && coverImg.getAttribute('src')));
+
+		/* no current track (mpd says the sid is not in the queue) => box stays empty */
+		queuePayload = [];
+		vEvents.publish({event: 'playerEnqueued'});
+		await tick(); await tick();
+		vEvents.publish({event: 'mpdstatus', data: {state: 2, currentsongid: 7, elapsedTime: 1, totalTime: 0, volume: 50, queueLength: 0}});
+		await tick();
+		step('vinyl-no-current-track-box-stays-empty',
+			!vinylBox.querySelector('.ui6-vinyl') && !!vinylBox.querySelector('.ui6-np-cover') &&
+			vinylBox.querySelector('.ui6-np-cover').getAttribute('data-cover') === '0',
+			'record=' + !!vinylBox.querySelector('.ui6-vinyl'));
+
+		/* bottom bar (shared bus, PlaybackBar mounted at the top of this file):
+		 * the old .ui6-pb-cover-ph placeholder becomes the same record at 44px
+		 * (.ui6-pb-cover box), spin follows the play state; with no current track the
+		 * placeholder is back. */
+		queuePayload = [NOCOVER];
+		events.publish({event: 'playerEnqueued'});
+		await tick(); await tick(); await tick();
+		events.publish({event: 'mpdstatus', data: {state: 2, currentsongid: 7, elapsedTime: 13, totalTime: 100, volume: 63, queueLength: 1}});
+		await tick();
+		var pbBox = container.querySelector('.ui6-pb-cover');
+		var pbRec = pbBox ? pbBox.querySelector('.ui6-vinyl') : null;
+		step('vinyl-playbar-placeholder-replaced-by-record-44',
+			!!pbBox && !!pbRec && pbRec.getAttribute('data-size') === '44' &&
+			pbRec.getAttribute('data-spin') === '1' && !pbBox.querySelector('.ui6-pb-cover-ph') &&
+			pbRec.style.getPropertyValue('--ui6-vinyl-size') === '44px',
+			'record=' + !!pbRec + ' size=' + (pbRec && pbRec.getAttribute('data-size')) +
+			' spin=' + (pbRec && pbRec.getAttribute('data-spin')) +
+			' var=' + (pbRec && pbRec.style.getPropertyValue('--ui6-vinyl-size')) +
+			' ph=' + (pbBox && !!pbBox.querySelector('.ui6-pb-cover-ph')));
+
+		events.publish({event: 'songchange', data: WITHCOVER});
+		await tick();
+		step('vinyl-playbar-coverart-shown-no-record',
+			!!pbBox && !pbBox.querySelector('.ui6-vinyl') && !!pbBox.querySelector('img'),
+			'record=' + !!pbBox.querySelector('.ui6-vinyl') + ' img=' + !!pbBox.querySelector('img'));
+
+		events.publish({event: 'songchange', data: null});
+		await tick();
+		step('vinyl-playbar-no-track-placeholder-back',
+			!!pbBox && !pbBox.querySelector('.ui6-vinyl') && !!pbBox.querySelector('.ui6-pb-cover-ph') &&
+			pbBox.getAttribute('data-has-track') === '0',
+			'ph=' + (pbBox && !!pbBox.querySelector('.ui6-pb-cover-ph')) +
+			' track=' + (pbBox && pbBox.getAttribute('data-has-track')));
+
+		/* fetch call sites of the touched files, byte-counted like the sources.test.js
+		 * lock: vinyl.js 0 (new), player.js 5 and nowplaying.js 2 (both = HEAD baseline) */
+		var vinylSrc = fs.readFileSync(path.join(JSX_DIR, 'vinyl.js'), 'utf8');
+		var fetchVinyl = (vinylSrc.match(/fetch\(/g) || []).length;
+		var fetchNp = (fs.readFileSync(NOWPLAYING_PATH, 'utf8').match(/fetch\(/g) || []).length;
+		var fetchPb = (fs.readFileSync(PLAYER_PATH, 'utf8').match(/fetch\(/g) || []).length;
+		step('vinyl-new-code-adds-zero-fetch-call-sites',
+			fetchVinyl === 0 && fetchNp === 2 && fetchPb === 5,
+			'vinyl=' + fetchVinyl + ' nowplaying=' + fetchNp + ' player=' + fetchPb);
+
+		/* CSS side, read-file assertions like the ones above: the keyframes, the two
+		 * rotating layers, the pause-in-place rule, the reduced-motion fallback and
+		 * the size coming from the component variable only (no fixed px for the disc). */
+		var cssSrc = fs.readFileSync(path.join(AURIAL, 'css', 'default.css'), 'utf8');
+		var kfAt = cssSrc.indexOf('@keyframes ui6-vinyl-spin');
+		var kfBlock = kfAt < 0 ? '' : cssSrc.slice(kfAt, kfAt + 200);
+		step('vinyl-css-keyframes-spin-to-360deg',
+			kfAt >= 0 && /rotate\(0deg\)/.test(kfBlock) && /rotate\(360deg\)/.test(kfBlock),
+			'at=' + kfAt);
+		var spinRule = cssSrc.match(/\.ui6-vinyl-fig\s*\{[^}]*\}/);
+		step('vinyl-css-fig-spins-20s-linear-infinite-like-netease',
+			!!spinRule && /animation:\s*ui6-vinyl-spin\s+20s\s+linear\s+infinite/.test(spinRule[0]) &&
+			!/1\.8s\s+linear/.test(spinRule[0]),
+			spinRule ? spinRule[0].replace(/\s+/g, ' ').slice(0, 110) : 'no rule');
+		step('vinyl-css-fig-background-is-community-svg',
+			!!spinRule && /background:\s*url\(vinyl-record\.svg\)\s+center\s*\/\s*contain\s+no-repeat/.test(spinRule[0]),
+			spinRule ? spinRule[0].replace(/\s+/g, ' ').slice(0, 110) : 'no rule');
+		var pauseRule = cssSrc.match(/\.ui6-vinyl\[data-spin="0"\][^}]*\{[^}]*\}/);
+		step('vinyl-css-spin0-pauses-in-place',
+			!!pauseRule && /animation-play-state:\s*paused/.test(pauseRule[0]),
+			pauseRule ? pauseRule[0].replace(/\s+/g, ' ').slice(0, 80) : 'no rule');
+		var rmAt = cssSrc.indexOf('prefers-reduced-motion');
+		var rmBlock = rmAt < 0 ? '' : cssSrc.slice(rmAt, rmAt + 500);
+		step('vinyl-css-reduced-motion-kills-animation',
+			rmAt >= 0 && /animation:\s*none/.test(rmBlock), 'at=' + rmAt);
+		step('vinyl-css-reduced-motion-fixed-45deg-angle',
+			/animation:\s*none;\s*transform:\s*rotate\(45deg\)/.test(rmBlock.replace(/\n\t*/g, ' ')),
+			rmBlock.replace(/\s+/g, ' ').slice(0, 110));
+		step('vinyl-css-size-from-component-variable',
+			/\.ui6-vinyl\s*\{[^}]*width:\s*var\(--ui6-vinyl-size/.test(cssSrc) &&
+			/\.ui6-vinyl\s*\{[^}]*height:\s*var\(--ui6-vinyl-size/.test(cssSrc) &&
+			/\.ui6-vinyl-fig\s*\{[^}]*width:\s*100%/.test(cssSrc) &&
+			/\.ui6-vinyl-fig\s*\{[^}]*height:\s*100%/.test(cssSrc) &&
+			/--ui6-vinyl-size/.test(vinylSrc),
+			'varInCss=' + /var\(--ui6-vinyl-size/.test(cssSrc) + ' varInJs=' + /--ui6-vinyl-size/.test(vinylSrc));
+
+		/* ---- 4g) occlusion fix: the record must not paint over the badge row, and
+		 * the badge row must not sit on the rim of the disc (three rules) ---- */
+		step('vinyl-css-cover-box-has-own-stacking-context',
+			/\.ui6-vinyl\s*\{[^}]*z-index:\s*0/.test(cssSrc), 'no z-index:0 on .ui6-vinyl');
+		step('vinyl-css-cover-tags-z-index-above-record',
+			/\.ui6-np-cover-tags\s*\{[^}]*z-index:\s*5/.test(cssSrc), 'no z-index:5 on .ui6-np-cover-tags');
+		step('vinyl-css-cover-box-padding-top-8px',
+			/\.ui6-np-cover\s*\{[^}]*padding-top:\s*8px/.test(cssSrc), 'no padding-top on .ui6-np-cover');
+
+		/* ---- 4h) 2.0.0: no tonearm at all; badges above, disc below ---- */
+		step('vinyl-css-no-tonearm-rules-left',
+			!/\.ui6-vinyl-arm/.test(cssSrc) && !/ui6-vinyl-arm/.test(vinylSrc) &&
+			!/ui6-vinyl-progress/.test(cssSrc),
+			'armInCss=' + /\.ui6-vinyl-arm/.test(cssSrc) + ' armInJs=' + /ui6-vinyl-arm/.test(vinylSrc));
+		step('vinyl-css-cover-vinyl-is-column-text-above-disc',
+			/\.ui6-np-cover\[data-cover="0"\]\s*\{[^}]*flex-direction:\s*column/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-np-cover-tags\s*\{[^}]*position:\s*static/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*width:\s*170px/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*height:\s*170px/.test(cssSrc),
+			'column/static/170px');
+		step('vinyl-css-mobile-vinyl-shrinks-to-84px',
+			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*width:\s*84px/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*height:\s*84px/.test(cssSrc),
+			'mobile 84px');
+		/* 2.0.0: the shipped community image exists in src/css and its hash is in the record */
+		var vinylAssetPath = path.join(AURIAL, 'css', 'vinyl-record.svg');
+		var vinylAsset = fs.existsSync(vinylAssetPath) ? fs.readFileSync(vinylAssetPath) : null;
+		var vinylAssetSha = vinylAsset ? crypto.createHash('sha256').update(vinylAsset).digest('hex') : '';
+		step('vinyl-community-asset-exists-in-src-css',
+			!!vinylAsset && vinylAsset.length > 1000 &&
+			vinylAsset.toString('utf8', 0, 300).indexOf('<svg') >= 0 &&
+			vinylAssetSha.length === 64,
+			'bytes=' + (vinylAsset ? vinylAsset.length : 0) + ' sha=' + vinylAssetSha);
+		step('vinyl-css-points-at-the-community-svg-asset',
+			/url\(vinyl-record\.svg\)/.test(cssSrc) &&
+			!/vinyl_record\.svg|pinhead/i.test(cssSrc) && !/pinhead/i.test(vinylSrc),
+			'css url(vinyl-record.svg) only');
+		/* the hand-drawn CSS record layers are gone (selector sweep, both sides) */
+		step('vinyl-css_hand_drawn_disc_layers_are_deleted',
+			!/ui6-vinyl-disc|ui6-vinyl-sheen|ui6-vinyl-label|ui6-vinyl-spindle|ui6-vinyl-print/.test(cssSrc) &&
+			!/ui6-vinyl-arm-bar|ui6-vinyl-arm-pivot/.test(cssSrc) &&
+			!/ui6-vinyl-disc|ui6-vinyl-sheen|ui6-vinyl-label|ui6-vinyl-spindle|ui6-vinyl-print/.test(vinylSrc) &&
+			!/ui6-vinyl-arm-bar|ui6-vinyl-arm-pivot/.test(vinylSrc),
+			'old css-drawn layer selector still present');
+		/* 2.0.0: the image carries its own colours -> the old theme colour hooks are gone */
+		step('vinyl-colour-variables-removed-with-svg-figures',
+			!/--ui6-vinyl-color/.test(cssSrc) && !/--ui6-vinyl-arm-color/.test(cssSrc) &&
+			!/--ui6-vinyl-color/.test(vinylSrc) && !/--ui6-vinyl-arm-color/.test(vinylSrc),
+			'old colour vars gone');
+
+		/* ---- 4j) 2.0.0: the image layer is in both covers, no arm anywhere; the
+		 * progress value stays as a data attribute only ---- */
+		step('vinyl-image-layer-in-both-covers-no-arm-anywhere',
+			!!rec1 && !!rec1.querySelector('.ui6-vinyl-fig') &&
+			!!pbRec && !!pbRec.querySelector('.ui6-vinyl-fig') &&
+			!rec1.querySelector('.ui6-vinyl-arm') && !pbRec.querySelector('.ui6-vinyl-arm') &&
+			rec1.querySelectorAll('svg').length === 0 && pbRec.querySelectorAll('svg').length === 0,
+			'bigFig=' + (!!rec1 && !!rec1.querySelector('.ui6-vinyl-fig')) +
+			' smallFig=' + (!!pbRec && !!pbRec.querySelector('.ui6-vinyl-fig')));
+		step('vinyl-image-layer-is-a-div-not-svg',
+			!!rec1 && rec1.querySelector('.ui6-vinyl-fig').tagName === 'DIV' &&
+			!rec1.querySelector('.ui6-vinyl-fig').children.length &&
+			!pbRec.querySelector('.ui6-vinyl-arm'),
+			'tag=' + (rec1 && rec1.querySelector('.ui6-vinyl-fig') && rec1.querySelector('.ui6-vinyl-fig').tagName));
+		var progAttr = rec1 ? rec1.getAttribute('data-progress') : null;
+		step('vinyl-progress-kept-as-data-attribute-not-css-var',
+			progAttr !== null && Number(progAttr) >= 0 && Number(progAttr) <= 100 &&
+			rec1.style.getPropertyValue('--ui6-vinyl-progress') === '' &&
+			/vinyl = <VinylCover size=\{220\} spin=\{stateCode == 2\} progress=\{Math\.round\(percent\)\}/
+				.test(fs.readFileSync(NOWPLAYING_PATH, 'utf8')),
+			'attr=' + progAttr);
+
+		/* ---- 4l) licence record for the community vinyl image ---- */
+		var licPath = path.join(AURIAL, '..', 'LICENSES-ICONS.md');
+		var licSrc = fs.existsSync(licPath) ? fs.readFileSync(licPath, 'utf8') : '';
+		step('vinyl-license-record-has-cc0-freesvg-77328-date-sha',
+			licSrc.length > 200 && /CC0/.test(licSrc) && /Public Domain/.test(licSrc) &&
+			/freesvg\.org\/lp-vinyl-record/.test(licSrc) && /77328/.test(licSrc) &&
+			licSrc.indexOf('2027-01-01') >= 0 &&
+			vinylAssetSha.length === 64 && licSrc.indexOf(vinylAssetSha) >= 0,
+			'lic=' + licSrc.length + 'B sha=' + vinylAssetSha);
+
+		/* ---- 4k) Volume bar: the measuring baseline must be the visible TRACK, not
+		 * the root. Real-browser measurement (2027-01-01): root 160.000 / track
+		 * 113.203 / text 40.797 / gap 6.000 => track is 0.70752 of the root, so a
+		 * pointer at the right end of the track used to publish 70.8%. ---- */
+		var playerSrc = fs.readFileSync(PLAYER_PATH, 'utf8');
+		/* PlayerProgress has a ratioFromEvent of its own (the one this fix copies);
+		 * scope the slice to the PlayerVolume class so the assertion is about volume */
+		var volClsAt = playerSrc.indexOf('class PlayerVolume extends Component');
+		var volFnAt = volClsAt < 0 ? -1 : playerSrc.slice(volClsAt).indexOf('ratioFromEvent(event) {');
+		var volFnBlock = (volClsAt < 0 || volFnAt < 0) ? '' :
+			playerSrc.slice(volClsAt + volFnAt, volClsAt + volFnAt + 420);
+		step('volume-ratio-measures-the-track-ref-not-the-root',
+			volClsAt >= 0 && volFnAt >= 0 && /var el = this\.trackRef;/.test(volFnBlock) &&
+			/if \(rect\.width <= 0\) return -1;/.test(volFnBlock) &&
+			!/document\.querySelector\("\.ui6-volume"\)/.test(playerSrc),
+			'clsAt=' + volClsAt + ' fnAt=' + volFnAt);
+		step('volume-pct-attribute-shares-the-track-baseline',
+			/data-vol-pct=\{Math\.round\(pct\)\}/.test(playerSrc) &&
+			/ref=\{\(r\) => \{ this\.trackRef = r; \}\}/.test(playerSrc) &&
+			/className="ui6-vol-track"/.test(playerSrc),
+			'data-vol-pct/trackRef missing');
+
+		function volRectStub() {
+			/* root: left 0 width 160.000; track: left 0 width 113.203 (the measured pair) */
+			w.Element.prototype.getBoundingClientRect = function () {
+				var cls = (this && this.className) ? String(this.className) : '';
+				var isTrack = cls.indexOf('ui6-vol-track') >= 0;
+				var width = isTrack ? 113.203 : 160;
+				return {x: 0, y: 0, top: 0, left: 0, right: width, bottom: 6,
+					width: width, height: 6};
+			};
+		}
+		var origGetRect = w.Element.prototype.getBoundingClientRect;
+		var volRec = {got: [], receive: function (ev) { if (ev.event === 'playerVolume') this.got.push(ev.data); }};
+		events.subscribe({subscriber: volRec, event: ['playerVolume']});
+		volRectStub();
+		var volBox = container.querySelector('.ui6-volume');
+		var volTrack = volBox ? volBox.querySelector('.ui6-vol-track') : null;
+		step('volume-track-node-exists-for-the-ratio', !!volBox && !!volTrack,
+			'box=' + !!volBox + ' track=' + !!volTrack);
+		if (volTrack) {
+			volRec.got = [];
+			volTrack.dispatchEvent(new w.MouseEvent('pointerdown', {bubbles: true, clientX: 113.203, clientY: 3}));
+			await tick();
+			var atRight = volRec.got.length ? volRec.got[volRec.got.length - 1] : -1;
+			step('volume-pointer-at-track-right-end-publishes-100pct',
+				Math.abs(Number(atRight) - 1) < 0.001,
+				'published=' + atRight + ' (root baseline would give 0.70752)');
+			volRec.got = [];
+			volTrack.dispatchEvent(new w.MouseEvent('pointermove', {bubbles: true, clientX: 56.6, clientY: 3}));
+			await tick();
+			var atMid = volRec.got.length ? volRec.got[volRec.got.length - 1] : -1;
+			step('volume-pointer-at-track-mid-publishes-50pct',
+				Math.abs(Number(atMid) - 0.5) < 0.01, 'published=' + atMid);
+		} else {
+			step('volume-pointer-at-track-right-end-publishes-100pct', false, 'no track node');
+			step('volume-pointer-at-track-mid-publishes-50pct', false, 'no track node');
+		}
+		/* zero-width track (hidden / not laid out) => guard, no command */
+		w.Element.prototype.getBoundingClientRect = function () {
+			return {x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0};
+		};
+		if (volTrack) {
+			volRec.got = [];
+			volTrack.dispatchEvent(new w.MouseEvent('pointermove', {bubbles: true, clientX: 30, clientY: 3}));
+			await tick();
+			step('volume-zero-width-track-guard-publishes-nothing', volRec.got.length === 0,
+				'published=' + volRec.got.join(','));
+		} else {
+			step('volume-zero-width-track-guard-publishes-nothing', false, 'no track node');
+		}
+		w.Element.prototype.getBoundingClientRect = origGetRect;
+		/* release the drag (pointerdown set PlaybackBar.volDrag, which is what keeps
+		 * the server broadcast from overwriting the local volume) */
+		if (volTrack) volTrack.dispatchEvent(new w.MouseEvent('pointerup', {bubbles: true, clientX: 56.6, clientY: 3}));
+		await tick();
+		events.unsubscribe({subscriber: volRec, event: ['playerVolume']});
+
+		/* ---- 4l) volume -1 (output with no volume control): grey + text, drag keeps
+		 * working (the drag test above still published while data-vol-na was 0; here
+		 * the -1 broadcast only changes the display attributes) ---- */
+		sendState({state: 2, elapsedTime: 12, totalTime: 200, currentsongid: 7, queueLength: 3, volume: -1, random: 0});
+		await tick();
+		var volBox2 = container.querySelector('.ui6-volume');
+		var naText = i18nT('volume.uncontrollable');
+		var pctText2 = volBox2 && volBox2.querySelector('.ui6-vol-pct') ? volBox2.querySelector('.ui6-vol-pct').textContent : '';
+		step('volume-minus1-sets-na-attribute-and-not-controllable-text',
+			!!volBox2 && volBox2.getAttribute('data-vol-na') === '1' &&
+			pctText2 === naText && !/^\s*\d+%\s*$/.test(pctText2),
+			'na=' + (volBox2 && volBox2.getAttribute('data-vol-na')) +
+			' text=' + pctText2 + ' want=' + naText);
+		step('volume-minus1-state-flag-on-playbackbar', bar.state.volumeNa === true,
+			'volumeNa=' + bar.state.volumeNa);
+		sendState({state: 2, elapsedTime: 12, totalTime: 200, currentsongid: 7, queueLength: 3, volume: 45, random: 0});
+		await tick();
+		var volBox3 = container.querySelector('.ui6-volume');
+		step('volume-back-to-number-clears-na-and-shows-percent',
+			!!volBox3 && volBox3.getAttribute('data-vol-na') === '0' &&
+			volBox3.getAttribute('data-vol-pct') === '45' &&
+			(volBox3.textContent || '').indexOf('45%') >= 0,
+			'na=' + (volBox3 && volBox3.getAttribute('data-vol-na')) +
+			' pct=' + (volBox3 && volBox3.getAttribute('data-vol-pct')));
+		var i18nVolSrc = fs.readFileSync(path.join(JSX_DIR, '..', 'i18n.js'), 'utf8');
+		var enVol = i18nVolSrc.slice(i18nVolSrc.indexOf('const en = {'), i18nVolSrc.indexOf('const zhCN = {'));
+		var zhVol = i18nVolSrc.slice(i18nVolSrc.indexOf('const zhCN = {'), i18nVolSrc.indexOf('const dictionaries = {'));
+		step('volume-uncontrollable-i18n-key-paired-en-zh',
+			enVol.indexOf("'volume.uncontrollable'") >= 0 && zhVol.indexOf("'volume.uncontrollable'") >= 0,
+			'en=' + (enVol.indexOf("'volume.uncontrollable'") >= 0) + ' zh=' + (zhVol.indexOf("'volume.uncontrollable'") >= 0));
+		step('volume-na-css-desaturates-and-cursor-not-allowed',
+			/\.ui6-volume\[data-vol-na="1"\]\s*\{[^}]*cursor:\s*not-allowed/.test(cssSrc) &&
+			/\.ui6-volume\[data-vol-na="1"\]\s*\.ui6-vol-track[^}]*\{[^}]*filter:\s*saturate/.test(cssSrc),
+			'css missing');
+
+		/* ---- 4m) Loop / single display and what the loop button sends.
+		 * Server truth: state broadcast carries repeat = mpd repeat level (0 off /
+		 * 1 whole queue / 2 single) and single (mpd <0.19 style). "循环" must read as ON
+		 * for repeat>=1 (with the old code repeat==2 displayed as "不循环"), and "单曲"
+		 * must read as ON for single==1 OR repeat==2. The loop button sends only 1/0.
+		 * Buttons come from the now-playing card mounted on vEvents in 4f). ---- */
+		var modeSubs = (vEvents.subscribers['mpdstatus'] || []).filter(function (i) { return classify(i) === 'PlayerModeButton'; });
+		var modeByParam = {};
+		modeSubs.forEach(function (i) { if (i.props && i.props.param) modeByParam[i.props.param] = i; });
+		step('mode-buttons-mounted-repeat-single-consume',
+			!!modeByParam.repeat && !!modeByParam.single && !!modeByParam.consume,
+			'params=' + Object.keys(modeByParam).join(','));
+		function sendModeState(repeat, single) {
+			vEvents.publish({event: 'mpdstatus', data: {
+				state: 2, currentsongid: 7, elapsedTime: 5, totalTime: 100, volume: 50,
+				queueLength: 1, repeat: repeat, single: single, consume: 0, random: 0
+			}});
+		}
+		sendModeState(0, 0); await tick();
+		var modeDomOff = vinylBox.querySelector('.ui6-np-modes');
+		step('mode-repeat-off-when-repeat-0',
+			modeByParam.repeat && modeByParam.repeat.state.active === false &&
+			!!modeDomOff && modeDomOff.querySelectorAll('i.red').length === 0,
+			'active=' + (modeByParam.repeat && modeByParam.repeat.state.active));
+		sendModeState(2, 1); await tick();
+		var modeDom2 = vinylBox.querySelector('.ui6-np-modes');
+		step('mode-repeat-on-and-single-on-when-repeat-2',
+			modeByParam.repeat.state.active === true && modeByParam.single.state.active === true &&
+			!!modeDom2 && modeDom2.querySelectorAll('i.red').length === 2,
+			'repeat=' + modeByParam.repeat.state.active + ' single=' + modeByParam.single.state.active +
+			' red=' + (modeDom2 ? modeDom2.querySelectorAll('i.red').length : -1));
+		sendModeState(2, 0); await tick();
+		step('mode-single-on-from-repeat-2-alone',
+			modeByParam.repeat.state.active === true && modeByParam.single.state.active === true,
+			'repeat=' + modeByParam.repeat.state.active + ' single=' + modeByParam.single.state.active);
+		sendModeState(1, 0); await tick();
+		step('mode-repeat-on-single-off-when-repeat-1',
+			modeByParam.repeat.state.active === true && modeByParam.single.state.active === false,
+			'repeat=' + modeByParam.repeat.state.active + ' single=' + modeByParam.single.state.active);
+		/* loop button, on => off: the ONLY values it may send are 1 and 0 (never 2,
+		 * and it never touches single) */
+		var sentBefore = sent.length;
+		modeByParam.repeat.onClick();
+		await tick();
+		var loopSent = sent.slice(sentBefore).join('|');
+		step('mode-loop-click-from-on-sends-repeat-0-only',
+			loopSent === 'MPD_API_TOGGLE_REPEAT,0', 'sent=' + loopSent);
+		sendModeState(0, 0); await tick();
+		sentBefore = sent.length;
+		modeByParam.repeat.onClick();
+		await tick();
+		loopSent = sent.slice(sentBefore).join('|');
+		step('mode-loop-click-from-off-sends-repeat-1-only',
+			loopSent === 'MPD_API_TOGGLE_REPEAT,1', 'sent=' + loopSent);
+		var modeClsAt = playerSrc.indexOf('export class PlayerModeButton');
+		var modeCls = modeClsAt < 0 ? '' : playerSrc.slice(modeClsAt, modeClsAt + 1600);
+		step('mode-loop-never-sends-repeat-2-and-never-touches-single',
+			modeClsAt >= 0 && !/,2/.test(modeCls) && !/MPD_API_TOGGLE_SINGLE/.test(modeCls) &&
+			/sendCommand\(this\.props\.command \+ "," \+ \(this\.state\.active \? 0 : 1\)\);/.test(modeCls) &&
+			!/MPD_API_TOGGLE_REPEAT,2/.test(sent.join('|')),
+			'clsAt=' + modeClsAt + ' repeatSent=' + sent.filter(function (s) { return /REPEAT/.test(s); }).join('|'));
+		step('mode-single-button-stays-independent-toggle-single',
+			/command=\{EVENTS\.MPD_API_TOGGLE_SINGLE\} param="single"/.test(
+				fs.readFileSync(path.join(JSX_DIR, 'nowplaying.js'), 'utf8')),
+			'single wiring missing');
+		step('mode-random-untouched-1-and-0',
+			/sendCommand\(EVENTS\.MPD_API_TOGGLE_RANDOM \+ ',1'\)/.test(playerSrc) &&
+			/sendCommand\(EVENTS\.MPD_API_TOGGLE_RANDOM \+ ',0'\)/.test(playerSrc),
+			'random send shape changed');
+
+		/* ---- 4n) Favorites: scroll rule must hit the real nesting, list is paged
+		 * in the front end (20 per page + keyboard-reachable "Load more"), the default
+		 * folder gets a rename entry, the queue page picks the target folder. ---- */
+		var favLayoutRule = cssSrc.match(/\.ui6-fav-card > \.ui6-fav-layout\s*\{[^}]*\}/g) || [];
+		var favMainRule = cssSrc.match(/\.ui6-fav-card \.ui6-fav-main\s*\{[^}]*\}/) || [''];
+		step('fav-css-scroll-hits-real-nesting',
+			favLayoutRule.length >= 1 && favLayoutRule.some(function (r) { return /grid-template-rows:\s*minmax\(0, 1fr\)/.test(r); }) &&
+			/overflow:\s*auto/.test(favMainRule[0]) && /min-height:\s*0/.test(favMainRule[0]) &&
+			!/\.ui6-fav-card > \.ui6-fav-list\s*\{/.test(cssSrc),
+			'layoutRules=' + favLayoutRule.length + ' main=' + favMainRule[0].replace(/\s+/g, ' ').slice(0, 60) +
+			' oldSelector=' + (/\.ui6-fav-card > \.ui6-fav-list\s*\{/.test(cssSrc)));
+		step('fav-css-base-scroller-on-fav-main',
+			/\.ui6-fav-main\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto/.test(cssSrc) &&
+			/\.ui6-fav-more\s*\{/.test(cssSrc),
+			'base .ui6-fav-main overflow/load-more block');
+		step('fav-list-pagination-20-per-page-and-loadmore-button',
+			/const FAV_PAGE_SIZE = 20;/.test(appSrc) &&
+			/items\.slice\(0, page \* FAV_PAGE_SIZE\)/.test(appSrc) &&
+			/data-fav-loadmore="1"/.test(appSrc) &&
+			/onClick=\{this\.loadMore\}/.test(appSrc) &&
+			/loadMore\(\)\s*\{/.test(appSrc) &&
+			/<button className="ui basic button ui6-fav-loadmore" type="button"/.test(appSrc),
+			'page size/slice/button/loadMore');
+		step('fav-list-data-attributes-for-page-and-shown',
+			/data-page=\{page\} data-shown=\{shown\.length\} data-pagesize=\{FAV_PAGE_SIZE\}/.test(appSrc),
+			'data attrs missing');
+		var opsGuarded = /String\(f\.id\) !== 'default'\s*\?\s*\(\s*<span className="ui6-fav-folder-ops">/.test(appSrc);
+		var deleteGuarded = /String\(f\.id\) !== 'default'\s*\?\s*\(\s*<button className="ui mini basic red button"/.test(appSrc);
+		step('fav-default-folder-gets-rename-only',
+			!opsGuarded && deleteGuarded &&
+			/<span className="ui6-fav-folder-ops">/.test(appSrc) &&
+			/self\.startRename\(f\)/.test(appSrc),
+			'opsGuarded=' + opsGuarded + ' deleteGuarded=' + deleteGuarded);
+		step('fav-loadmore-i18n-key-paired-en-zh',
+			enVol.indexOf("'fav.loadMore'") >= 0 && zhVol.indexOf("'fav.loadMore'") >= 0 &&
+			/t\('fav\.loadMore'\)/.test(appSrc),
+			'en=' + (enVol.indexOf("'fav.loadMore'") >= 0) + ' zh=' + (zhVol.indexOf("'fav.loadMore'") >= 0));
+		var queueSrc = fs.readFileSync(path.join(JSX_DIR, 'queue.js'), 'utf8');
+		step('fav-queue-page-folder-picker-passes-folder-to-store',
+			/data-fav-folder-select="1"/.test(queueSrc) &&
+			/onChange=\{this\.onFavFolderSelect\}/.test(queueSrc) &&
+			/toggleFavorite\(item, folder\)/.test(queueSrc) &&
+			/isFavorite\(favItemOf\(track\), favFolder\)/.test(queueSrc) &&
+			/subscribeFolders\(this\.onFolders\)/.test(queueSrc) &&
+			/getFolders, subscribeFolders/.test(queueSrc),
+			'queue picker wiring');
+		step('fav-queue-picker-reuses-search-page-classes',
+			/ui6-res-batch ui6-q-favbar/.test(queueSrc) && /ui6-res-favfolder ui6-q-favfolder/.test(queueSrc) &&
+			/\.ui6-q-favbar\s*\{/.test(cssSrc),
+			'class reuse missing');
+
+		/* ---- 4z) S3b（2027-01-02）：队列卡的 stale 行标记 A/B/C + 换链命令串逐字形状 ----
+		 * 队列数据由 fakeFetch 的 queuePayload 给；换链请求由 queue.js 发给常驻 Sources 实例
+		 * （本测不挂 Sources），取链结果由这里喂回去；标记与命令串都从真实挂载的 DOM/WS 桶里读。 */
+		var queueBox = w.document.createElement('div');
+		queueBox.id = 'queue-box';
+		w.document.body.appendChild(queueBox);
+		queuePayload = [STALE_ROW, NOMINT_ROW, CLEAN_ROW];
+		MINT.resetLedger();
+		MINT.mintWrite({title: 'Cold Day', artist: 'Jay', duration: 245, provider: 'kuwo', mid: '19534406', key: 'kuwo'});
+		var mintRefetchEvents = [];
+		var mintRefetchSub = {event: ['mintRefetch'], subscriber: {receive: function (e) { mintRefetchEvents.push(e.data); }}};
+		events.subscribe(mintRefetchSub);
+		var sentBeforeQueueMount = sent.length;
+		render(h(PlayerQueue, {events: events, subsonic: subsonic, filter: ''}), queueBox);
+		var sentAtQueueMount = sent.slice(sentBeforeQueueMount);
+		for (var t3 = 0; t3 < 5; t3++) { await tick(); }
+		var srow7 = queueBox.querySelector('[data-queue-sid="7"]');
+		var srow8 = queueBox.querySelector('[data-queue-sid="8"]');
+		var srow9 = queueBox.querySelector('[data-queue-sid="9"]');
+		step('stale-row-renders-refetching-marker-B',
+			!!srow7 && srow7.getAttribute('data-stale') === '1' &&
+			srow7.getAttribute('data-stale-state') === 'refetching' &&
+			!!srow7.querySelector('.ui6-q-stale-refetching'),
+			srow7 ? ('stale=' + srow7.getAttribute('data-stale') + ' state=' + srow7.getAttribute('data-stale-state')) : 'row7 missing');
+		step('stale-nomint-row-renders-manual-marker-C',
+			!!srow8 && srow8.getAttribute('data-stale-state') === 'manual' &&
+			!!srow8.querySelector('.ui6-q-stale-manual'),
+			srow8 ? ('state=' + srow8.getAttribute('data-stale-state')) : 'row8 missing');
+		step('fresh-row-renders-no-stale-badge',
+			!!srow9 && srow9.getAttribute('data-stale') === '0' && srow9.querySelectorAll('.ui6-q-stale').length === 0,
+			srow9 ? ('stale=' + srow9.getAttribute('data-stale') + ' badges=' + srow9.querySelectorAll('.ui6-q-stale').length) : 'row9 missing');
+		var noteEl = queueBox.querySelector('[data-stale-note="1"]');
+		/* 一行提示只有一条：两条过期行里后处理的（记账本没记的那条）把前一条的提示顶掉，
+		 * 这里只要求"有可见提示"，带歌名的提示在 ack 那一步验。 */
+		step('stale-note-line-visible-in-queue-card',
+			!!noteEl && noteEl.textContent.length > 0,
+			'note=' + (noteEl ? noteEl.textContent : 'none'));
+		step('refetch-request-carries-the-mint-entry',
+			mintRefetchEvents.length === 1 && mintRefetchEvents[0].sid === 7 &&
+			!!mintRefetchEvents[0].entry && mintRefetchEvents[0].entry.mid === '19534406' &&
+			mintRefetchEvents[0].entry.provider === 'kuwo',
+			'events=' + JSON.stringify(mintRefetchEvents.map(function (e) { return e.sid; })));
+
+		/* 成功半边：喂回 mintRefetchResult ⇒ queue.js 发 MPD_API_UPDATE_URL（url 里带逗号，逐字不过滤） */
+		var sentBeforeSwap = sent.length;
+		events.publish({event: 'mintRefetchResult', data: {sid: 7, name: 'Cold Day', ok: true, url: STALE_URL, error: ''}});
+		for (var t4 = 0; t4 < 2; t4++) { await tick(); }
+		var swapCmd = 'MPD_API_UPDATE_URL,7,' + STALE_URL;
+		step('update-url-command-sent-verbatim-with-commas-in-url',
+			sent.slice(sentBeforeSwap).indexOf(swapCmd) >= 0,
+			'sent=' + JSON.stringify(sent.slice(sentBeforeSwap)));
+
+		/* 服务端 ack（type=update_url ok=true）⇒ 行标记清掉 + 一条可见提示（文案走现成 i18n 键）。
+		 * 提示走 app.js 的 Messages，本文件把 app.js 桩掉了 ⇒ 这里临时换一只记录用壳，跑完还原。 */
+		var appExports = require.cache[APP_PATH].exports;
+		var origToast = appExports.Messages.message;
+		var toasts = [];
+		appExports.Messages.message = function (ev, text, type) { toasts.push(String(text) + '|' + type); };
+		events.publish({event: 'mpdMessage', data: {type: 'update_url', ok: true, queue_sid: 7}});
+		queuePayload = [{queue_sid: 7, title: 'Cold Day', artist: 'Jay', duration: 245, stale: 0, url: '/clean.mp3'}];
+		events.publish({event: 'playerEnqueued'});
+		for (var t5 = 0; t5 < 3; t5++) { await tick(); }
+		var srow7b = queueBox.querySelector('[data-queue-sid="7"]');
+		var noteAfterAck = queueBox.querySelector('[data-stale-note="1"]');
+		var okToast = i18nT('stale.refetchOk', {name: 'Cold Day'}) + '|success';
+		step('update-url-ack-clears-row-marker-and-says-so',
+			!!srow7b && srow7b.querySelectorAll('.ui6-q-stale').length === 0 &&
+			srow7b.getAttribute('data-stale') === '0' && toasts.indexOf(okToast) >= 0 &&
+			!!noteAfterAck && noteAfterAck.textContent.indexOf('Cold Day') >= 0,
+			'state=' + (srow7b ? srow7b.getAttribute('data-stale-state') : 'gone') + ' toasts=' + JSON.stringify(toasts) +
+			' note=' + (noteAfterAck ? noteAfterAck.textContent : 'none'));
+
+		/* 失败半边：同一条取链结果回成 ok=false ⇒ 标记 C（failed）、不发命令、给可见提示 */
+		var sentBeforeFail = sent.length;
+		events.publish({event: 'mintRefetchResult', data: {sid: 7, name: 'Cold Day', ok: false, url: '', error: 'kw refused'}});
+		for (var t6 = 0; t6 < 2; t6++) { await tick(); }
+		var row7c = queueBox.querySelector('[data-queue-sid="7"]');
+		var failToast = i18nT('stale.refetchFailed', {name: 'Cold Day', error: 'kw refused'}) + '|error';
+		step('failed-refetch-keeps-c-marker-and-sends-no-command',
+			sent.slice(sentBeforeFail).length === 0 &&
+			!!row7c && row7c.getAttribute('data-stale-state') === 'failed' &&
+			!!row7c.querySelector('.ui6-q-stale-failed') && toasts.indexOf(failToast) >= 0,
+			'sent=' + JSON.stringify(sent.slice(sentBeforeFail)) + ' state=' + (row7c ? row7c.getAttribute('data-stale-state') : 'gone') +
+			' toasts=' + JSON.stringify(toasts));
+		appExports.Messages.message = origToast;
+
+		step('queue-mount-sends-no-mpd-command-by-itself',
+			sentAtQueueMount.length === 0,
+			'sent=' + JSON.stringify(sentAtQueueMount));
+
+		/* 2.0.0: stale row whose source is NOT in localStorage but IS in the server
+		 * book (another browser / after clearing local storage) -> GET /api/mint-book
+		 * by fingerprint, import it, then emit mintRefetch for the same sid. */
+		var serverRow = {queue_sid: 10, title: 'Server Only Song', artist: 'Server Artist', duration: 123, stale: 1, url: '/api/proxy?u=zz'};
+		queuePayload = [serverRow];
+		stubPayloads['/api/mint-book GET'] = {
+			ok: true,
+			entry: {fp: 'Server Only Song\tServer Artist\t123', title: 'Server Only Song',
+				artist: 'Server Artist', duration: 123, provider: 'kuwo', mid: '555555',
+				key: 'kuwo', recordId: '', quality: '', headers: 'kw', use: 1767225600050}
+		};
+		var serverBox = w.document.createElement('div');
+		w.document.body.appendChild(serverBox);
+		var fetchBeforeServer = fetchCalls.length;
+		var eventsBeforeServer = mintRefetchEvents.length;
+		render(h(PlayerQueue, {events: events, subsonic: subsonic, filter: ''}), serverBox);
+		for (var t7 = 0; t7 < 8; t7++) { await tick(); }
+		var srvLookup = fetchCalls.slice(fetchBeforeServer).some(function (f) {
+			return f.method === 'GET' && String(f.url).indexOf('/api/mint-book?fp=') === 0 &&
+				decodeURIComponent(String(f.url).split('?fp=')[1]) === 'Server Only Song\tServer Artist\t123';
+		});
+		var srvEvents = mintRefetchEvents.slice(eventsBeforeServer).filter(function (e) { return e && e.sid === 10; });
+		var srvLocal = MINT.mintLookup('Server Only Song', 'Server Artist', 123);
+		step('stale-row-with-empty-local-book-uses-server-book-then-refetches',
+			srvLookup && srvEvents.length === 1 && !!srvEvents[0].entry &&
+			srvEvents[0].entry.mid === '555555' && srvEvents[0].entry.provider === 'kuwo' &&
+			!!srvLocal && srvLocal.mid === '555555',
+			'lookup=' + srvLookup + ' events=' + JSON.stringify(srvEvents.map(function (e) { return e.sid; })) +
+			' local=' + JSON.stringify(srvLocal));
 
 		/* ---- 5) 原型恢复 ---- */
 		Object.keys(protoWrap).forEach(function (lab) {

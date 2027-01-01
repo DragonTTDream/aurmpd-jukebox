@@ -2,6 +2,7 @@ import { h, Component } from 'preact';
 import {SecondsToTime} from '../util'
 import {t} from '../i18n'
 import {CoverArt} from './common'
+import {VinylCover} from './vinyl'
 import {PlayerStopButton, PlayerShuffleButton, PlayerModeButton, PlayerPriorButton, PlayerPlayToggleButton, PlayerNextButton} from './player'
 import {parseLrc, parseLxLyric, findIndex, shiftLines, shiftKtv, currentLines, pickTranslation, splitWords, formatTime} from './lrc'
 import {API} from '../api.js'
@@ -576,8 +577,17 @@ export default class NowPlaying extends Component {
 		* 控件唯一化硬约束：交互式进度条/音量条仍只有底部条一份（这里只放纯展示的细线与时间文本，
 		* class 名不带 progress/seek/volume）；走带按钮复用 player.js 导出的三个按钮组件。 */
 		var cover = null;
+		/* No cover art and a current track => the CSS vinyl record (vinyl.js, pure
+		 * display, no fetch). spin follows the play state: stateCode == 2 is play,
+		 * 3 pause and everything else stop (same test as the state badge below).
+		 * progress is the same percentage the progress line below uses (percent,
+		 * :508) - it drives the tonearm, so the arm and the line never disagree.
+		 * No current track (playing == null) keeps the box empty, exactly as before. */
+		var vinyl = null;
 		if (playing != null && playing.coverArt) {
 			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={220} events={this.props.events} />;
+		} else if (playing != null) {
+			vinyl = <VinylCover size={220} spin={stateCode == 2} progress={Math.round(percent)} />;
 		}
 		var nowPlayingCard = (
 			<div className="ui6-card ui6-nowplaying-card" data-ui6="nowplaying"
@@ -585,7 +595,7 @@ export default class NowPlaying extends Component {
 				<div className="ui6-card-head">{t('panel.nowplaying')}</div>
 				<div className="ui6-np-body">
 					<div className="ui6-np-cover" data-cover={playing != null && playing.coverArt ? "1" : "0"}>
-						{cover != null ? cover : null}
+						{cover != null ? cover : (vinyl != null ? vinyl : null)}
 						<div className="ui6-np-cover-tags">
 							<span className={"ui6-state " + (stateCode == 2 ? "playing" : (stateCode == 3 ? "paused" : "stopped"))}>
 								<i className={stateCode == 2 ? "play icon" : (stateCode == 3 ? "pause icon" : "stop icon")}></i>

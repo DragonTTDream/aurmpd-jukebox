@@ -95,6 +95,9 @@ int Queue::getQueueSize() const {
 std::string  Queue::toJson() const {
     json j;
     if(getQueueSize()){
+        /* 2027-01-02: every entry is re-parsed from Song::toJson(), which now always
+         * emits "stale" (0/1) - so both serialization sites (Song::toJson here in the
+         * queue array, and the single-entry site in song.cpp) expose the field. */
         for (const auto& song : m_songQueue) {
             j.push_back(json::parse(song.toJson()));
         }

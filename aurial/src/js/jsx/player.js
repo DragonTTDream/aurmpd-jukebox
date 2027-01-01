@@ -2,6 +2,7 @@ import {h, Component} from 'preact';
 import AudioPlayer from '../audioplayer'
 import {SecondsToTime, ArrayShuffle} from '../util'
 import {CoverArt} from './common' 
+import {VinylCover} from './vinyl'
 import {Messages} from './app'
 import {t, getLanguage, setLanguage} from '../i18n'
 import {APP_VERSION, UPSTREAM_NAME} from '../version'
@@ -409,6 +410,8 @@ export class PlaybackBar extends Component {
 		playing: null,
 		queue: null,
 		volume: 1.0,
+		/* mpd volume -1 = 输出没有音量控制（winmm 出声），音量条显示「不可控」用 */
+		volumeNa: false,
 		queueLen: 0
 	}
 
@@ -474,9 +477,13 @@ export class PlaybackBar extends Component {
 		switch (event.event) {
 			case "mpdstatus":
 				var next = {mpdstate: event.data, queueLen: Number(event.data.queueLength) || 0};
-				// 音量校准：mpd 广播的 volume 是 0..100 整数；本地拖动期间不被广播覆盖
-				if (event.data.volume != null && !this.volDrag) {
-					next.volume = Math.min(1, Math.max(0, Number(event.data.volume) / 100));
+				// 音量校准：mpd 广播的 volume 是 0..100 整数；本地拖动期间不被广播覆盖。
+				// volume == -1 是 mpd 的「该输出没有音量控制」（winmm 一类），单独记 volumeNa
+				// 给音量条显示「不可控」，滑条位置保持 0（不发假值，拖动仍照旧发命令）。
+				var rawVol = (event.data.volume == null) ? null : Number(event.data.volume);
+				if (rawVol != null && isFinite(rawVol) && !this.volDrag) {
+					next.volumeNa = (rawVol < 0);
+					next.volume = Math.min(1, Math.max(0, rawVol / 100));
 				}
 				// 当前曲目：用队列里 queue_sid == currentsongid 的那一条；队列里找不到就保留上一次的
 				// （队列帧与 mpd 帧之间有抖动窗口，别把已显示的曲目抹成「未在播放」）；
@@ -511,13 +518,21 @@ export class PlaybackBar extends Component {
 		var title = playing != null ? String(playing.title || playing.url || '') : t('player.nothingPlaying');
 		var artist = playing != null ? String(playing.artist || '') : '';
 		var cover = null;
+		/* Mini cover of the bottom bar. No cover art and a current track => the same
+		 * CSS vinyl record as the now-playing card, at the size of this box
+		 * (.ui6-pb-cover is 44x44, default.css:1799-1803; the CoverArt branch above
+		 * asks for 48). spin follows the play state, stateCode == 2 is play.
+		 * With no current track the old music-note placeholder stays untouched. */
+		var vinyl = null;
 		if (playing != null && playing.coverArt && this.props.subsonic) {
 			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={48} events={this.props.events} />;
+		} else if (playing != null) {
+			vinyl = <VinylCover size={44} spin={stateCode == 2} />;
 		}
 		return (
 			<div className="ui6-playbar" data-ui6="playbar" data-state={stateCode} data-queue={this.state.queueLen}>
 				<div className="ui6-pb-cover" data-has-track={playing != null ? "1" : "0"}>
-					{cover != null ? cover : <span className="ui6-pb-cover-ph"><i className="music icon"></i></span>}
+					{cover != null ? cover : (vinyl != null ? vinyl : <span className="ui6-pb-cover-ph"><i className="music icon"></i></span>)}
 				</div>
 				<div className="ui6-pb-meta" data-has-track={playing != null ? "1" : "0"}>
 					<span className="ui6-pb-title">{title}</span>
@@ -533,7 +548,8 @@ export class PlaybackBar extends Component {
 				{/* D1（spec/ui6b.md §一 D1，证据 player.js:393）：控制条上的音量题字删除，
 				*  整站 .ui6-volume 控件唯一（见下方 PlayerVolume 的渲染根） */}
 				<div className="ui6-pb-vol">
-					<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume} onDragChange={this.markDrag.bind(this)} />
+					<PlayerVolume key="volume" events={this.props.events} volume={this.state.volume}
+						na={this.state.volumeNa} onDragChange={this.markDrag.bind(this)} />
 				</div>
 				{/* D6（spec/ui6b.md §一 D6）：全站版本号唯一出现处 = 底部控制条右侧署名 */}
 				<span className="ui6-pb-sign" data-version={APP_VERSION}>
@@ -779,33 +795,48 @@ class PlayerVolume extends Component {
 		this.drag = false;
 	}
 
+	/* 比例必须按**可视轨道**量（与进度条同一写法，见 PlayerProgress.ratioFromEvent :666-674）。
+	 * 根节点 .ui6-volume 是「轨道 + 6px gap + 百分比文字」的 flex 行（实测 根 160.000 /
+	 * 轨道 113.203 / 文字 40.797 / gap 6.000 => 轨道只占根的 0.70752），用根算的话鼠标
+	 * 走到轨道右端只发出 70.8%。轨道 rect 宽 <= 0（隐藏/未布局）时返回 -1 = 不发音量。
+	 * 拖动本身不改：照旧 publish playerVolume，由 Player.volume() 发 MPD_API_SET_VOLUME。 */
+	ratioFromEvent(event) {
+		var el = this.trackRef;
+		if (!el) return -1;
+		var rect = el.getBoundingClientRect();
+		if (rect.width <= 0) return -1;
+		return Math.min(1.0, Math.max(0.0, (event.clientX - rect.left) / rect.width));
+	}
+
 	onPointerMove(event) {
 		if (this.drag) {
-			var el = this.rootRef || document.querySelector(".ui6-volume");
-			if (!el) return;
-			var rect = el.getBoundingClientRect();
-			if (rect.width <= 0) return;
-			var volume = Math.min(1.0, Math.max(0.0, (event.clientX - rect.left) / rect.width));
-
+			var volume = this.ratioFromEvent(event);
+			if (volume < 0) return;
 			this.props.events.publish({event: "playerVolume", data: volume});
 		}
 	}
 
 	render() {
 		var pct = Math.min(100, Math.max(0, this.props.volume * 100));
+		/* 显示语义：mpd 出声不暴露音量时广播 volume:-1（服务端 mpd_status_get_volume 原样
+		 * 转发），此时百分比文字显示「不可控」、滑条置灰（data-vol-na="1"，CSS 降饱和 +
+		 * not-allowed）。拖动照旧发命令，不改服务端行为。 */
+		var na = this.props.na ? 1 : 0;
 		var playerVolume = {width: pct + "%"};
 		var headStyle = {left: pct + "%"};
 		return (
 			<div className="ui6-volume"
-				ref={(r) => { this.rootRef = r; }}
 				data-volume={Math.round(pct)}
+				data-vol-pct={Math.round(pct)}
+				data-vol-na={na}
 				onPointerDown={this.onPointerDown} onPointerMove={this.onPointerMove}
 				onPointerUp={this.onPointerUp} onPointerCancel={this.onPointerCancel}>
-				<span className="ui6-vol-track">
+				<span className="ui6-vol-track"
+					ref={(r) => { this.trackRef = r; }}>
 					<span className="ui6-vol-fill" style={playerVolume}></span>
 					<span className="ui6-vol-head" style={headStyle}></span>
 				</span>
-				<span className="ui6-vol-pct">{Math.round(pct) + "%"}</span>
+				<span className="ui6-vol-pct">{na ? t('volume.uncontrollable') : (Math.round(pct) + "%")}</span>
 			</div>
 		);
 	}}
@@ -1148,12 +1179,28 @@ export class PlayerModeButton extends Component {
 	}
 
 	mpdstatus(mpds) {
-		var active = (mpds[this.props.param] == 1);
+		/* 显示按服务端真值（state 广播的 repeat 是 mpd 的 repeat 档：0 关 / 1 整队列 / 2 单曲）：
+		 *  - 「循环」在 repeat >= 1 时都算开（服务端回 2 时界面不再显示成「不循环」）；
+		 *  - 「单曲」在 single==1 或 repeat==2 时算开（mpd 0.19+ 的 single 就是 repeat 档 2，
+		 *    老/新协议两种回法都要认）；
+		 *  - 其余（consume）保持原样。三个按钮各自独立，互不带动。 */
+		var repeat = Number(mpds.repeat);
+		if (!isFinite(repeat)) repeat = 0;
+		var active;
+		if (this.props.param === 'repeat') {
+			active = repeat >= 1;
+		} else if (this.props.param === 'single') {
+			active = (Number(mpds.single) == 1) || repeat == 2;
+		} else {
+			active = (mpds[this.props.param] == 1);
+		}
 		if (active != this.state.active)
 			this.setState({active: active});
 	}
 
 	onClick() {
+		/* 循环 = 整个队列循环：只发 1 与 0。不发 2（mpd 的 2 是单曲档，属「单曲」按钮），
+		 * 也不带动 single。值 = 服务端当前真值的反面（state 广播是唯一真相）。 */
 		sendCommand(this.props.command + "," + (this.state.active ? 0 : 1));
 	}
 

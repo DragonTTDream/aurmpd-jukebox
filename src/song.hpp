@@ -42,6 +42,13 @@ public:
     int getPos() const;   
     //set pos
     void setPos(unsigned int pos); 
+    // 2027-01-02: stale chain marker. 1 = the last fetch of m_url for this queue
+    // entry failed (curl rc != 0 / 0 bytes / non-2xx), so the client must supply a
+    // fresh url via MPD_API_UPDATE_URL. 0 = nothing known to be wrong.
+    int getStale() const;
+    void setStale(int stale);
+    //set url (2027-01-02 MPD_API_UPDATE_URL: replace the remote chain of an entry)
+    void setURL(std::string url);
     //toJson
     std::string toJson() const;
 private:
@@ -56,5 +63,6 @@ private:
     int m_duration;
     int m_pos = -1;
     int m_queue_sid = -1;
+    int m_stale = 0;
 };
 #endif

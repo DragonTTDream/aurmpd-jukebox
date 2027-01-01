@@ -683,6 +683,7 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
     size_t n = 0;
     unsigned int uint_buf, uint_buf_2;
     int int_buf;
+    int rc_upd = 0;
     char *p_charbuf = NULL, *token;
     struct thread_data *p;
 
@@ -705,6 +706,55 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
     {
         case MPD_API_UPDATE_DB:
             mpd_run_update(mpd.conn, NULL);
+            break;
+        /* 2027-01-02 MPD_API_UPDATE_URL,<queue_sid>,<url>: the client hands a fresh
+         * chain to a stale queue entry. Parsing lives here, the swap + stale clear +
+         * prefetch live in http_server.cpp (cache_update_url_by_sid, declared in
+         * mpd_client.h). The url is everything after the SECOND comma, so urls that
+         * contain commas survive verbatim. No such sid => error line, never silence. */
+        case MPD_API_UPDATE_URL:
+            p_charbuf = strdup(wm->data.buf);
+            if (p_charbuf == NULL)
+                break;
+            if (strcmp(strtok(p_charbuf, ","), "MPD_API_UPDATE_URL"))
+                goto out_update_url;
+            if ((token = strtok(NULL, ",")) == NULL)
+                goto out_update_url;
+            int_buf = atoi(token);
+            {
+                char *p_url = strchr(wm->data.buf, ',');           /* after the command */
+                if (p_url == NULL)
+                    goto out_update_url;
+                p_url = strchr(p_url + 1, ',');                    /* after the queue_sid */
+                if (p_url == NULL || p_url[1] == '\0')
+                    goto out_update_url;
+                rc_upd = cache_update_url_by_sid(int_buf, p_url + 1);
+            }
+            if (rc_upd == 1)
+                n = (size_t) snprintf(mpd.buf, MAX_SIZE,
+                    "{\"type\":\"update_url\",\"ok\":true,\"queue_sid\":%d}", int_buf);
+            else if (rc_upd == 0)
+                n = (size_t) jb_error_json(mpd.buf, "MPD_API_UPDATE_URL: no queue entry with this queue_sid");
+            else if (rc_upd == -2)
+                n = (size_t) jb_error_json(mpd.buf, "MPD_API_UPDATE_URL: that entry is the playing song");
+            else if (rc_upd == -3)
+                n = (size_t) jb_error_json(mpd.buf, "MPD_API_UPDATE_URL: mpd refused the swap");
+            else
+                n = (size_t) jb_error_json(mpd.buf, "MPD_API_UPDATE_URL: bad queue_sid or url");
+            /* one line per command so a rejected refresh is traceable server-side too
+             * (1 = swapped, 0 = no such sid, -1 = bad args, -2 = playing entry,
+             * -3 = mpd refused) */
+            fprintf(stderr, "UPDATE_URL: queue_sid=%d rc=%d\n", int_buf, rc_upd);
+            free(p_charbuf);
+            p_charbuf = NULL;
+            break;
+out_update_url:
+            /* C switch falls through to the label: the reply path breaks above, so
+             * this line is reached ONLY by the parse failures (verified in the gate log). */
+            fprintf(stderr, "UPDATE_URL: parse failed (need MPD_API_UPDATE_URL,<queue_sid>,<url>): %.80s\n",
+                    (const char *) wm->data.buf);
+            free(p_charbuf);
+            p_charbuf = NULL;
             break;
         case MPD_API_SET_PAUSE:
             mpd_run_toggle_pause(mpd.conn);
@@ -844,6 +894,18 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
             break;
         case MPD_API_TOGGLE_RANDOM:
             if (sscanf(wm->data.buf, "MPD_API_TOGGLE_RANDOM,%u", &uint_buf) && uint_buf <= 1) {
+                /* 2027-01-02 semantics pair (the product decision, spelled out):
+                 *   RANDOM ON  = "keep playing, always random": mpd must never stop at
+                 *     the end of the queue, so repeat is switched ON in the same command.
+                 *     The 1 Hz tick draws the next song at random and moves it to
+                 *     song_pos+1, so mpd's own order never decides what plays next.
+                 *   REPEAT     = "loop the whole queue in queue order", used when
+                 *     random is off: mpd wraps at the last entry, no draws happen.
+                 * Turning random OFF deliberately does NOT touch repeat: the user's
+                 * repeat setting stays exactly as it was (toggle-repeat owns it).
+                 * random + repeat together is the only combination where repeat has no
+                 * visible effect - every next song is drawn, so the wrap only keeps the
+                 * playback running. */
                 if (uint_buf == 1) {
                     /* Random on: do NOT reorder the queue. The 1 Hz tick draws
                      * a random next song on every track and moves it to
@@ -856,8 +918,15 @@ void callback_mpd(struct mg_connection *c,struct mg_ws_message *wm)
                                 mpd_connection_get_error_message(mpd.conn));
                         mpd_connection_clear_error(mpd.conn);
                     }
+                    /* random means "never stop": mpd repeat on in the same command */
+                    if (mpd_conn_ready() && !mpd_run_repeat(mpd.conn, true)) {
+                        fprintf(stderr, "MPD repeat on (random): %s\n",
+                                mpd_connection_get_error_message(mpd.conn));
+                        mpd_connection_clear_error(mpd.conn);
+                    }
                 } else {
-                    /* Disabling shuffle does not change the queue order. */
+                    /* Disabling shuffle does not change the queue order and does not
+                     * change repeat - repeat stays under MPD_API_TOGGLE_REPEAT. */
                     s_shuffle_mode = 0;
                     random_state_reset();
                     if (mpd_conn_ready() && !mpd_run_random(mpd.conn, false)) {
@@ -1162,9 +1231,12 @@ out_set_pass:
     mpd_unlock();
 
     if(n > 0){
-        //mg_ws_send(c, mpd.buf, n, WEBSOCKET_OP_TEXT);
-        p = (struct thread_data *)c->fn_data;
-        mg_wakeup(p->mgr, p->conn_id, mpd.buf, n);
+        /* 2.0.0: command replies go straight to the requesting WS connection.
+         * Previously they went through mg_wakeup (UDP socketpair); a big browse
+         * reply (100+ tracks) exceeded the datagram handling and was silently
+         * dropped, leaving the UI stuck on "loading this folder". */
+        (void) p;
+        mg_ws_send(c, mpd.buf, n, WEBSOCKET_OP_TEXT);
     }
     return;
 }
@@ -1689,9 +1761,16 @@ int mpd_put_browse(char *buffer, char *path, unsigned int offset)
     }
 
     if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS || !mpd_response_finish(mpd.conn)) {
-        fprintf(stderr, "MPD mpd_send_list_meta: %s\n", mpd_connection_get_error_message(mpd.conn));
-        mpd.conn_state = MPD_FAILURE;
-        return 0;
+        char emsg[256];
+        snprintf(emsg, sizeof emsg, "%s", mpd_connection_get_error_message(mpd.conn));
+        fprintf(stderr, "MPD mpd_send_list_meta: %s\n", emsg);
+        /* 2.0.0: an MPD ACK (e.g. "No such directory") is recoverable: clear it
+         * and still answer the caller with an error JSON. Previously this path
+         * returned 0 (no reply at all) and forced conn_state=FAILURE, which
+         * killed the 1 Hz broadcast -> volume/pause frozen until reconnect. */
+        if (!mpd_connection_clear_error(mpd.conn))
+            mpd.conn_state = MPD_FAILURE;
+        return jb_error_json(buffer, emsg);
     }
 
     if (truncated) return jb_error_json(buffer, "response too large");
@@ -1803,6 +1882,21 @@ int mpd_put_playlist_songs(char *buffer, const char *name)
     return (int)(cur - buffer);
 }
 
+/* 2027-01-02: MPD_API_SEARCH has two halves, merged into ONE reply shape
+ * ({"type":"search","data":[ ... ]} and the per-item shape are unchanged):
+ *   half 1  lib_search_snapshot() - the in-memory library snapshot, matched on
+ *           title / artist / album / FILE NAME (ASCII case-insensitive containment).
+ *           mpd's any-tag search cannot see a file without tags; the snapshot can,
+ *           because its file name is right there in the URI.
+ *   half 2  the mpd any-tag search, exactly as before.
+ * The mpd hits are appended after the snapshot hits and skipped when their uri was
+ * already emitted, so an entry never appears twice. Snapshot entries count into the
+ * same 300-result cap. An empty term searches nothing in half 1 and keeps the
+ * existing behaviour of half 2.
+ */
+#define LIB_SEARCH_SNAPSHOT_CAP 100
+#define LIB_SEARCH_TOTAL_CAP 300
+
 int mpd_search(char *buffer, char *searchstr)
 {
     int i = 0;
@@ -1810,36 +1904,76 @@ int mpd_search(char *buffer, char *searchstr)
     const char *end = buffer + MAX_SIZE;
     struct mpd_song *song;
     int truncated = 0;
+    struct lib_search_hit *hits = NULL;
+    int nhits = 0, k;
 
-    if(mpd_search_db_songs(mpd.conn, false) == false)
+    hits = (struct lib_search_hit *) malloc((size_t) LIB_SEARCH_SNAPSHOT_CAP * sizeof(struct lib_search_hit));
+    if (hits != NULL)
+        nhits = lib_search_snapshot(searchstr, hits, LIB_SEARCH_SNAPSHOT_CAP);
+
+    if(mpd_search_db_songs(mpd.conn, false) == false) {
+        free(hits);
         RETURN_ERROR_AND_RECOVER("mpd_search_db_songs");
-    else if(mpd_search_add_any_tag_constraint(mpd.conn, MPD_OPERATOR_DEFAULT, searchstr) == false)
+    }
+    else if(mpd_search_add_any_tag_constraint(mpd.conn, MPD_OPERATOR_DEFAULT, searchstr) == false) {
+        free(hits);
         RETURN_ERROR_AND_RECOVER("mpd_search_add_any_tag_constraint");
-    else if(mpd_search_commit(mpd.conn) == false)
+    }
+    else if(mpd_search_commit(mpd.conn) == false) {
+        free(hits);
         RETURN_ERROR_AND_RECOVER("mpd_search_commit");
+    }
     else {
         cur = jb_raw(cur, end, "{\"type\":\"search\",\"data\":[ ");
         if (cur >= end) truncated = 1;
 
-        while((song = mpd_recv_song(mpd.conn)) != NULL) {
+        /* half 1: snapshot hits, same item shape as the mpd ones */
+        for (k = 0; k < nhits && i < LIB_SEARCH_TOTAL_CAP; k++) {
             if (!truncated) {
                 cur = jb_raw(cur, end, "{\"type\":\"song\",\"uri\":");
-                cur = jb_quoted(cur, end, mpd_song_get_uri(song));
+                cur = jb_quoted(cur, end, hits[k].uri);
                 cur = jb_raw(cur, end, ",\"duration\":");
-                cur = jb_int(cur, end, mpd_song_get_duration(song));
+                cur = jb_int(cur, end, hits[k].duration);
                 cur = jb_raw(cur, end, ",\"title\":");
-                cur = jb_quoted(cur, end, mpd_get_title(song));
+                cur = jb_quoted(cur, end, hits[k].title);
                 cur = jb_raw(cur, end, ",\"artist\":");
-                cur = jb_quoted(cur, end, mpd_get_artist(song));
+                cur = jb_quoted(cur, end, hits[k].artist);
                 cur = jb_raw(cur, end, ",\"album\":");
-                cur = jb_quoted(cur, end, mpd_get_album(song));
+                cur = jb_quoted(cur, end, hits[k].album);
                 cur = jb_raw(cur, end, "},");
                 if (cur >= end) truncated = 1;
+            }
+            i++;
+        }
+
+        /* half 2: mpd's own hits, de-duplicated by uri against half 1 */
+        while((song = mpd_recv_song(mpd.conn)) != NULL) {
+            const char *song_uri = mpd_song_get_uri(song);
+            int dup = 0;
+            for (k = 0; k < nhits; k++) {
+                if (song_uri != NULL && strcmp(hits[k].uri, song_uri) == 0) { dup = 1; break; }
+            }
+            if (!dup && i < LIB_SEARCH_TOTAL_CAP) {
+                if (!truncated) {
+                    cur = jb_raw(cur, end, "{\"type\":\"song\",\"uri\":");
+                    cur = jb_quoted(cur, end, song_uri);
+                    cur = jb_raw(cur, end, ",\"duration\":");
+                    cur = jb_int(cur, end, mpd_song_get_duration(song));
+                    cur = jb_raw(cur, end, ",\"title\":");
+                    cur = jb_quoted(cur, end, mpd_get_title(song));
+                    cur = jb_raw(cur, end, ",\"artist\":");
+                    cur = jb_quoted(cur, end, mpd_get_artist(song));
+                    cur = jb_raw(cur, end, ",\"album\":");
+                    cur = jb_quoted(cur, end, mpd_get_album(song));
+                    cur = jb_raw(cur, end, "},");
+                    if (cur >= end) truncated = 1;
+                }
+                i++;
             }
             mpd_song_free(song);
 
             /* Maximum results */
-            if(i++ >= 300)
+            if(i >= LIB_SEARCH_TOTAL_CAP)
             {
                 if (!truncated) {
                     cur = jb_raw(cur, end, "{\"type\":\"wrap\"},");
@@ -1848,6 +1982,8 @@ int mpd_search(char *buffer, char *searchstr)
                 break;
             }
         }
+        free(hits);
+        hits = NULL;
         /* 官方用法：提前 break 后响应里还有未读的 song 列表与 OK 行，必须 finish 收完，
            否则共享连接错位（2026-12-30 复核出的偏离官方用法点）。 */
         if (mpd_connection_get_error(mpd.conn) != MPD_ERROR_SUCCESS ||

@@ -4,7 +4,6 @@ import Events from '../events'
 import {EVENTS} from '../wsProtocol.js'
 import PlayerExtras from '../playerextra'
 import Player, {PlaybackBar} from './player'
-import Selection from './selection'
 import PlaylistManager from './playlist'
 import PlayerQueue from './queue'
 import NowPlaying from './nowplaying'
@@ -45,11 +44,20 @@ const MPD_PORT = 6600;
 // 保证「本机 HTTP 端口」那一行永远有数字，不会白屏。
 const JUKEBOX_PORT_FALLBACK = 8600;
 
+// 收藏夹列表的纯前端分页页长（「加载更多」每次 +1 页；数据全在 favStore 快照里，不发请求）
+const FAV_PAGE_SIZE = 20;
+
 // 导航条目（参考面板 1 左列导航列表；方案E 增加独立的「搜索」视图）
 // B2/B3（2027-01-01）：'browse' 曲库浏览（服务端 MPD_API_GET_BROWSE）、
 // 'libsearch' 服务端搜索（服务端 MPD_API_SEARCH）——两条插在 'local' 之后，
 // 前 8 条相对顺序逐字不动（layout.test.js 的基线断言）。
-const NAV_ITEMS = ['search', 'online', 'local', 'browse', 'libsearch', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
+// NAV-TRIM (2027-01-01, per user request): 'charts' and 'artists' are removed from the list.
+// They were nav items with no data source behind them (see the note under the view branches).
+// The 8 remaining ids keep their relative order verbatim: search, local, browse,
+// libsearch, playlists, queue, favorites.
+// 2.0.0: user asked to remove the legacy empty 'online' view (Selection) as well, so it is
+// 7 ids now; the remaining relative order is unchanged.
+const NAV_ITEMS = ['search', 'local', 'browse', 'libsearch', 'playlists', 'queue', 'favorites'];
 
 export default class App extends Component {
 
@@ -153,7 +161,6 @@ export default class App extends Component {
 			trackBuffer={this.state.trackBuffer} onNav={this.nav} />;
 
 		var nowplaying = <NowPlaying subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
-		var selection = <Selection subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 		var playlists = <PlaylistManager subsonic={this.state.subsonic} events={this.events} iconSize="20" />;
 
 		var artistList = <ArtistList subsonic={this.state.subsonic} events={this.events} iconSize="30" />;
@@ -187,12 +194,9 @@ export default class App extends Component {
 			iconSize="20" filter={this.state.queueFilter}>{queueTools}</PlayerQueue> : null;
 
 		var extra = null;
-		if (view === 'online' || view === 'charts' || view === 'artists') {
-			extra = <div className="ui6-card ui6-main-card ui6-online-card" data-ui6-view="online">
-				<div className="ui6-card-head">{t('panel.onlineTitle')}</div>
-				{selection}
-			</div>;
-		} else if (view === 'local') {
+		// NAV-TRIM (2027-01-01): charts / artists branches were removed.
+		// 2.0.0: the legacy 'online' Selection view (empty shell) is removed per user request.
+		if (view === 'local') {
 			extra = <div className="ui6-card ui6-main-card ui6-lib-card" data-ui6-view="lib">
 				<div className="ui6-card-head">{t('panel.libTitle')}</div>
 				{artistList}
@@ -228,8 +232,16 @@ export default class App extends Component {
 				<FavoritesView events={this.events} />
 			</div>;
 		}
-		// TODO(未取证)：排行榜 / 歌手 两个导航条目对应的数据源未取证（Subsonic 未配置时整块不渲染），
-		// 本批只做「打开在线曲库卡片」，不自创排行榜/歌手界面。
+		// charts / artists (the two nav items this build used to label as charts / artists) were
+		// removed from the navigation on 2027-01-01 at the user's request: they were placeholder
+		// items with no content, never implemented (their data source was never verified), so no
+		// view branch and no card is kept for them here.
+
+		// B2/B3 首屏排位（实测 2027-01-01：曲库浏览卡 top=836，视口 900，整卡在首屏之外）：
+		// 这两张卡的 DOM 位置排在播放队列之前 —— .ui6-main 是 grid-auto-flow: row dense，
+		// 中列（grid-column:2）的行序就是 DOM 序，所以 extra 进中列第 1 行、播放队列降到第 2 行。
+		// 其它视图 DOM 序逐字不动；播放队列卡不删不挤，只是被让到下面。
+		var extraFirst = (view === 'browse' || view === 'libsearch');
 
 		return (
 			<div className="ui6-app" data-ui6="app" data-drawer={this.state.drawer ? "open" : "closed"} data-view={view}>
@@ -239,6 +251,7 @@ export default class App extends Component {
 					<div className="ui6-side" data-ui6="side">
 						{nowplaying}
 					</div>
+					{extraFirst ? extra : null}
 					<div className="ui6-panel" data-ui6="panel">
 						{queue}
 						{sourcesResults}
@@ -246,7 +259,7 @@ export default class App extends Component {
 					{output}
 					{navCard}
 					{view === 'settings' ? sourcesManage : null}
-					{extra}
+					{extraFirst ? null : extra}
 				</div>
 				<div className="ui6-scrim" onClick={this.closeDrawer}></div>
 				{playbar}
@@ -304,7 +317,8 @@ class NavCard extends Component {
 			<div className="ui6-card ui6-nav-card" data-ui6="nav">
 				<div className="ui6-card-head">{t('panel.navTitle')}</div>
 				<div className="ui6-nav-list">{items}</div>
-				{/* D6（spec/ui6b.md §一 D6，证据 app.js:193）：左栏不再出现版本号；全站版本号只留底部条右侧一处 */}
+				{/* D6（spec/ui6b.md §一 D6，证据：本文件左栏导航卡 .ui6-nav-list 这一段，行号随改动会漂，不写行号）：
+				*  左栏不再出现版本号；全站版本号只留底部条右侧一处 */}
 			</div>
 		);
 	}
@@ -318,10 +332,11 @@ class NavCard extends Component {
 class FavoritesView extends Component {
 	constructor(props, context) {
 		super(props, context);
-		this.state = {folders: getFolders(), current: 'default', items: getFavorites(), error: '', newName: '', editing: '', editName: ''};
+		this.state = {folders: getFolders(), current: 'default', items: getFavorites(), error: '', newName: '', editing: '', editName: '', page: 1};
 		this.onFav = this.onFav.bind(this);
 		this.onFolders = this.onFolders.bind(this);
 		this.selectFolder = this.selectFolder.bind(this);
+		this.loadMore = this.loadMore.bind(this);
 		this.onNewFolderInput = this.onNewFolderInput.bind(this);
 		this.createFolder = this.createFolder.bind(this);
 		this.startRename = this.startRename.bind(this);
@@ -344,7 +359,7 @@ class FavoritesView extends Component {
 	}
 
 	onFav(list) {
-		this.setState({items: list || [], folders: getFolders()});
+		this.setState({items: list || [], folders: getFolders(), page: 1});
 	}
 
 	onFolders(list) {
@@ -354,7 +369,7 @@ class FavoritesView extends Component {
 		for (var i = 0; i < fs.length; i++) {
 			if (fs[i] && String(fs[i].id) === cur) { found = true; break; }
 		}
-		this.setState({folders: fs, current: found ? cur : 'default'});
+		this.setState({folders: fs, current: found ? cur : 'default', page: 1});
 	}
 
 	currentFolder() {
@@ -385,7 +400,12 @@ class FavoritesView extends Component {
 	}
 
 	selectFolder(id) {
-		this.setState({current: String(id), error: '', editing: ''});
+		this.setState({current: String(id), error: '', editing: '', page: 1});
+	}
+
+	/* 「加载更多」：页码 +1（同一夹内继续往下排；纯前端，无请求）。 */
+	loadMore() {
+		this.setState({page: Math.max(1, Number(this.state.page) || 1) + 1});
 	}
 
 	onNewFolderInput(e) {
@@ -440,6 +460,7 @@ class FavoritesView extends Component {
 		var folders = Array.isArray(this.state.folders) ? this.state.folders : [];
 		var cur = this.currentFolder();
 		var items = (cur && Array.isArray(cur.items)) ? cur.items : [];
+		var page = Math.max(1, Number(this.state.page) || 1);
 		var folderRows = folders.map(function (f) {
 			var active = String(f.id) === String(cur.id);
 			var count = (f.items instanceof Array) ? f.items.length : 0;
@@ -463,18 +484,23 @@ class FavoritesView extends Component {
 						<span className="ui6-fav-folder-name">{String(f.name || f.id)}</span>
 						<span className="ui6-fav-folder-count">{count}</span>
 					</button>
-					{String(f.id) !== 'default' ? (
-						<span className="ui6-fav-folder-ops">
-							<button className="ui mini basic button"
-								onClick={function () { self.startRename(f); }}>{t('fav.rename')}</button>
+					{/* 改名对默认夹开放：服务端 renameFolder 对 default 没有保护（已实测），
+					 * 夹名只是文档里的 name 字段；只有「删除」继续排除默认夹（不可删）。 */}
+					<span className="ui6-fav-folder-ops">
+						<button className="ui mini basic button"
+							onClick={function () { self.startRename(f); }}>{t('fav.rename')}</button>
+						{String(f.id) !== 'default' ? (
 							<button className="ui mini basic red button"
 								onClick={function () { self.deleteFolder(f); }}>{t('fav.remove')}</button>
-						</span>
-					) : null}
+						) : null}
+					</span>
 				</div>
 			);
 		});
-		var rows = items.map(function (item, index) {
+		/* 列表纯前端分页：每页 20 条，「加载更多」把页码 +1（按钮是原生 button，键盘可达）。
+		 * 数据本身全在内存（favStore 快照），不发请求、不新增 fetch 调用点。 */
+		var shown = items.length > page * FAV_PAGE_SIZE ? items.slice(0, page * FAV_PAGE_SIZE) : items;
+		var rows = shown.map(function (item, index) {
 			return (
 				<div className="ui6-fav-row" key={item.id || index}>
 					<span className="ui6-fav-idx">{index + 1}</span>
@@ -507,10 +533,21 @@ class FavoritesView extends Component {
 					</div>
 				</div>
 				<div className="ui6-fav-main">
-					<div className="ui6-fav-list" data-count={items.length} data-folder={cur ? cur.id : ''}>
+					<div className="ui6-fav-list" data-count={items.length} data-folder={cur ? cur.id : ''}
+						data-page={page} data-shown={shown.length} data-pagesize={FAV_PAGE_SIZE}>
 						{this.state.error ? <div className="lx-error">{this.state.error}</div> : null}
 						{rows.length === 0 ? <div className="ui6-fav-empty">{t('fav.empty')}</div> : rows}
 					</div>
+					{/* 分页控件在滚动容器之外：列表滚到底就看得见「加载更多」 */}
+					{items.length > shown.length ? (
+						<div className="ui6-fav-more">
+							<button className="ui basic button ui6-fav-loadmore" type="button"
+								data-fav-loadmore="1" data-shown={shown.length} data-total={items.length}
+								onClick={this.loadMore}>
+								{t('fav.loadMore')}
+							</button>
+						</div>
+					) : null}
 				</div>
 			</div>
 		);
@@ -621,7 +658,8 @@ class OutputStatus extends Component {
 			<div className="ui6-card ui6-output-card" data-ui6="output">
 				<div className="ui6-card-head">{t('panel.output')}</div>
 
-				{/* D1（spec/ui6b.md §一 D1，证据 app.js:289）：音量控件全站唯一 ⇒ 右栏只出纯文本读数，
+				{/* D1（spec/ui6b.md §一 D1，证据：右栏输出卡这一段只出纯文本读数 .ui6-out-level，行号随改动会漂，不写行号）：
+				*  音量控件全站唯一 ⇒ 右栏只出纯文本读数，
 				*  唯一的控件在底部控制条（player.js 的 .ui6-volume）。此行 className 内不得出现 volume。 */}
 				<div className="ui6-out-row ui6-out-level" data-level={pct}>{t('panel.output.level', {pct: pct})}</div>
 

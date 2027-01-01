@@ -32,6 +32,9 @@ public:
     std::string  allAlbumToJson() const;
     //某专辑的song转json
     std::string  AlbumToJson(std::string id) const;    
+    // 2027-01-02: 只读快照 - 把内存里（LQ 当前内容）所有专辑的 song 平铺成一个 vector。
+    // 不碰 mpd 连接：读的就是 library_refresh_if_needed() 上次刷进内存的那一份。
+    std::vector<Song> getSongs() const;
     // 迭代器相关方法
     using iterator = std::vector<Album>::iterator;
     using const_iterator = std::vector<Album>::const_iterator;
@@ -42,4 +45,8 @@ public:
 private:
     std::vector<Album> m_albumQueue;
 };
+
+// 库快照 LQ 在 http_server.cpp 里定义（C++ 单元共享的全局）；这里只声明它，
+// 不引 mpdqueue.hpp（Mpdqueue SQ 不在本头的使用范围内）。
+extern Library LQ;
 #endif

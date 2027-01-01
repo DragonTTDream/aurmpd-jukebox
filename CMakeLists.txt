@@ -98,10 +98,16 @@ if(WIN32)
     # so the tray target must compile that translation unit too - the link failed without it.
     add_executable(winaurmpd src/winmain.c src/settings_store.c ${RESOURCE_FILE})
     target_link_libraries(winaurmpd PRIVATE ws2_32  ${OLE32_LIBRARY} ${UUID_LIBRARY}) 
+    # 2.0.0: GUI subsystem (PE subsystem 2) - a console-subsystem tray exe shows a black
+    # cmd window at logon because HKCU Run launches winaurmpd.exe directly.
+    set_target_properties(winaurmpd PROPERTIES WIN32_EXECUTABLE TRUE)
 
     add_executable(aurmpd ${SOURCES} src/winpipe.cpp)
     # winmm：音频输出设备枚举（waveOut*），见 src/audio_devices.c
     target_link_libraries(aurmpd ${LIBMPDCLIENT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES} ws2_32 winmm) 
+    # 2.0.0: server is started by the tray with CREATE_NO_WINDOW; building it as GUI
+    # subsystem too guarantees no console window even when started by hand/scheduler.
+    set_target_properties(aurmpd PROPERTIES WIN32_EXECUTABLE TRUE)
 elseif(UNIX)
     add_executable(aurmpd ${SOURCES})
     target_link_libraries(aurmpd ${LIBMPDCLIENT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT} ${OPENSSL_LIBRARIES}) 

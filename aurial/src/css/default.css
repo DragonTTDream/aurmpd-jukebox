@@ -974,6 +974,18 @@ body {
 	border-radius: 6px;
 	overflow: hidden;
 	position: relative;
+	/* centering for the CSS vinyl record (VinylCover). The three responsive overrides
+	 * of this box - .ui6-side .ui6-np-cover (width 100% / height 236px, below) and
+	 * .ui6-np-cover (132px at max-width 767px, below) - only change width/height, so
+	 * the disc stays a centered square in all three: it is sized by --ui6-vinyl-size
+	 * and capped by max-width/max-height 100% of this box. */
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	/* 8px above the record so the state/source/quality badges (.ui6-np-cover-tags,
+	 * absolute top:6px) do not sit on the rim of the vinyl: the disc is centered in
+	 * the content box, so padding-top pushes it down by half of this value. */
+	padding-top: 8px;
 }
 .ui6-np-cover-tags {
 	position: absolute;
@@ -983,6 +995,9 @@ body {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px;
+	/* above the record: .ui6-vinyl is z-index:0 (its own stacking context), the
+	 * badges must stay clickable/readable over it, so they need a higher z-index */
+	z-index: 5;
 }
 .ui6-np-line {
 	position: relative;
@@ -1010,6 +1025,66 @@ body {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
+}
+/* ---------------- VinylCover (2.0.0): NetEase-style spinning vinyl ----------------
+ * Default cover for a track without cover art. One community image
+ * (freesvg.org #77328 "LP vinyl record", Public Domain CC0; provenance and sha256
+ * in aurial/LICENSES-ICONS.md) is shipped as css/vinyl-record.svg and painted by
+ * this sheet as .ui6-vinyl-fig. Only the disc rotates: 20s linear infinite while
+ * playing (the NetEase record spin), paused/stopped freezes in place. No tonearm.
+ * Size comes from --ui6-vinyl-size (vinyl.js inline style: 220px now-playing,
+ * 44px playbar). In the now-playing cover box the badges row sits ABOVE the disc,
+ * so the box switches to a column flex when data-cover="0". */
+.ui6-vinyl {
+	position: relative;
+	z-index: 0;
+	flex: 0 0 auto;
+	width: var(--ui6-vinyl-size, 220px);
+	height: var(--ui6-vinyl-size, 220px);
+	max-width: 100%;
+	max-height: 100%;
+}
+.ui6-vinyl-fig {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	background: url(vinyl-record.svg) center / contain no-repeat;
+	animation: ui6-vinyl-spin 20s linear infinite;
+}
+@keyframes ui6-vinyl-spin {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(360deg); }
+}
+.ui6-vinyl[data-spin="0"] .ui6-vinyl-fig {
+	animation-play-state: paused;
+}
+/* now-playing cover box with the default record: text above, disc below */
+.ui6-np-cover[data-cover="0"] {
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding-top: 6px;
+}
+.ui6-np-cover[data-cover="0"] .ui6-np-cover-tags {
+	position: static;
+	order: 0;
+	flex: 0 0 auto;
+	width: 100%;
+	justify-content: flex-start;
+}
+.ui6-np-cover[data-cover="0"] .ui6-vinyl {
+	order: 1;
+	width: 170px;
+	height: 170px;
+}
+@media screen and (prefers-reduced-motion: reduce) {
+	.ui6-vinyl-fig {
+		animation: none;
+		transform: rotate(45deg);
+	}
 }
 .ui6-np-info {
 	flex: 1 1 auto;
@@ -1230,6 +1305,44 @@ body {
 	box-shadow: inset 3px 0 0 0 #7fd07f;
 	color: #7fd07f;
 }
+/* S3b (2027-01-02): stale chain markers on a queue row.
+   A = .ui6-q-stale-stale (expired, not handled), B = .ui6-q-stale-refetching
+   (a fresh chain is on its way), C = .ui6-q-stale-failed / .ui6-q-stale-manual
+   (refresh failed, incl. "re-add by hand"). Text badges only: no images, no new assets. */
+.ui6-q-stale {
+	margin-left: 6px;
+	padding: 1px 6px;
+	border-radius: 4px;
+	font-size: 11px;
+	white-space: nowrap;
+	border: 1px solid rgba(154, 164, 174, .45);
+	color: #9aa4ae;
+	background: rgba(154, 164, 174, .12);
+}
+.ui6-q-stale-stale {
+	border-color: rgba(230, 164, 51, .55);
+	color: #e6a433;
+	background: rgba(230, 164, 51, .12);
+}
+.ui6-q-stale-refetching {
+	border-color: rgba(74, 158, 255, .55);
+	color: #4a9eff;
+	background: rgba(74, 158, 255, .12);
+}
+.ui6-q-stale-failed,
+.ui6-q-stale-manual {
+	border-color: rgba(222, 86, 79, .6);
+	color: #de564f;
+	background: rgba(222, 86, 79, .12);
+}
+.ui6-q-row-stale {
+	box-shadow: inset 3px 0 0 0 rgba(230, 164, 51, .55);
+}
+.ui6-q-stale-note {
+	margin-top: 6px;
+	font-size: 12px;
+	color: #9aa4ae;
+}
 .ui6-q-idx {
 	flex: 0 0 18px;
 }
@@ -1261,6 +1374,16 @@ body {
 	gap: 8px;
 	flex-wrap: wrap;
 	margin-top: 8px;
+}
+/* 队列页「选收藏夹」条（复用搜索页 .ui6-res-batch/.ui6-res-favfolder 的形状，只补一条
+ * 让它在队列卡的 flex 列里换行、不被挤扁） */
+.ui6-q-favbar {
+	flex-wrap: wrap;
+	min-width: 0;
+}
+.ui6-q-favfolder {
+	min-width: 0;
+	max-width: 100%;
 }
 
 /* ---------------- 音源卡（spec:39 左列上卡片） ---------------- */
@@ -1948,11 +2071,27 @@ body {
 }
 .ui6-vol-pct {
 	flex: 0 0 auto;
-	width: 3.4em;
+	min-width: 3.4em;
+	width: auto;
 	text-align: right;
 	font-family: monospace;
 	font-size: 12px;
 	color: #9aa4ae;
+}
+/* volume -1 (output exposes no volume control, mpd semantics): grey the control out -
+ * desaturated fill/head, not-allowed cursor. Dragging still sends the command, the
+ * server decides; only the display says "not controllable" (i18n volume.uncontrollable). */
+.ui6-volume[data-vol-na="1"] {
+	cursor: not-allowed;
+}
+.ui6-volume[data-vol-na="1"] .ui6-vol-track,
+.ui6-volume[data-vol-na="1"] .ui6-vol-fill,
+.ui6-volume[data-vol-na="1"] .ui6-vol-head {
+	filter: saturate(.2);
+	opacity: .65;
+}
+.ui6-volume[data-vol-na="1"] .ui6-vol-pct {
+	color: #6c7681;
 }
 
 /* ---------------- 抽屉遮罩（窄屏可见） ---------------- */
@@ -2029,6 +2168,19 @@ body {
 	.ui6-manage-card,
 	.ui6-main-card {
 		grid-column: 2;
+	}
+	/* 首屏排位（B2/B3，2027-01-01 实测 top=836 越出 900 视口）：曲库浏览/曲库搜索卡
+	 * 占中列第 1 行，播放队列容器降到第 2 行；DOM 序（app.js）与这里的行号一致，
+	 * 两边同向，dense 流不会把顺序翻回去。 */
+	.ui6-app[data-view="browse"] .ui6-browse-card,
+	.ui6-app[data-view="libsearch"] .ui6-libsearch-card {
+		grid-column: 2;
+		grid-row: 1;
+	}
+	.ui6-app[data-view="browse"] .ui6-panel,
+	.ui6-app[data-view="libsearch"] .ui6-panel {
+		grid-column: 2;
+		grid-row: 2;
 	}
 	.ui6-output-card {
 		grid-column: 3;
@@ -2115,6 +2267,14 @@ body {
 		flex: 0 0 132px;
 		width: 132px;
 		height: 132px;
+	}
+	.ui6-np-cover[data-cover="0"] {
+		gap: 2px;
+		padding-top: 2px;
+	}
+	.ui6-np-cover[data-cover="0"] .ui6-vinyl {
+		width: 84px;
+		height: 84px;
 	}
 	.ui6-np-title {
 		font-size: 16px;
@@ -2234,12 +2394,13 @@ body {
 		margin-right: auto;
 		width: 100%;
 	}
-	/* P1：其它视图（在线/本地/歌单/歌手/排行榜）中列只放视图卡，隐藏队列/搜索结果面板避免同列叠放 */
+	/* P1: in the other views (online / local / playlists / favorites) the middle column holds
+	 * only the view card, so the queue / search-results panel is hidden to avoid stacking.
+	 * NAV-TRIM 2027-01-01: the two selectors for view "artists" and view "charts" are deleted
+	 * together with those two nav items (app.js NAV_ITEMS); they matched nothing any more. */
 	.ui6-app[data-view="online"] .ui6-panel,
 	.ui6-app[data-view="local"] .ui6-panel,
 	.ui6-app[data-view="playlists"] .ui6-panel,
-	.ui6-app[data-view="artists"] .ui6-panel,
-	.ui6-app[data-view="charts"] .ui6-panel,
 	.ui6-app[data-view="favorites"] .ui6-panel {
 		display: none;
 	}
@@ -2280,10 +2441,25 @@ body {
 	.ui6-fav-card > * {
 		flex: 0 0 auto;
 	}
-	.ui6-fav-card > .ui6-fav-list {
+	/* 2027-01-01 修正：真实 DOM 是 .ui6-fav-card > .ui6-fav-layout > .ui6-fav-main >
+	 * .ui6-fav-list（app.js FavoritesView），旧规则写在直接子代 `.ui6-fav-card > .ui6-fav-list`
+	 * 上，打不中任何节点（实测 19 条被裁、无控件可下翻）。现在按真实嵌套给：
+	 *  - 布局行 minmax(0,1fr)：行高 = 卡片 flex 剩高，栅格子项才被压得住；
+	 *  - align-items:stretch：.ui6-fav-main 撑满行高（栅格默认 start，不 stretch 就永远不溢出）；
+	 *  - 滚动落在 .ui6-fav-main 上（min-height:0 + overflow:auto）。 */
+	.ui6-fav-card > .ui6-fav-layout {
 		flex: 1 1 auto;
 		min-height: 0;
+		grid-template-rows: minmax(0, 1fr);
+		align-items: stretch;
+		overflow: hidden;
+	}
+	.ui6-fav-card .ui6-fav-main {
+		min-height: 0;
 		overflow: auto;
+	}
+	.ui6-fav-card .ui6-fav-list {
+		min-height: 0;
 	}
 	/* P1：设置页两列（去掉空导航列）：左设置卡限宽 900/表单 880，右列依次 输出 / 音源管理 / 音源明细 */
 	.ui6-app[data-view="settings"] .ui6-main {
@@ -2548,9 +2724,21 @@ body {
 	flex-direction: column;
 	min-width: 0;
 	min-height: 0;
+	/* the scroller: the card gives this box a bounded height (see the
+	 * .ui6-fav-card > .ui6-fav-layout row above), so the list scrolls inside it */
+	overflow: auto;
 }
 .ui6-fav-main > .ui6-fav-list {
 	min-height: 0;
+}
+/* pagination control, sits under the list inside the scroller */
+.ui6-fav-more {
+	display: flex;
+	justify-content: center;
+	padding: 8px 0 4px;
+}
+.ui6-fav-loadmore {
+	min-width: 120px;
 }
 .ui6-res-row {
 	position: relative;
@@ -2633,6 +2821,8 @@ body {
 	.ui6-fav-card > .ui6-fav-layout {
 		flex: 1 1 auto;
 		min-height: 0;
+		grid-template-rows: minmax(0, 1fr);
+		align-items: stretch;
 		overflow: hidden;
 	}
 }
@@ -2728,12 +2918,13 @@ body {
 		min-height: 56px;
 	}
 	/* 单视图：按当前 view 只显示该视图的内容（queue/search 在 .ui6-panel；nowplaying 在 .ui6-side） */
+	/* NAV-TRIM 2027-01-01: the selectors for view "artists" / view "charts" are deleted from the
+	 * two lists below (those two nav items no longer exist, so data-view can never be set to them).
+	 * Every remaining selector is untouched. */
 	.ui6-app[data-view="nowplaying"] .ui6-panel,
 	.ui6-app[data-view="online"] .ui6-panel,
 	.ui6-app[data-view="local"] .ui6-panel,
 	.ui6-app[data-view="playlists"] .ui6-panel,
-	.ui6-app[data-view="artists"] .ui6-panel,
-	.ui6-app[data-view="charts"] .ui6-panel,
 	.ui6-app[data-view="favorites"] .ui6-panel,
 	.ui6-app[data-view="settings"] .ui6-panel {
 		display: none;
@@ -2743,9 +2934,7 @@ body {
 	.ui6-app[data-view="favorites"] .ui6-side,
 	.ui6-app[data-view="online"] .ui6-side,
 	.ui6-app[data-view="local"] .ui6-side,
-	.ui6-app[data-view="playlists"] .ui6-side,
-	.ui6-app[data-view="artists"] .ui6-side,
-	.ui6-app[data-view="charts"] .ui6-side {
+	.ui6-app[data-view="playlists"] .ui6-side {
 		display: none;
 	}
 	/* 手机适配：队列工具栏/搜索框/分页按钮不撑破 390 宽，不出现 Semantic 默认超大按钮 */
@@ -2939,5 +3128,320 @@ body {
 	.ui6-ls-ops {
 		grid-column: 1 / -1;
 		justify-content: flex-start;
+	}
+}
+
+/* ---------------- 2.0.0 local library directory picker ---------------- */
+.ui6-local-library-block .local-library-browse-btn {
+	margin-top: 6px;
+}
+.ui6-dirbrowser {
+	margin-top: 8px;
+	padding: 8px;
+	border: 1px solid #3a424d;
+	border-radius: 6px;
+	background: #232830;
+}
+.ui6-dirbrowser .dirbrowser-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+}
+.ui6-dirbrowser .dirbrowser-path {
+	flex: 1 1 auto;
+	font-size: 12px;
+	color: #cfd6de;
+	word-break: break-all;
+}
+.ui6-dirbrowser .dirbrowser-roots {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+	font-size: 12px;
+}
+.ui6-dirbrowser .dirbrowser-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	max-height: 180px;
+	overflow: auto;
+}
+.ui6-dirbrowser .dirbrowser-dir-btn {
+	margin: 0 !important;
+	max-width: 100%;
+}
+.ui6-dirbrowser .dirbrowser-actions {
+	margin-top: 8px;
+}
+
+/* ---------------- 2.0.0 settings sub-page tabs ---------------- */
+.ui6-settings-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 0 0 12px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid #2f3640;
+}
+.ui6-settings-tab {
+	padding: 6px 12px;
+	border: 1px solid #2f3640;
+	border-radius: 6px;
+	background: #232830;
+	color: #cfd6de;
+	cursor: pointer;
+	font-size: 13px;
+}
+.ui6-settings-tab.active {
+	background: rgba(74, 158, 255, .15);
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+.ui6-settings-section {
+	display: none;
+}
+.ui6-settings-section.active {
+	display: block;
+}
+/* ---------------- 2.0.0 local library album list: bounded scroll + pagination ---------------- */
+.ui6-lib-card .library-album-list {
+	max-height: 420px;
+	overflow: auto;
+}
+
+/* 2.0.0 Subsonic dedicated settings tab */
+.subsonic-hint {
+	color: #9aa4ae;
+	font-size: 12px;
+	margin: -4px 0 12px;
+}
+.subsonic-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+/* 2.0.0 曲库浏览 roots: cache vs custom music folder */
+.ui6-browse-roots {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 8px;
+}
+.ui6-browse-root-btn.active {
+	border-color: #4a9eff;
+	color: #4a9eff;
+}
+
+/* ---------------- 2.0.0: all main views fill the viewport slot and scroll internally ----------------
+ * Queue / search / favorites already used height:calc(100vh - 56px - 64px - 32px) + inner scroll.
+ * The remaining views (local library, library browse, library search, playlists, settings) kept
+ * natural height, so their cards grew with content and the whole page scrolled instead of
+ * adapting to the window. Here they get the same slot. Browse / libsearch also hide the queue
+ * panel (queue stays reachable from the nav) so the middle column is just that view. */
+@media screen and (min-width: 1024px) {
+	.ui6-app[data-view="browse"] .ui6-panel,
+	.ui6-app[data-view="libsearch"] .ui6-panel {
+		display: none;
+	}
+	/* right column (now playing + lyrics) also follows the window height; scrolls if too short */
+	.ui6-side {
+		height: calc(100vh - 56px - 64px - 32px);
+		max-height: calc(100vh - 56px - 64px - 32px);
+		min-height: 0;
+		overflow-y: auto;
+	}
+	.ui6-app[data-view="local"] .ui6-lib-card,
+	.ui6-app[data-view="browse"] .ui6-browse-card,
+	.ui6-app[data-view="libsearch"] .ui6-libsearch-card,
+	.ui6-app[data-view="playlists"] .ui6-playlists-card,
+	.ui6-app[data-view="settings"] .ui6-settings-card {
+		display: flex;
+		flex-direction: column;
+		height: calc(100vh - 56px - 64px - 32px);
+		max-height: calc(100vh - 56px - 64px - 32px);
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-lib-card > .ui6-card-head,
+	.ui6-browse-card > .ui6-card-head,
+	.ui6-libsearch-card > .ui6-card-head,
+	.ui6-playlists-card > .ui6-card-head,
+	.ui6-settings-card > .ui6-card-head {
+		flex: 0 0 auto;
+	}
+	/* local library / playlists: the body under the card head scrolls */
+	.ui6-lib-card > *:not(.ui6-card-head),
+	.ui6-playlists-card > *:not(.ui6-card-head) {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: auto;
+	}
+	/* library browse: roots + path bar fixed, row list scrolls */
+	.ui6-browse-card > .ui6-browse {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-browse-card .ui6-browse-list {
+		flex: 1 1 auto;
+		min-height: 0;
+		max-height: none;
+		overflow: auto;
+	}
+	.ui6-browse-card .ui6-browse-roots,
+	.ui6-browse-card .ui6-browse-bar {
+		flex: 0 0 auto;
+	}
+	/* library search: search bar fixed, result rows scroll */
+	.ui6-libsearch-card > .ui6-lsearch {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-libsearch-card .ui6-ls-list {
+		flex: 1 1 auto;
+		min-height: 0;
+		max-height: none;
+		overflow: auto;
+	}
+	.ui6-libsearch-card .ui6-ls-bar {
+		flex: 0 0 auto;
+	}
+	/* settings: tab bar stays at the top of the card, form content scrolls under it */
+	.ui6-app[data-view="settings"] .ui6-settings-card > .segment {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card form {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: auto;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-tabs {
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		background: #1b1f24;
+	}
+}
+
+/* 2.0.0 曲库浏览: search single tracks in the current root */
+.ui6-browse-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-bottom: 8px;
+}
+.ui6-browse-search > i.search.icon {
+	color: #9aa4ae;
+}
+.ui6-browse-search-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 28px;
+	padding: 0 10px;
+	box-sizing: border-box;
+	background: #1b1f24;
+	border: 1px solid #2f3640;
+	border-radius: 14px;
+	color: #e8eaed;
+	font-size: 12px;
+}
+.ui6-browse-search-area,
+.ui6-browse-results {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+.ui6-browse-search-status {
+	flex: 0 0 auto;
+	font-size: 12px;
+	color: #9aa4ae;
+	margin-bottom: 6px;
+}
+.ui6-browse-search-area .ui6-browse-list {
+	flex: 1 1 auto;
+	min-height: 0;
+	max-height: none;
+	overflow: auto;
+}
+.ui6-browse-search-more {
+	flex: 0 0 auto;
+	font-size: 12px;
+	color: #9aa4ae;
+	margin-top: 6px;
+}
+
+/* 2.0.0: local library inner album list fills the card and follows window height (was fixed 420px) */
+@media screen and (min-width: 1024px) {
+	.ui6-lib-card > .segment {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-lib-card .library-search-bar {
+		flex: 0 0 auto;
+	}
+	/* NB: the accordion has an intermediate wrapper div (Library root onClick),
+	 * so the title/content are descendants, not direct children of .accordion. */
+	.ui6-lib-card .segment > .accordion:not(.artistList) {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-lib-card .accordion:not(.artistList) > div {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+	.ui6-lib-card .accordion:not(.artistList) .title {
+		flex: 0 0 auto;
+	}
+	.ui6-lib-card .accordion:not(.artistList) .title.active + .content,
+	.ui6-lib-card .accordion:not(.artistList) .title + .content.active,
+	.ui6-lib-card .accordion:not(.artistList) .content[style*="display: block"] {
+		display: flex !important;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.ui6-lib-card .accordion:not(.artistList) .content > .library-controls {
+		flex: 0 0 auto;
+	}
+	.ui6-lib-card .accordion:not(.artistList) .content > .library-tracks {
+		flex: 0 0 auto;
+		max-height: 32%;
+		overflow: auto;
+	}
+	.ui6-lib-card .accordion:not(.artistList) .content > .library-album-list {
+		flex: 1 1 auto;
+		min-height: 0;
+		max-height: none;
+		overflow: auto;
+	}
+	.ui6-lib-card .accordion.artistList {
+		flex: 0 0 auto;
 	}
 }

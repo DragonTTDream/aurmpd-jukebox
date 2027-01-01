@@ -36,7 +36,11 @@
 
 
 #define MAX_SIZE 1024 * 100
-#define MAX_ELEMENTS_PER_PAGE 512
+/* 2.0.0: 100 entries per browse page. 512 entries of Chinese-named tracks produced a
+ * ~50-100KB JSON reply that was dropped by the old UDP wakeup path (UI stuck on
+ * "loading this folder"); 100 entries stay well under MAX_SIZE and the frontend
+ * asks for the next page with the wrap count as offset. */
+#define MAX_ELEMENTS_PER_PAGE 100
 
 #define GEN_ENUM(X) X,
 #define GEN_STR(X) #X,
@@ -65,6 +69,7 @@
     X(MPD_API_SET_MPDHOST) \
     X(MPD_API_SET_MPDPASS) \
     X(MPD_API_UPDATE_DB) \
+    X(MPD_API_UPDATE_URL) \
     X(MPD_API_GET_OUTPUTS) \
     X(MPD_API_TOGGLE_OUTPUT) \
     X(MPD_API_TOGGLE_RANDOM) \
@@ -132,6 +137,31 @@ bool cache_request_play_by_sid(unsigned int song_id);
 bool cache_request_play_by_pos(unsigned int pos);
 /* Reset the random-next draw state (bag + last choice), defined in http_server.cpp. */
 void random_state_reset(void);
+/* 2027-01-02: load the persisted cache file limit (settings key "cache-max-files")
+ * into the runtime scheduler value. Defined in http_server.cpp, called once from
+ * main() before any thread starts. */
+void cache_limit_load_from_store(void);
+/* 2027-01-02 MPD_API_UPDATE_URL: point queue entry `queue_sid` at a fresh remote
+ * url, clear its stale marker and prefetch the new chain (all defined in
+ * http_server.cpp). Returns 1 = swapped, 0 = no such queue_sid, -1 = bad url/sid,
+ * -2 = mpd refused (entry is the playing song), -3 = mpd swap failed. */
+int cache_update_url_by_sid(int queue_sid, const char *url);
+
+/* 2027-01-02: library snapshot search, defined in library.cpp. It matches the
+ * in-memory library snapshot (title / artist / album / file name, ASCII
+ * case-insensitive containment) and fills `out` with up to max_hits entries,
+ * returning how many it wrote. Empty term = no hits. The mpd-connection-free
+ * half of MPD_API_SEARCH; mpd_search() merges the hits and de-duplicates by uri. */
+#define LIB_SEARCH_URI_CAP 1024
+#define LIB_SEARCH_TAG_CAP 256
+struct lib_search_hit {
+    char uri[LIB_SEARCH_URI_CAP];
+    char title[LIB_SEARCH_TAG_CAP];
+    char artist[LIB_SEARCH_TAG_CAP];
+    char album[LIB_SEARCH_TAG_CAP];
+    int duration;
+};
+int lib_search_snapshot(const char *term, struct lib_search_hit *out, int max_hits);
 #ifdef __cplusplus
 }
 #endif

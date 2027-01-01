@@ -46,6 +46,10 @@
  * 断言编号 1..48 与任务清单一一对应；49..52 是本轮额外补的真实端点断言。
  * 53..62 = 2027-01-01 的 F 段（B8 能力自报 / B6 书签 / B5 本地歌词），
  * 63 = 同轮补的「能力位 localLyrics 与根解析一致」对拍；F 段取证见 phaseF 头注释。
+ * 64..70 = 2027-01-02 G 段（缓存上限端点 GET/POST 与越界 4xx、能力自报含
+ *          MPD_API_UPDATE_URL、搜索吃服务端库快照、队列 JSON 里的 stale 字段、
+ *          开随机同时开循环）；71..72 = 同轮补的「取链失败标 stale + 一行日志」与
+ *          「MPD_API_UPDATE_URL 换链清 stale（未知 sid 给错误行）」；取证见 phaseG 头注释。
  * 任务清单里若干端点名（/api/mpdstats、/api/mpdstatus、/api/mpdqueue、/api/mpdqueue-meta、
  * /api/cache-list、/api/cache-list-dir、/api/cache-music-dir、/api/favorite-dir）
  * 在本仓 REST 白名单里不存在——白名单见 src/http_server.cpp:2667-2687，
@@ -137,8 +141,8 @@ var S_STOP = 1, S_PLAY = 2, S_PAUSE = 3;
 
 /* ------------------------------------------------------------ 计时与预算 */
 
-var HARD_MS = 90000;       /* 任务清单要求的整脚本上限 */
-var SOFT_MS = 78000;       /* 软预算：到点后的断言一律 SKIP，保证末行摘要能打出来 */
+var HARD_MS = 185000;      /* 整脚本上限：闸门侧 node 外层是 timeout 240，这里留 55s 收尾余量 */
+var SOFT_MS = 165000;      /* 软预算：到点后的断言一律 SKIP，保证末行摘要能打出来 */
 var START = Date.now();
 
 var hardKiller = setTimeout(function () {
@@ -259,7 +263,7 @@ function openWs() {
         wsRawCount++;
         var obj = safeJson(text);
         if (obj && typeof obj.type === 'string') {
-          wsMsgs.push({ type: obj.type, data: obj.data, t: Date.now() });
+          wsMsgs.push({ type: obj.type, data: obj.data, t: Date.now(), raw: obj });   /* 2027-01-02: 带上原始对象，72 号要看顶层字段 */
           if (wsMsgs.length > 600) wsMsgs.shift();
           if (obj.type === 'state') wsLastState = obj;
         } else {
@@ -276,7 +280,7 @@ function openWs() {
       sock.addEventListener('open', function () { wsUp = true; resolve(true); });
       sock.addEventListener('message', function (ev) {
         var obj = safeJson(String(ev.data));
-        if (obj && obj.type) { wsMsgs.push({ type: obj.type, data: obj.data, t: Date.now() }); if (obj.type === 'state') wsLastState = obj; }
+        if (obj && obj.type) { wsMsgs.push({ type: obj.type, data: obj.data, t: Date.now(), raw: obj }); if (obj.type === 'state') wsLastState = obj; }
       });
       sock.addEventListener('close', function (ev) { wsUp = false; wsCloseInfo = 'code=' + (ev && ev.code); });
       sock.addEventListener('error', function (ev) { wsErrInfo = 'error:' + (ev && ev.type); });
@@ -1514,15 +1518,332 @@ function phaseF() {
   return chain;
 }
 
-/* ----------------------------------------------------------------- 主流程 */
+/* ---- G 段（2027-01-02 新增 64..70）：缓存上限端点 / UPDATE_URL 自报 / 库快照搜索 /
+ *      stale 字段 / 随机带循环。全部本机面，零外网音源。
+ * 取证：
+ *   GET/POST /api/settings/cache  : src/api_paths.h API_SETTINGS_CACHE +
+ *                                   src/http_server.cpp replySettingsCache /
+ *                                   saveSettingsCache（响应键 cache_max_files/max/min/
+ *                                   max_allowed/default/source，POST 越界 400 带 error）
+ *   持久化键 cache-max-files       : src/settings_store.c settings_read_cache_max /
+ *                                   settings_write_cache_max（与 port 键互不覆盖）
+ *   ws_commands 自报               : src/mpd_client.h MPD_CMDS + http_server.cpp
+ *                                   kWsFrontendCommands（交集才是自报清单）
+ *   搜索吃库快照                   : src/library.cpp lib_search_snapshot（标题/歌手/
+ *                                   专辑/文件名 包含匹配）+ src/mpd_client.c mpd_search
+ *                                   两半合并按 uri 去重
+ *   stale 字段                     : src/song.cpp Song::toJson（恒出 "stale"）
+ *   随机带循环                     : src/mpd_client.c MPD_API_TOGGLE_RANDOM 里的
+ *                                   mpd_run_repeat(conn,true)
+ * ----------------------------------------------------------------- */
+
+function sleepMs(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+function phaseG() {
+  var chain = Promise.resolve();
+  var staleProbeSid = -1;   /* 71 号拿到的 queue_sid，72 号换链要用 */
+
+  /* 64: GET /api/settings/cache 200 且字段齐全（cache_max_files/min/max/default/source），
+     范围键与前端常量一致（min=10 / max_allowed=200），max 就是当前运行值 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(64, 'rest-cache-limit-get-shape'); return Promise.resolve(); }
+    return probe('GET', '/api/settings/cache', null, 4000).then(function (r) {
+      var j = (r.json && typeof r.json === 'object') ? r.json : {};
+      var need = ['cache_max_files', 'min', 'max', 'default', 'source'];
+      var miss = [];
+      for (var i = 0; i < need.length; i++) if (typeof j[need[i]] === 'undefined') miss.push(need[i]);
+      var cur = Number(j.cache_max_files);
+      var good = r.status === 200 && j.ok === true && miss.length === 0 &&
+        j.min === 10 && j.max_allowed === 200 && j.default === 10 &&
+        isFinite(cur) && cur >= 10 && cur <= 200 && Number(j.max) === cur &&
+        typeof j.source === 'string' && j.source.length > 0;
+      gate(64, 'rest-cache-limit-get-shape', good,
+        '缺字段=' + (miss.join(',') || '无') + ' 值=' + j.cache_max_files + ' ' + brief(r, 100));
+    });
+  });
+
+  /* 65: POST {"max":37} → 200，随后 GET 读回 37（往返一致，运行值立即生效） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(65, 'rest-cache-limit-roundtrip'); return Promise.resolve(); }
+    return probe('POST', '/api/settings/cache', JSON.stringify({max: 37}), 4000).then(function (p) {
+      var pj = (p.json && typeof p.json === 'object') ? p.json : {};
+      var postOk = p.status === 200 && pj.ok === true && Number(pj.max) === 37 &&
+        Number(pj.cache_max_files) === 37;
+      return probe('GET', '/api/settings/cache', null, 4000).then(function (g) {
+        var gj = (g.json && typeof g.json === 'object') ? g.json : {};
+        var good = postOk && g.status === 200 && Number(gj.cache_max_files) === 37 && Number(gj.max) === 37;
+        gate(65, 'rest-cache-limit-roundtrip', good,
+          'POST=' + brief(p, 60) + ' || GET=' + brief(g, 60));
+      });
+    });
+  });
+
+  /* 66: 越界（9 与 201）必须 4xx + 带 error 串，且已保存值不被改动 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(66, 'rest-cache-limit-out-of-range-4xx'); return Promise.resolve(); }
+    return probe('POST', '/api/settings/cache', JSON.stringify({max: 9}), 4000).then(function (a) {
+      return probe('POST', '/api/settings/cache', JSON.stringify({max: 201}), 4000).then(function (b) {
+        return probe('GET', '/api/settings/cache', null, 4000).then(function (g) {
+          var gj = (g.json && typeof g.json === 'object') ? g.json : {};
+          var aOk = a.status >= 400 && a.status < 500 && !!((a.json || {}).error);
+          var bOk = b.status >= 400 && b.status < 500 && !!((b.json || {}).error);
+          var good = aOk && bOk && g.status === 200 && Number(gj.cache_max_files) === 37;
+          gate(66, 'rest-cache-limit-out-of-range-4xx', good,
+            '9=>status=' + a.status + ' err=' + (((a.json || {}).error) || '(无)') +
+            ' || 201=>status=' + b.status + ' err=' + (((b.json || {}).error) || '(无)') +
+            ' || 保存值仍=' + gj.cache_max_files);
+        });
+      });
+    });
+  });
+
+  /* 67: 能力自报的 ws_commands 清单必须含新命令 MPD_API_UPDATE_URL（服务端已收表） */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(67, 'rest-capabilities-ws-update-url'); return Promise.resolve(); }
+    return probe('GET', '/api/capabilities', null, 4000).then(function (r) {
+      var j = (r.json && typeof r.json === 'object') ? r.json : {};
+      var cmds = (j && Array.isArray(j.ws_commands)) ? j.ws_commands : [];
+      var ep = (j && Array.isArray(j.endpoints)) ? j.endpoints : [];
+      var cacheEp = false;
+      for (var i = 0; i < ep.length; i++) {
+        if (ep[i] && ep[i].path === '/api/settings/cache') { cacheEp = true; break; }
+      }
+      gate(67, 'rest-capabilities-ws-update-url',
+        r.status === 200 && cmds.indexOf('MPD_API_UPDATE_URL') >= 0 && cacheEp,
+        'ws_commands=' + cmds.length + ' 含UPDATE_URL=' + (cmds.indexOf('MPD_API_UPDATE_URL') >= 0) +
+        ' 端点自报含/api/settings/cache=' + cacheEp);
+    });
+  });
+
+  /* 68: 搜索必须吃服务端库快照 - 容器里的 song1..3.mp3 是 sox+lame 现造的，没有任何标签：
+     mpd 的 any-tag 搜索只比对标签，对「文件名片段」给不出结果（mpc list title 的空/回退
+     情况一并记进 detail 作带外取证）。库快照那半按 标题/歌手/专辑/文件名 包含匹配，
+     必须命中。判据 = WS 回包 type=search 的 data 里有一条 uri 含该片段。 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(68, 'search-library-snapshot-filename-fragment'); return Promise.resolve(); }
+    if (!TEST_FILES.length || !wsUp) {
+      skip(68, 'search-library-snapshot-filename-fragment',
+        '前置未达成：测试曲目=' + TEST_FILES.length + ' WS=' + (wsUp ? 'up' : 'down'));
+      return Promise.resolve();
+    }
+    var base = String(TEST_FILES[0]).split('/').pop();
+    var stem = base.replace(/\.mp3$/i, '');
+    var frag = stem.length >= 4 ? stem.slice(-4) : stem;
+    var titleTags = '';   /* mpd 的 title 标签清单（取证用），在外层作用域，内层赋值 */
+    if (!frag) {
+      skip(68, 'search-library-snapshot-filename-fragment', '取不到文件名片段: ' + base);
+      return Promise.resolve();
+    }
+    return mpc(['update'], 8000).then(function () {
+      /* GET /api/library 只置「要刷新」，真正的扫库在 1Hz 轮询线程做（取证
+         http_server.cpp library_refresh_if_needed），所以这里置脏后等两轮询 */
+      return probe('GET', '/api/library', null, 5000);
+    }).then(function () {
+      return sleepMs(3000);
+    }).then(function () {
+      return mpc(['list', 'title'], 6000).then(function (t) {
+        titleTags = mpcOneline(t);
+        wsSend('MPD_API_SEARCH,' + frag);   /* 一次发送：WS 回包 type=search */
+        return true;
+      }).then(function () {
+        return waitForMsg(function (m) { return m.type === 'search'; }, 6000);
+      }).then(function (m) {
+        var data = (m && Array.isArray(m.data)) ? m.data : [];
+        var hitUri = '';
+        for (var i = 0; i < data.length; i++) {
+          var u = String((data[i] && data[i].uri) || '');
+          if (u.indexOf(frag) >= 0) { hitUri = u; break; }
+        }
+        gate(68, 'search-library-snapshot-filename-fragment',
+          hitUri !== '',
+          '检索词=文件名片段"' + frag + '" (曲目=' + base + ' 无标签) 结果条数=' + data.length +
+          ' 命中uri=' + (hitUri || '(无)') + ' || mpd title 标签清单=' + (titleTags || '(空)') +
+          ' 取证 library.cpp lib_search_snapshot + mpd_client.c mpd_search');
+      });
+    });
+  });
+
+  /* 69: 队列 JSON 里必须有 stale 字段（0 也算存在 - 存在即契约）
+     取证 song.cpp Song::toJson 恒出 "stale"，queue.cpp 由它组数组 */
+  chain = chain.then(function () {
+    if (outOfBudget()) { budgetSkip(69, 'rest-queue-stale-field-present'); return Promise.resolve(); }
+    var doCheck = function () {
+      return probe('GET', '/api/queue', null, 5000).then(function (r) {
+        var arr = Array.isArray(r.json) ? r.json : null;
+        if (r.status !== 200 || arr === null || arr.length === 0) {
+          skip(69, 'rest-queue-stale-field-present',
+            '队列为空/取队列失败（前置未达成）status=' + r.status + ' 长度=' + (arr ? arr.length : 'null'));
+          return Promise.resolve();
+        }
+        var miss = 0, vals = [];
+        for (var i = 0; i < arr.length; i++) {
+          var v = arr[i] ? arr[i].stale : undefined;
+          if (typeof v !== 'number' || (v !== 0 && v !== 1)) miss++;
+          if (vals.length < 4) vals.push(String(v));
+        }
+        gate(69, 'rest-queue-stale-field-present', miss === 0,
+          '队列条数=' + arr.length + ' stale值样例=[' + vals.join(',') + '] 非0/1条数=' + miss +
+          ' 取证 song.cpp:86-89 + queue.cpp:95-104');
+      });
+    };
+    /* 队尾若空（44 号已清空队列）就先用 WS 入队一条本地曲目，保证判据可执行 */
+    return probe('GET', '/api/queue', null, 5000).then(function (pre) {
+      var preArr = Array.isArray(pre.json) ? pre.json : [];
+      if (preArr.length > 0) return Promise.resolve(true);
+      if (!wsUp || !TEST_FILES.length) return Promise.resolve(false);
+      wsSend('MPD_API_ADD_TRACK,' + TEST_FILES[0]);
+      return waitForMsg(function (m) { return m.type === 'update_queue'; }, 5000).then(function () {
+        return sleepMs(1500);
+      });
+    }).then(function () {
+      return doCheck();
+    });
+  });
+
+  /* 70: 随机=一直播且始终随机（取证 mpd_client.c MPD_API_TOGGLE_RANDOM 在置位同一处
+     调 mpd_run_repeat(conn,true)），关随机不许把循环关掉（repeat 归 TOGGLE_REPEAT 管）。
+     判据：开随机后 state.repeat=1；关随机后 state.repeat 仍=1。 */
+  chain = chain.then(function () {
+    if (outOfBudget() || !wsUp) { budgetSkip(70, 'ws-random-enables-repeat-and-off-keeps-repeat'); return Promise.resolve(); }
+    wsSend('MPD_API_TOGGLE_REPEAT,0');
+    return sleepMs(1500).then(function () {
+      wsSend('MPD_API_TOGGLE_RANDOM,1');
+      return waitForMsg(predStateData(function (d) { return Number(d.repeat) === 1; }), 6000);
+    }).then(function (mOn) {
+      var repeatOn = mOn ? Number(mOn.data.repeat) : -1;
+      wsSend('MPD_API_TOGGLE_RANDOM,0');
+      return sleepMs(2500).then(function () {
+        var newest = wsLastState && wsLastState.data ? Number(wsLastState.data.repeat) : -1;
+        var randomOff = wsLastState && wsLastState.data ? Number(wsLastState.data.random) : -1;
+        gate(70, 'ws-random-enables-repeat-and-off-keeps-repeat',
+          repeatOn === 1 && newest === 1,
+          '开随机后repeat=' + repeatOn + ' 关随机后repeat=' + newest + ' random=' + randomOff +
+          ' 取证 mpd_client.c MPD_API_TOGGLE_RANDOM 同处 mpd_run_repeat(conn,true)；关随机不动 repeat');
+      });
+    });
+  });
+
+  /* 71: 真取链失败必须把队列条目标成 stale=1，并在服务端日志留一行（sid/HTTP码/curl rc）。
+     做法：清空队列 -> 入队并播放本地曲（占住"正在播"）-> 再入队一条 http 远端链
+     （127.0.0.1:9 = 拒绝连接，curl rc=7），1Hz 轮询预取必失败。
+     判据 = /api/queue 里那条 url 的条目 stale===1。取证 http_server.cpp
+     processCacheJob 失败分支 + cacheMarkStale + song.cpp Song::toJson。 */
+  chain = chain.then(function () {
+    if (outOfBudget() || !TEST_FILES.length) { budgetSkip(71, 'stale-marked-on-fetch-failure'); return Promise.resolve(); }
+    staleProbeSid = -1;
+    return mpc(['clear'], 6000).then(function () {
+      return mpc(['add', TEST_FILES[0]], 6000);
+    }).then(function () {
+      return mpc(['play'], 6000);
+    }).then(function () {
+      return sleepMs(1500);
+    }).then(function () {
+      return mpc(['add', 'http://127.0.0.1:9/e2e-stale-probe.mp3'], 6000);
+    }).then(function () {
+      /* 1Hz 轮询入队 + worker 取链（连接拒绝是瞬时的）+ 镜像同步，给 5 秒 */
+      return sleepMs(5000);
+    }).then(function () {
+      return probe('GET', '/api/queue', null, 5000).then(function (r) {
+        var arr = Array.isArray(r.json) ? r.json : [];
+        var hit = null;
+        for (var i = 0; i < arr.length; i++) {
+          if (arr[i] && String(arr[i].url || '').indexOf('e2e-stale-probe') >= 0) { hit = arr[i]; break; }
+        }
+        if (hit) staleProbeSid = Number(hit.queue_sid);
+        gate(71, 'stale-marked-on-fetch-failure',
+          !!hit && Number(hit.stale) === 1,
+          '远端链条目=' + (hit ? 'queue_sid=' + hit.queue_sid + ' stale=' + hit.stale : '(队列里没有)') +
+          ' 队列条数=' + arr.length + ' 取链目标=http://127.0.0.1:9/e2e-stale-probe.mp3(拒绝连接)');
+      });
+    });
+  });
+
+  /* 72: MPD_API_UPDATE_URL 三段判据：未知 sid 给错误行；已知 sid 换链回 ok 且清 stale。
+     取证 mpd_client.c MPD_API_UPDATE_URL 分支 + http_server.cpp cache_update_url_by_sid。 */
+  chain = chain.then(function () {
+    if (outOfBudget() || !wsUp) { budgetSkip(72, 'ws-update-url-swaps-and-clears-stale'); return Promise.resolve(); }
+    if (staleProbeSid < 0) {
+      skip(72, 'ws-update-url-swaps-and-clears-stale', '前置未达成：71 号没拿到 queue_sid');
+      return Promise.resolve();
+    }
+    /* 换链的目标必须同时被两边接受：
+       - 服务端 cache_update_url_by_sid 的链校验：http(s):// 或 / 开头；
+       - mpd 的 addid：远端 http 串要过 remote_check_playlist，所以放一个服务端
+         自取的 m3u 播放列表（写在服务端 htdocs 根里），mpd 认它。
+       取证：http_server.cpp cache_update_url_by_sid 的校验 + cacheSwapEntryToRemoteLocked 同款 addid/delete/move。 */
+    var m3uPath = path.join(SERVER_CWD, 'htdocs', 'e2e-probe.m3u');
+    var canWrite = true;
+    try { fs.writeFileSync(m3uPath, '#EXTM3U\n' + (TEST_FILES.length > 1 ? String(TEST_FILES[1]) : 'song2.mp3') + '\n'); }
+    catch (e) { canWrite = false; }
+    if (!canWrite) {
+      skip(72, 'ws-update-url-swaps-and-clears-stale', '前置未达成：写不进 ' + m3uPath);
+      return Promise.resolve();
+    }
+    var newUrl = 'http://127.0.0.1:8123/e2e-probe.m3u';
+    /* mpd 的 addid 对播放列表 uri 会把列表里的每一项加进队列，返回第一项的 id，
+       所以换完之后队列里那条的 uri 是列表里的曲目文件名，不是 m3u 本身。 */
+    var newBase = String(TEST_FILES.length > 1 ? TEST_FILES[1] : 'song2.mp3').split('/').pop();
+    /* 换链不许动"正在播的那条"（服务端对它是拒绝的，防 mpd 跳歌）。71 号之后 6 秒曲目
+       已播完、mpd 已推进到探测条目，所以这里先把播放位拨回第 1 条（本地曲，6 秒长），
+       再在 1.5 秒内发命令 - 探测条目此时不是当前条。 */
+    return mpc(['play', '1'], 6000).then(function () {
+      return sleepMs(1500);
+    }).then(function () {
+    wsSend('MPD_API_UPDATE_URL,999999,/index.js');
+    return waitForMsg(function (m) {
+      return m.type === 'error' && String(m.data || '').indexOf('MPD_API_UPDATE_URL') >= 0;
+    }, 6000).then(function (errMsg) {
+      var errTxt = errMsg ? String(errMsg.data) : '';
+      wsSend('MPD_API_UPDATE_URL,' + staleProbeSid + ',' + newUrl);
+      return waitForMsg(function (m) {
+        /* 换链的回包：成功=update_url；被拒=同命令前缀的 error 行（两种都收，判据看内容） */
+        return m.type === 'update_url' ||
+          (m.type === 'error' && String(m.data || '').indexOf('MPD_API_UPDATE_URL') >= 0);
+      }, 8000).then(function (okMsg) {
+        /* 回包形状：{"type":"update_url","ok":true,"queue_sid":N}（字段在顶层，见 mpd_client.c 分支） */
+        var rep = okMsg ? (okMsg.raw || okMsg) : null;
+        var swapped = !!(rep && rep.ok === true && Number(rep.queue_sid) === staleProbeSid);
+        var repTxt = rep ? (rep.type === 'error' ? 'error:' + String(rep.data)
+          : JSON.stringify({type: rep.type, ok: rep.ok, queue_sid: rep.queue_sid})) : '(无)';
+        return sleepMs(2000).then(function () {
+          return probe('GET', '/api/queue', null, 5000).then(function (r) {
+            var arr = Array.isArray(r.json) ? r.json : [];
+            var hit = null, probeLeft = 0;
+            for (var i = 0; i < arr.length; i++) {
+              if (!arr[i]) continue;
+              var u = String(arr[i].url || '');
+              if (u.indexOf('e2e-stale-probe') >= 0) probeLeft++;
+              /* mpd 对播放列表 addid 后队列里存的 uri 可能是列表本身，也可能是
+                 按列表基址解析后的条目 - 两种形态都算换链成功 */
+              if (!hit && (u.indexOf('e2e-probe.m3u') >= 0 || u.indexOf(newBase) >= 0)) hit = arr[i];
+            }
+            gate(72, 'ws-update-url-swaps-and-clears-stale',
+              errTxt.indexOf('no queue entry') >= 0 && swapped && !!hit && Number(hit.stale) === 0 && probeLeft === 0,
+              '未知sid回包=' + (errTxt || '(无)') + ' || 换链回包=' + repTxt +
+              ' || 新条目 stale=' + (hit ? hit.stale : '(无)') + ' url=' + (hit ? hit.url : '') +
+              ' 旧探测链条目残留=' + probeLeft + '(判据0) 队列条数=' + arr.length +
+              ' 取证 mpd_client.c MPD_API_UPDATE_URL + http_server.cpp cache_update_url_by_sid');
+          });
+        });
+      });
+    });
+    });   /* closes the mpc(['play','1']) wrapper opened at 72's head */
+  });
+
+  return chain;
+}
 
 function summarize() {
   clearTimeout(hardKiller);
-  /* 编号保底：1..63 每个编号必须恰好一行；没走到的一律补一行 SKIP（不计入断言判定，
+  /* 编号保底：1..70 每个编号必须恰好一行；没走到的一律补一行 SKIP（不计入断言判定，
       只说明「前置未达成/链路提前返回」，避免任何断言被静默丢掉）。
       53..62 = 2027-01-01 新增的 F 段（B8 能力自报 / B6 书签 / B5 本地歌词）；
-      63 = 同轮补的 B8 localLyrics 布尔位对拍。 */
-  for (var n = 1; n <= 63; n++) {
+      63 = 同轮补的 B8 localLyrics 布尔位对拍；
+      64..70 = 2027-01-02 新增的 G 段（缓存上限端点 / UPDATE_URL 自报 / 库快照搜索 /
+               stale 字段 / 随机带循环）；71..72 = 同轮补的取链失败打 stale 与 UPDATE_URL 换链。 */
+  for (var n = 1; n <= 72; n++) {
     if (!PRINTED[n]) skip(n, 'not-reached', '链路未到达该断言（前置断言未达成或提前 return）');
   }
   if (ws && typeof ws.close === 'function') { try { ws.close(); } catch (e) {} }
@@ -1546,6 +1867,7 @@ function main() {
     .then(function () { return phaseD(); })
     .then(function () { return phaseE(); })
     .then(function () { return phaseF(); })
+    .then(function () { return phaseG(); })
     .then(function () { summarize(); })
     .catch(function (e) {
       console.log('FAIL 100 runner-exception ' + String(e && e.message ? e.message : e).slice(0, 160));

@@ -44,7 +44,18 @@ export const API = {
 	/* B8/B5/B6（2027-01-01，逐字节 = src/api_paths.h 里的同名常量）*/
 	CAPABILITIES: '/api/capabilities',        /* 服务端能力自报（GET） */
 	LYRICS_LOCAL: '/api/lyrics/local',        /* 本地同名 .lrc（GET，?path= 相对曲库根） */
-	BOOKMARK: '/api/bookmark'                 /* 书签：GET 列 / POST 增删 */
+	BOOKMARK: '/api/bookmark',                /* 书签：GET 列 / POST 增删 */
+	/* 2.0.0：在线队列条目的来源记账本（服务端持久化，跨浏览器/重启共用） */
+	MINT_BOOK: '/api/mint-book',
+
+	/* 缓存上限（前端半边，2027-01-01）：后端目前把上限写死成 CACHE_MAX_FILES
+	 * （src/http_server.cpp:1937），本路径还没有 kApiRoutes 条目 - 探不到就整块隐藏
+	 * （见 jsx/cacheStore.js 的 fetchCache）。后端加路由后前端自动出块。 */
+	SETTINGS_CACHE: '/api/settings/cache',
+	/* 2.0.0：本地曲库目录（GET 读 / POST 写；服务端建 cache/local junction 并让 MPD 重扫） */
+	SETTINGS_LOCAL_LIBRARY: '/api/settings/local-library',
+	/* 2.0.0：本地曲库目录选择器（GET ?path=，列一层子目录 + 盘符/根） */
+	FS_DIRS: '/api/fs/dirs'
 
 	/* 上游平台路径不在本表：见同级 vendorPaths.js（只被 jsx/kw.js 用） */
 };
