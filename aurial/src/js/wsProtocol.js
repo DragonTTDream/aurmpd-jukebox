@@ -41,6 +41,20 @@ export const EVENTS = {
 	 * 与 :1359-1360（每秒 poll 发开/关）。*/
 	OUTPUTNAMES: 'outputnames',
 	OUTPUTS: 'outputs',
+	/* B2 曲库浏览 / B3 服务端搜索（2027-01-01）：
+	 * browse/search 是服务端回包的顶层 type（取证 src/mpd_client.c:1628 与 :1821）；
+	 * song/directory/playlist/wrap 是 browse 与 search 的 data[] 条目级 type
+	 * （取证 src/mpd_client.c:1661 / :1673 / :1680 / :1646（browse）
+	 *  与 :1826 / :1845（search））。条目 type 'playlist' 与已有 WS-type PLAYLIST
+	 *  逐字节相同 ⇒ 复用 PLAYLIST，不重复收。
+	 * 同词两义说明：WS-type SEARCH 的值 'search' 与导航 tab 字面量同词。
+	 * 本键只表示服务端回包 type；导航 id 的字面量留在 app.js 的 NAV_ITEMS 里不动
+	 * （收录判据见本文件头部「不收」清单）。 */
+	BROWSE: 'browse',
+	SEARCH: 'search',
+	SONG: 'song',
+	DIRECTORY: 'directory',
+	WRAP: 'wrap',
 
 	/* ---- WS-cmd：前端发给后端的命令名（逐字节 = mpd_cmd_strs 里的宏名）---- */
 	MPD_API_GET_PLAYLISTS: 'MPD_API_GET_PLAYLISTS',
@@ -68,5 +82,9 @@ export const EVENTS = {
 	/* B1/B4（逐字节 = src/mpd_client.h:68,69,73 的 X-macro 名） */
 	MPD_API_GET_OUTPUTS: 'MPD_API_GET_OUTPUTS',
 	MPD_API_TOGGLE_OUTPUT: 'MPD_API_TOGGLE_OUTPUT',
-	MPD_API_TOGGLE_CROSSFADE: 'MPD_API_TOGGLE_CROSSFADE'
+	MPD_API_TOGGLE_CROSSFADE: 'MPD_API_TOGGLE_CROSSFADE',
+	/* B2/B3（逐字节 = src/mpd_client.h:45 与 :56 的 X-macro 名；
+	 * 命令串前缀匹配取证 src/mpd_client.c:659-666，参数切分取证 :651-657） */
+	MPD_API_GET_BROWSE: 'MPD_API_GET_BROWSE',
+	MPD_API_SEARCH: 'MPD_API_SEARCH'
 };

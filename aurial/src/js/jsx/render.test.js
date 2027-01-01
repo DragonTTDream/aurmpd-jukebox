@@ -199,6 +199,9 @@ var playerMod = require(PLAYER_PATH);
 var Player = playerMod.default;
 var PlaybackBar = playerMod.PlaybackBar;
 var Settings = require(path.join(JSX_DIR, 'settings.js')).default;   // B1/B4 设置页
+// B2 曲库浏览 + B3 服务端搜索（2027-01-01）：两张主列卡片，各挂各的容器
+var LibraryBrowse = require(path.join(JSX_DIR, 'libbrowse.js')).default;
+var LibrarySearch = require(path.join(JSX_DIR, 'libsearch.js')).default;
 // 断言里的文案一律跟"当前生效语言"比，不写死 en：i18n 的语言在模块加载时按
 // localStorage → navigator.language 定，宿主 locale 是中文时这里就是 zh-CN
 var i18nT = require(path.join(SRC_JS, 'i18n.js')).t;
@@ -271,6 +274,28 @@ render(h(Settings, {
 }), settingsBox);
 var sentAtSettingsMount = sent.slice();
 var messagesAtSettingsMount = messages.slice();
+
+/* B2/B3（2027-01-01）：曲库浏览卡 + 服务端搜索卡，各挂一个独立容器，
+   挂载前后各留一份发送快照 ⇒ 「进入浏览视图发出了什么命令」「进入搜索视图什么都不发」可判。 */
+var browseBox = w.document.createElement('div');
+browseBox.id = 'browse-box';
+w.document.body.appendChild(browseBox);
+var sentBeforeBrowse = sent.length;
+render(h(LibraryBrowse, {
+	events: events,
+	subsonic: {url: 'http://subsonic.test', user: 'u', token: 't', salt: 's', version: '1.8.0', appName: 'aurial'}
+}), browseBox);
+var sentAtBrowseMount = sent.slice(sentBeforeBrowse);
+
+var searchBox = w.document.createElement('div');
+searchBox.id = 'search-box';
+w.document.body.appendChild(searchBox);
+var sentBeforeLibSearch = sent.length;
+render(h(LibrarySearch, {
+	events: events,
+	subsonic: {url: 'http://subsonic.test', user: 'u', token: 't', salt: 's', version: '1.8.0', appName: 'aurial'}
+}), searchBox);
+var sentAtLibSearchMount = sent.slice(sentBeforeLibSearch);
 
 function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
 function countOf(label) { return counts[label] || 0; }
@@ -635,6 +660,316 @@ function main() {
 			settingsBox.querySelectorAll('.bookmark-row').length === 1,
 			(delCall ? JSON.stringify(delCall.rawBody) : 'no POST') +
 			' rows=' + settingsBox.querySelectorAll('.bookmark-row').length);
+
+		/* ---- 4d) B2 曲库浏览 + B3 服务端搜索（2027-01-01）
+		 * 命令/回包形状逐字抄服务端：发 MPD_API_GET_BROWSE,<offset>,<path> 与 MPD_API_SEARCH,<词>
+		 *   （取证 src/mpd_client.c:911-925 与 :1039-1052，切分函数 :651-657）；
+		 * 回 {"type":"browse","data":[...]} / {"type":"search","data":[...]}
+		 *   （取证 src/mpd_client.c:1628 与 :1821），条目字段与条目级 type 见 :1661-1682 / :1826-1845。
+		 * 入队走既有封装（事件 playerEnqueue，消费方 player.js:245-330）。 */
+		step('browse-mount-sends-get-browse-root',
+			sentAtBrowseMount.indexOf('MPD_API_GET_BROWSE,0,/') >= 0,
+			'sent@mount=' + JSON.stringify(sentAtBrowseMount));
+		step('libsearch-mount-sends-no-command',
+			sentAtLibSearchMount.length === 0,
+			'sent@mount=' + JSON.stringify(sentAtLibSearchMount));
+
+		var BROWSE_ROOT = {type: 'browse', data: [
+			{type: 'directory', dir: 'Jay/Fantasy'},
+			{type: 'directory', dir: 'Beyond'},
+			{type: 'playlist', plist: 'my-fav.m3u'},
+			{type: 'song', uri: 'Jay/Fantasy/01 cowboy.mp3', duration: 250, title: 'Cowboy Busy'},
+			{type: 'song', uri: 'Beyond/01 sea.mp3', duration: 323, title: 'Sea Sky'},
+			{type: 'wrap', count: 137}
+		]};
+		function browseText(sel, textSel) {
+			var r = browseBox.querySelector(sel);
+			if (!r) return 'NO-ROW';
+			var n = r.querySelector(textSel);
+			return n ? n.textContent : 'NO-CELL';
+		}
+		events.publish({event: 'mpdMessage', data: BROWSE_ROOT});
+		await tick();
+		step('browse-renders-directories-songs-and-playlist-rows',
+			browseBox.querySelectorAll('.ui6-browse-dir').length === 2 &&
+			browseBox.querySelectorAll('.ui6-browse-song').length === 2 &&
+			browseBox.querySelectorAll('.ui6-browse-pl').length === 1,
+			'dir=' + browseBox.querySelectorAll('.ui6-browse-dir').length +
+			' song=' + browseBox.querySelectorAll('.ui6-browse-song').length +
+			' pl=' + browseBox.querySelectorAll('.ui6-browse-pl').length);
+		step('browse-directory-row-shows-server-dir-path',
+			browseText('.ui6-browse-dir', '.ui6-browse-dir-text') === 'Jay/Fantasy',
+			'text=' + JSON.stringify(browseText('.ui6-browse-dir', '.ui6-browse-dir-text')));
+		step('browse-song-row-shows-title-and-duration-from-server',
+			browseText('.ui6-browse-song', '.ui6-browse-title') === 'Cowboy Busy' &&
+			browseText('.ui6-browse-song', '.ui6-browse-dur') === '4:10',
+			'title=' + JSON.stringify(browseText('.ui6-browse-song', '.ui6-browse-title')) +
+			' dur=' + JSON.stringify(browseText('.ui6-browse-song', '.ui6-browse-dur')));
+		step('browse-shown-count-and-loading-gone-after-payload',
+			browseBox.querySelector('.ui6-browse-count').textContent === i18nT('browse.count', {dirs: 2, songs: 2}) &&
+			!browseBox.querySelector('.ui6-browse-loading'),
+			'count=' + JSON.stringify(browseBox.querySelector('.ui6-browse-count') ? browseBox.querySelector('.ui6-browse-count').textContent : 'none'));
+		step('browse-wrap-count-shown-as-more-items',
+			!!browseBox.querySelector('.ui6-browse-more') &&
+			browseBox.querySelector('.ui6-browse-more').textContent === i18nT('browse.more', {count: 137}),
+			'more=' + (browseBox.querySelector('.ui6-browse-more') ? JSON.stringify(browseBox.querySelector('.ui6-browse-more').textContent) : 'none'));
+		var upBtn = browseBox.querySelector('.ui6-browse-up');
+		step('browse-root-path-shown-and-up-disabled-at-root',
+			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.root') &&
+			browseBox.querySelector('.ui6-browse-path').getAttribute('data-atroot') === '1' &&
+			!!upBtn && upBtn.disabled === true,
+			'path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent) +
+			' disabled=' + (upBtn ? String(upBtn.disabled) : 'no-btn'));
+
+		// 点目录 ⇒ 用该路径发浏览命令，路径显示跟着走
+		sent.length = 0;
+		browseBox.querySelector('.ui6-browse-dir .ui6-browse-dir-name').click();
+		await tick();
+		step('browse-dir-click-sends-get-browse-for-that-path',
+			sent.indexOf('MPD_API_GET_BROWSE,0,Jay/Fantasy') >= 0 &&
+			browseBox.querySelector('.ui6-browse-path').textContent === 'Jay/Fantasy' &&
+			browseBox.querySelector('.ui6-browse-path').getAttribute('data-atroot') === '0',
+			'sent=' + JSON.stringify(sent) + ' path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent));
+
+		events.publish({event: 'mpdMessage', data: {type: 'browse', data: [
+			{type: 'song', uri: 'Jay/Fantasy/01 cowboy.mp3', duration: 250, title: 'Cowboy Busy'}
+		]}});
+		await tick();
+		step('browse-subfolder-renders-only-songs-and-wrap-hint-gone',
+			browseBox.querySelectorAll('.ui6-browse-song').length === 1 &&
+			browseBox.querySelectorAll('.ui6-browse-dir').length === 0 &&
+			!browseBox.querySelector('.ui6-browse-more'),
+			'song=' + browseBox.querySelectorAll('.ui6-browse-song').length);
+
+		// 点「立即播放」⇒ 既有封装 playerEnqueue ADDPLAY，url 用服务端 uri、source=local
+		var enqB23 = [];
+		var enqB23Sub = {event: ['playerEnqueue'], subscriber: {receive: function (e) { enqB23.push(e.data); }}};
+		events.subscribe(enqB23Sub);
+		browseBox.querySelector('.ui6-browse-song .ui6-browse-play').click();
+		await tick();
+		step('browse-play-click-enqueues-and-plays-with-server-uri',
+			enqB23.length === 1 && enqB23[0].action === 'ADDPLAY' &&
+			enqB23[0].tracks.length === 1 &&
+			enqB23[0].tracks[0].url === 'Jay/Fantasy/01 cowboy.mp3' &&
+			enqB23[0].tracks[0].source === 'local' &&
+			enqB23[0].tracks[0].title === 'Cowboy Busy' &&
+			enqB23[0].tracks[0].duration === 250,
+			JSON.stringify(enqB23));
+		enqB23.length = 0;
+		browseBox.querySelector('.ui6-browse-song .ui6-browse-enq').click();
+		await tick();
+		step('browse-enqueue-click-adds-only',
+			enqB23.length === 1 && enqB23[0].action === 'ADD' &&
+			enqB23[0].tracks[0].url === 'Jay/Fantasy/01 cowboy.mp3',
+			JSON.stringify(enqB23));
+		events.unsubscribe(enqB23Sub);
+
+		// 返回上级 ⇒ 用父路径再发一次浏览，显示回到根
+		sent.length = 0;
+		browseBox.querySelector('.ui6-browse-up').click();
+		await tick();
+		step('browse-up-click-sends-get-browse-for-parent-path',
+			sent.indexOf('MPD_API_GET_BROWSE,0,/') >= 0 &&
+			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.root'),
+			'sent=' + JSON.stringify(sent) + ' path=' + JSON.stringify(browseBox.querySelector('.ui6-browse-path').textContent));
+
+		// 空目录：回到根后重新收到根条目，再点第二个目录；它的回包 data 为空 ⇒ 出提示文案
+		events.publish({event: 'mpdMessage', data: BROWSE_ROOT});
+		await tick();
+		sent.length = 0;
+		browseBox.querySelectorAll('.ui6-browse-dir')[1].querySelector('.ui6-browse-dir-name').click();
+		await tick();
+		events.publish({event: 'mpdMessage', data: {type: 'browse', data: []}});
+		await tick();
+		step('browse-empty-folder-shows-hint-text',
+			!!browseBox.querySelector('.ui6-browse-empty') &&
+			browseBox.querySelector('.ui6-browse-empty').textContent === i18nT('browse.empty') &&
+			sent.indexOf('MPD_API_GET_BROWSE,0,Beyond') >= 0,
+			'empty=' + (browseBox.querySelector('.ui6-browse-empty') ? JSON.stringify(browseBox.querySelector('.ui6-browse-empty').textContent) : 'none') +
+			' sent=' + JSON.stringify(sent));
+
+		/* ---- B3 服务端搜索 ---- */
+		function typeSearch(value) {
+			var input = searchBox.querySelector('.ui6-ls-input');
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+		}
+		sent.length = 0;
+		searchBox.querySelector('.ui6-ls-submit').click();
+		await tick();
+		step('search-empty-term-sends-no-command',
+			sent.join('|').indexOf('MPD_API_SEARCH') < 0,
+			'sent=' + JSON.stringify(sent));
+		step('search-empty-term-keeps-hint-and-no-result-list',
+			!!searchBox.querySelector('.ui6-ls-hint') &&
+			searchBox.querySelectorAll('.ui6-ls-row').length === 0,
+			'hint=' + !!searchBox.querySelector('.ui6-ls-hint'));
+
+		typeSearch('cowboy');
+		await tick();
+		sent.length = 0;
+		searchBox.querySelector('.ui6-ls-submit').click();
+		await tick();
+		step('search-submit-sends-server-search-command-with-term',
+			sent.indexOf('MPD_API_SEARCH,cowboy') >= 0,
+			'sent=' + JSON.stringify(sent));
+		// 回车提交：输入先进 state（一次 tick），再在输入框上发原生 keydown（冒泡到 document）⇒ 同一条命令
+		typeSearch('beyond');
+		await tick();
+		sent.length = 0;
+		searchBox.querySelector('.ui6-ls-input').dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+		await tick();
+		step('search-enter-key-sends-command-too',
+			sent.indexOf('MPD_API_SEARCH,beyond') >= 0,
+			'sent=' + JSON.stringify(sent));
+		// 输入框之外的回车不许发命令
+		sent.length = 0;
+		w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+		await tick();
+		step('search-enter-outside-input-sends-nothing',
+			sent.join('|').indexOf('MPD_API_SEARCH') < 0,
+			'sent=' + JSON.stringify(sent));
+
+		sent.length = 0;
+		typeSearch('cowboy');
+		await tick();
+		searchBox.querySelector('.ui6-ls-submit').click();
+		await tick();
+		events.publish({event: 'mpdMessage', data: {type: 'search', data: [
+			{type: 'song', uri: 'Jay/Fantasy/01 cowboy.mp3', duration: 250, title: 'Cowboy Busy', artist: 'Jay', album: 'Fantasy'},
+			{type: 'song', uri: 'Beyond/01 sea.mp3', duration: 323, title: 'Sea Sky', artist: 'Beyond', album: 'Sea'},
+			{type: 'wrap'}
+		]}});
+		await tick();
+		var lsRows = searchBox.querySelectorAll('.ui6-ls-row');
+		step('search-results-render-title-artist-album-from-server-fields',
+			lsRows.length === 2 &&
+			lsRows[0].querySelector('.ui6-ls-title').textContent === 'Cowboy Busy' &&
+			lsRows[0].querySelector('.ui6-ls-artist').textContent === 'Jay' &&
+			lsRows[0].querySelector('.ui6-ls-album').textContent === 'Fantasy' &&
+			lsRows[1].querySelector('.ui6-ls-dur').textContent === '5:23',
+			'rows=' + lsRows.length + ' t0=' + (lsRows[0] ? JSON.stringify(lsRows[0].querySelector('.ui6-ls-title').textContent) : '-'));
+		step('search-wrap-serves-cap-hint',
+			!!searchBox.querySelector('.ui6-ls-more') &&
+			searchBox.querySelector('.ui6-ls-more').textContent === i18nT('search.more'),
+			'more=' + (searchBox.querySelector('.ui6-ls-more') ? JSON.stringify(searchBox.querySelector('.ui6-ls-more').textContent) : 'none'));
+		step('search-results-gone-hint-not-shown-when-rows-exist',
+			!searchBox.querySelector('.ui6-ls-empty') && !searchBox.querySelector('.ui6-ls-hint'),
+			'empty=' + !!searchBox.querySelector('.ui6-ls-empty') + ' hint=' + !!searchBox.querySelector('.ui6-ls-hint'));
+
+		var enq2 = [];
+		var enq2Sub = {event: ['playerEnqueue'], subscriber: {receive: function (e) { enq2.push(e.data); }}};
+		events.subscribe(enq2Sub);
+		lsRows[0].querySelector('.ui6-ls-play').click();
+		await tick();
+		step('search-row-play-enqueues-and-plays',
+			enq2.length === 1 && enq2[0].action === 'ADDPLAY' &&
+			enq2[0].tracks[0].url === 'Jay/Fantasy/01 cowboy.mp3' &&
+			enq2[0].tracks[0].artist === 'Jay' && enq2[0].tracks[0].album === 'Fantasy',
+			JSON.stringify(enq2));
+		enq2.length = 0;
+		lsRows[0].querySelector('.ui6-ls-enq').click();
+		await tick();
+		step('search-row-enqueue-adds-only',
+			enq2.length === 1 && enq2[0].action === 'ADD' &&
+			enq2[0].tracks[0].source === 'local',
+			JSON.stringify(enq2));
+		events.unsubscribe(enq2Sub);
+
+		// 空结果 ⇒ 提示文案（带查询词）
+		typeSearch('nomatch');
+		await tick();
+		searchBox.querySelector('.ui6-ls-submit').click();
+		await tick();
+		sent.length = 0;
+		events.publish({event: 'mpdMessage', data: {type: 'search', data: []}});
+		await tick();
+		step('search-empty-results-show-prompt-with-term',
+			!!searchBox.querySelector('.ui6-ls-empty') &&
+			searchBox.querySelector('.ui6-ls-empty').textContent === i18nT('search.noResults', {term: 'nomatch'}) &&
+			searchBox.querySelectorAll('.ui6-ls-row').length === 0,
+			'empty=' + (searchBox.querySelector('.ui6-ls-empty') ? JSON.stringify(searchBox.querySelector('.ui6-ls-empty').textContent) : 'none'));
+
+		// 服务端出错回包（type=error，取证 src/mpd_client.c:1855 / :675）⇒ 可见提示，不静默
+		typeSearch('boom');
+		await tick();
+		searchBox.querySelector('.ui6-ls-submit').click();
+		await tick();
+		events.publish({event: 'mpdMessage', data: {type: 'error', data: 'mpd_search_commit failed'}});
+		await tick();
+		step('search-server-error-shown-as-visible-line',
+			!!searchBox.querySelector('.ui6-ls-error') &&
+			searchBox.querySelector('.ui6-ls-error').textContent === 'mpd_search_commit failed',
+			'err=' + (searchBox.querySelector('.ui6-ls-error') ? JSON.stringify(searchBox.querySelector('.ui6-ls-error').textContent) : 'none'));
+
+		searchBox.querySelector('.ui6-ls-clear').click();
+		await tick();
+		step('search-clear-resets-to-hint',
+			!!searchBox.querySelector('.ui6-ls-hint') && !searchBox.querySelector('.ui6-ls-error') &&
+			searchBox.querySelector('.ui6-ls-input').value === '',
+			'hint=' + !!searchBox.querySelector('.ui6-ls-hint') +
+			' val=' + JSON.stringify(searchBox.querySelector('.ui6-ls-input').value));
+
+		/* ---- 4e) B2/B3 闸门锁：新代码零 fetch + wsProtocol 名字 + i18n 成对 ---- */
+		var browseSrc = fs.readFileSync(path.join(JSX_DIR, 'libbrowse.js'), 'utf8');
+		var searchSrc = fs.readFileSync(path.join(JSX_DIR, 'libsearch.js'), 'utf8');
+		var appSrc = fs.readFileSync(path.join(JSX_DIR, 'app.js'), 'utf8');
+		var fetchBrowse = (browseSrc.match(/fetch\(/g) || []).length;
+		var fetchSearch = (searchSrc.match(/fetch\(/g) || []).length;
+		var fetchApp = (appSrc.match(/fetch\(/g) || []).length;
+		step('b23-new-files-have-zero-fetch-call-sites',
+			fetchBrowse === 0 && fetchSearch === 0,
+			'browse=' + fetchBrowse + ' search=' + fetchSearch);
+		step('app-js-fetch-call-sites-unchanged-zero', fetchApp === 0, 'fetch=' + fetchApp);
+		step('b23-new-files-send-commands-only-via-mpdws-wrapper',
+			/sendCommand\(EVENTS\.MPD_API_GET_BROWSE \+ ',0,' \+ p\)/.test(browseSrc) &&
+			/sendCommand\(EVENTS\.MPD_API_SEARCH \+ ',' \+ term\)/.test(searchSrc) &&
+			/import \{sendCommand\} from '\.\.\/mpdws'/.test(browseSrc) &&
+			/import \{sendCommand\} from '\.\.\/mpdws'/.test(searchSrc),
+			'browseSend=' + /sendCommand/.test(browseSrc) + ' searchSend=' + /sendCommand/.test(searchSrc));
+		var protoSrc23 = fs.readFileSync(path.join(SRC_JS, 'wsProtocol.js'), 'utf8');
+		var NAMES23 = ['MPD_API_GET_BROWSE', 'MPD_API_SEARCH', 'BROWSE', 'SEARCH', 'SONG', 'DIRECTORY', 'WRAP'];
+		var nameMissing = [];
+		for (var n23 = 0; n23 < NAMES23.length; n23++) {
+			var key23 = NAMES23[n23];
+			var want23 = key23 + ': \'' + key23 + '\'';
+			if (key23 === 'BROWSE') want23 = 'BROWSE: \'browse\'';
+			if (key23 === 'SEARCH') want23 = 'SEARCH: \'search\'';
+			if (key23 === 'SONG') want23 = 'SONG: \'song\'';
+			if (key23 === 'DIRECTORY') want23 = 'DIRECTORY: \'directory\'';
+			if (key23 === 'WRAP') want23 = 'WRAP: \'wrap\'';
+			if (protoSrc23.indexOf(want23) < 0) nameMissing.push(key23);
+		}
+		step('wsprotocol-has-b23-command-and-type-names-byte-exact',
+			nameMissing.length === 0, 'missing=' + JSON.stringify(nameMissing));
+
+		function i18nBlockOf(name) {
+			var i18nSrc = fs.readFileSync(path.join(SRC_JS, 'i18n.js'), 'utf8');
+			var a = i18nSrc.indexOf('const ' + name + ' = {');
+			if (a < 0) return null;
+			var b = i18nSrc.indexOf('\n};', a);
+			if (b < 0) return null;
+			return i18nSrc.slice(a, b);
+		}
+		var KEYS23 = ['nav.browse', 'nav.libsearch', 'panel.browseTitle', 'panel.libSearchTitle',
+			'browse.up', 'browse.root', 'browse.count', 'browse.loading', 'browse.empty', 'browse.more',
+			'browse.directory', 'browse.playlist', 'search.placeholder', 'search.submit', 'search.clear',
+			'search.searching', 'search.noResults', 'search.more', 'search.hint', 'search.play'];
+		var en23 = i18nBlockOf('en') || '';
+		var zh23 = i18nBlockOf('zhCN') || '';
+		var pairMissing = [];
+		for (var k23 = 0; k23 < KEYS23.length; k23++) {
+			var q23 = '\'' + KEYS23[k23] + '\':';
+			if (en23.indexOf(q23) < 0 || zh23.indexOf(q23) < 0) pairMissing.push(KEYS23[k23]);
+		}
+		step('b23-i18n-keys-paired-in-both-en-and-zh',
+			pairMissing.length === 0 && KEYS23.length === 20,
+			'missing=' + JSON.stringify(pairMissing));
+		step('b23-views-are-in-navigation-and-render-branches',
+			/const NAV_ITEMS = \[[^\]]*'browse'[^\]]*'libsearch'[^\]]*\]/.test(appSrc) &&
+			/view === 'browse'/.test(appSrc) && /view === 'libsearch'/.test(appSrc) &&
+			/ui6-browse-card/.test(appSrc) && /ui6-libsearch-card/.test(appSrc),
+			'nav=' + /'browse'/.test(appSrc) + ' view=' + /view === 'browse'/.test(appSrc));
 
 		/* ---- 5) 原型恢复 ---- */
 		Object.keys(protoWrap).forEach(function (lab) {

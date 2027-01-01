@@ -9,6 +9,9 @@ import PlaylistManager from './playlist'
 import PlayerQueue from './queue'
 import NowPlaying from './nowplaying'
 import ArtistList from './browser'
+// B2 曲库浏览 / B3 服务端搜索（2027-01-01）：两张主列卡片，各自一个文件
+import LibraryBrowse from './libbrowse'
+import LibrarySearch from './libsearch'
 import {ImageViewer} from './common'
 import Settings from './settings'
 import Sources from './sources'
@@ -43,7 +46,10 @@ const MPD_PORT = 6600;
 const JUKEBOX_PORT_FALLBACK = 8600;
 
 // 导航条目（参考面板 1 左列导航列表；方案E 增加独立的「搜索」视图）
-const NAV_ITEMS = ['search', 'online', 'local', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
+// B2/B3（2027-01-01）：'browse' 曲库浏览（服务端 MPD_API_GET_BROWSE）、
+// 'libsearch' 服务端搜索（服务端 MPD_API_SEARCH）——两条插在 'local' 之后，
+// 前 8 条相对顺序逐字不动（layout.test.js 的基线断言）。
+const NAV_ITEMS = ['search', 'online', 'local', 'browse', 'libsearch', 'playlists', 'charts', 'artists', 'queue', 'favorites'];
 
 export default class App extends Component {
 
@@ -190,6 +196,18 @@ export default class App extends Component {
 			extra = <div className="ui6-card ui6-main-card ui6-lib-card" data-ui6-view="lib">
 				<div className="ui6-card-head">{t('panel.libTitle')}</div>
 				{artistList}
+			</div>;
+		} else if (view === 'browse') {
+			// B2 曲库浏览：进入即发 MPD_API_GET_BROWSE,0,/（取证见 libbrowse.js 文件头）
+			extra = <div className="ui6-card ui6-main-card ui6-browse-card" data-ui6-view="browse">
+				<div className="ui6-card-head">{t('panel.browseTitle')}</div>
+				<LibraryBrowse subsonic={this.state.subsonic} events={this.events} iconSize="20" />
+			</div>;
+		} else if (view === 'libsearch') {
+			// B3 服务端搜索：只在提交时发 MPD_API_SEARCH（空查询不发命令）
+			extra = <div className="ui6-card ui6-main-card ui6-libsearch-card" data-ui6-view="libsearch">
+				<div className="ui6-card-head">{t('panel.libSearchTitle')}</div>
+				<LibrarySearch subsonic={this.state.subsonic} events={this.events} iconSize="20" />
 			</div>;
 		} else if (view === 'playlists') {
 			extra = <div className="ui6-card ui6-main-card ui6-playlists-card" data-ui6-view="playlists">

@@ -518,6 +518,27 @@ const en = {
 	'settings.cfSetting': 'Setting {ms}...',
 	'settings.cfUnknown': 'unknown (server has not reported it yet)',
 	'settings.crossfadeHint': 'Presets send milliseconds; the server reports the crossfade in seconds.',
+	/* B2 library browse + B3 server search (2027-01-01); paired key-by-key with the zhCN block below */
+	'nav.browse': 'Library browse',
+	'nav.libsearch': 'Library search',
+	'panel.browseTitle': 'Library browse',
+	'panel.libSearchTitle': 'Library search (server side)',
+	'browse.up': 'Up one level',
+	'browse.root': 'Music library (root)',
+	'browse.count': '{dirs} folder(s) · {songs} song(s)',
+	'browse.loading': 'Loading this folder...',
+	'browse.empty': 'This folder has no songs or folders.',
+	'browse.more': '{count} more item(s) on the server - open the next page.',
+	'browse.directory': 'Folder',
+	'browse.playlist': 'Stored playlist',
+	'search.placeholder': 'Type a song / artist / album word',
+	'search.submit': 'Search library',
+	'search.clear': 'Clear',
+	'search.searching': 'Searching the server library...',
+	'search.noResults': 'No song matches "{term}".',
+	'search.more': 'Showing the first 300 matches only.',
+	'search.hint': 'Search runs on the jukebox server (whole MPD library).',
+	'search.play': 'Play now'
 };
 
 const zhCN = {
@@ -1024,6 +1045,27 @@ const zhCN = {
 	'settings.cfSetting': '正在设为 {ms}…',
 	'settings.cfUnknown': '未知（服务端还没回报）',
 	'settings.crossfadeHint': '预设按钮按毫秒发送；服务端回报的交叉淡变值是秒。',
+	/* B2 曲库浏览 + B3 服务端搜索（2027-01-01）；与上面 en 块逐键成对，缺一边就红 */
+	'nav.browse': '曲库浏览',
+	'nav.libsearch': '曲库搜索',
+	'panel.browseTitle': '曲库浏览',
+	'panel.libSearchTitle': '曲库搜索（服务端）',
+	'browse.up': '返回上级',
+	'browse.root': '曲库根目录',
+	'browse.count': '{dirs} 个文件夹 · {songs} 首歌',
+	'browse.loading': '正在读取这个目录…',
+	'browse.empty': '这个目录里没有歌曲也没有子目录。',
+	'browse.more': '服务端还有 {count} 条未显示（翻页继续）。',
+	'browse.directory': '文件夹',
+	'browse.playlist': '已存歌单',
+	'search.placeholder': '输入歌名 / 歌手 / 专辑的关键词',
+	'search.submit': '搜索曲库',
+	'search.clear': '清空',
+	'search.searching': '正在服务端曲库里搜索…',
+	'search.noResults': '没有匹配「{term}」的歌曲。',
+	'search.more': '只显示前 300 条匹配。',
+	'search.hint': '搜索在点歌台服务端执行（整个 MPD 曲库）。',
+	'search.play': '立即播放'
 };
 
 const dictionaries = { 'en': en, 'zh-CN': zhCN };

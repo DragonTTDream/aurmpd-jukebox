@@ -2780,3 +2780,164 @@ body {
 		height: 30px;
 	}
 }
+
+/* ---------------- B2 library browse card (2027-01-01, frontend only) ----------------
+ * Row grid mirrors .ui6-q-row so the middle column keeps one column rhythm.
+ * Directory/playlist rows share the row box; only the label cell differs. */
+.ui6-browse-bar,
+.ui6-ls-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	font-size: 13px;
+	color: #9aa4ae;
+}
+.ui6-browse-path {
+	min-width: 0;
+	flex: 1 1 auto;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: #e8ecf0;
+}
+.ui6-browse-count {
+	flex: 0 0 auto;
+	font-size: 12px;
+}
+.ui6-browse-list,
+.ui6-ls-list {
+	max-height: 420px;
+	overflow: auto;
+}
+.ui6-browse-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 120px 190px;
+	gap: 8px;
+	align-items: center;
+	padding: 6px 8px;
+	font-size: 13px;
+	border-bottom: 1px solid rgba(47, 54, 64, .8);
+}
+.ui6-browse-dir .ui6-browse-kind,
+.ui6-browse-pl .ui6-browse-kind {
+	font-size: 12px;
+	color: #9aa4ae;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-browse-dir-name,
+.ui6-browse-pl-name {
+	min-width: 0;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	background: none;
+	border: 0;
+	padding: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.ui6-browse-dir-name:hover .ui6-browse-dir-text {
+	text-decoration: underline;
+}
+.ui6-browse-dir-text,
+.ui6-browse-pl-name,
+.ui6-browse-title {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-browse-dur {
+	font-size: 12px;
+	color: #9aa4ae;
+	white-space: nowrap;
+}
+.ui6-browse-ops,
+.ui6-ls-ops {
+	display: flex;
+	gap: 6px;
+	justify-content: flex-end;
+}
+.ui6-browse-empty,
+.ui6-browse-loading,
+.ui6-browse-more,
+.ui6-browse-error,
+.ui6-ls-empty,
+.ui6-ls-loading,
+.ui6-ls-more,
+.ui6-ls-hint,
+.ui6-ls-error {
+	padding: 8px;
+	font-size: 13px;
+	color: #9aa4ae;
+}
+.ui6-browse-error,
+.ui6-ls-error {
+	color: #e8845c;
+}
+.ui6-browse-up[disabled],
+.ui6-browse-up:disabled {
+	opacity: .45;
+	cursor: default;
+}
+
+/* B3 server search: input + 3 result columns (title / artist / album) + duration + actions */
+.ui6-ls-input {
+	flex: 1 1 220px;
+	min-width: 0;
+	height: 32px;
+	padding: 4px 8px;
+	font-size: 13px;
+}
+.ui6-ls-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 70px 190px;
+	gap: 8px;
+	align-items: center;
+	padding: 6px 8px;
+	font-size: 13px;
+	border-bottom: 1px solid rgba(47, 54, 64, .8);
+}
+.ui6-ls-title,
+.ui6-ls-artist,
+.ui6-ls-album {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.ui6-ls-artist,
+.ui6-ls-album,
+.ui6-ls-dur {
+	color: #9aa4ae;
+	font-size: 12px;
+}
+@media (max-width: 767px) {
+	.ui6-browse-row {
+		grid-template-columns: minmax(0, 1fr) 70px;
+	}
+	.ui6-browse-row .ui6-browse-kind {
+		display: none;
+	}
+	.ui6-browse-ops {
+		grid-column: 1 / -1;
+		justify-content: flex-start;
+	}
+	.ui6-ls-row {
+		grid-template-columns: minmax(0, 1fr) 60px;
+	}
+	.ui6-ls-artist,
+	.ui6-ls-album {
+		display: none;
+	}
+	.ui6-ls-ops {
+		grid-column: 1 / -1;
+		justify-content: flex-start;
+	}
+}
