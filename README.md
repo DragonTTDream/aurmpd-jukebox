@@ -45,17 +45,24 @@
 
 ## 下载
 
-以下发布包为**1.0.4 精简版**（`v1.0-lite` 分支，原 1.0 最终版，保留不删除）：
+### 2.0.0（当前版本）
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64** | `jukebox-1.0.4-win64.zip` | 解压即用，自带 mpd 与托盘启动器 |
-| **Linux x86_64** | `jukebox-1.0.4-linux-x86_64.tar.gz` | 需自行安装并运行 mpd |
-| 只换前端（1.0.3 起） | `aurmpd-frontend-update.zip` | 只含 `htdocs/`：覆盖到程序目录即生效，不必重启 |
+| **Windows x64** | `jukebox-2.0.0-win64.zip` | **推荐**：解压即用，自带 mpd 0.23.9 与托盘启动器（GUI 启动，无 cmd 窗口） |
+| **Linux x86_64** | `jukebox-2.0.0-linux-x86_64.tar.gz` | 需自行安装并运行 mpd（及 `libmpdclient2`） |
+| 只换前端 | `aurmpd-frontend-update.zip` | 只含 2.0.0 的 `htdocs/`：覆盖到程序目录即生效，不必重启 |
+
+### 1.0.4 精简版（保留，不删除）
+
+原 1.0 最终版（分支 `v1.0-lite` / tag `v1.0.4`）的发布包继续可用：
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `jukebox-1.0.4-win64.zip` | 1.0 精简版，解压即用 |
+| Linux x86_64 | `jukebox-1.0.4-linux-x86_64.tar.gz` | 1.0 精简版，需自行运行 mpd |
 
 发布页：<https://github.com/DragonTTDream/aurmpd-jukebox/releases>
-
-**2.0.0** 源码位于 `main` 分支（tag `v2.0.0`）；目前从源码构建（后端 + 前端命令见下文「从源码构建」，Linux 编译 `aurmpd`，Windows 交叉编译 `aurmpd.exe`/`winaurmpd.exe`，前端产物在 `build/htdocs`）。
 
 ## 功能
 
