@@ -518,21 +518,20 @@ export class PlaybackBar extends Component {
 		var title = playing != null ? String(playing.title || playing.url || '') : t('player.nothingPlaying');
 		var artist = playing != null ? String(playing.artist || '') : '';
 		var cover = null;
-		/* Mini cover of the bottom bar. No cover art and a current track => the same
+		/* Mini cover of the bottom bar. No cover art (or no current track) => the same
 		 * CSS vinyl record as the now-playing card, at the size of this box
-		 * (.ui6-pb-cover is 44x44, default.css:1799-1803; the CoverArt branch above
-		 * asks for 48). spin follows the play state, stateCode == 2 is play.
-		 * With no current track the old music-note placeholder stays untouched. */
+		 * (.ui6-pb-cover is 44x44; CoverArt asks for 48). It is STATIC when nothing
+		 * is playing (spin=false); with a track spin follows stateCode == 2. */
 		var vinyl = null;
 		if (playing != null && playing.coverArt && this.props.subsonic) {
 			cover = <CoverArt subsonic={this.props.subsonic} id={playing.coverArt} size={48} events={this.props.events} />;
-		} else if (playing != null) {
-			vinyl = <VinylCover size={44} spin={stateCode == 2} />;
+		} else {
+			vinyl = <VinylCover size={44} spin={playing != null && stateCode == 2} />;
 		}
 		return (
 			<div className="ui6-playbar" data-ui6="playbar" data-state={stateCode} data-queue={this.state.queueLen}>
 				<div className="ui6-pb-cover" data-has-track={playing != null ? "1" : "0"}>
-					{cover != null ? cover : (vinyl != null ? vinyl : <span className="ui6-pb-cover-ph"><i className="music icon"></i></span>)}
+					{cover != null ? cover : vinyl}
 				</div>
 				<div className="ui6-pb-meta" data-has-track={playing != null ? "1" : "0"}>
 					<span className="ui6-pb-title">{title}</span>

@@ -974,30 +974,49 @@ body {
 	border-radius: 6px;
 	overflow: hidden;
 	position: relative;
-	/* centering for the CSS vinyl record (VinylCover). The three responsive overrides
-	 * of this box - .ui6-side .ui6-np-cover (width 100% / height 236px, below) and
-	 * .ui6-np-cover (132px at max-width 767px, below) - only change width/height, so
-	 * the disc stays a centered square in all three: it is sized by --ui6-vinyl-size
-	 * and capped by max-width/max-height 100% of this box. */
+	/* centering for the CSS vinyl record (VinylCover). The responsive overrides only
+	 * change width/height so the disc stays a centered square. */
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	/* 8px above the record so the state/source/quality badges (.ui6-np-cover-tags,
-	 * absolute top:6px) do not sit on the rim of the vinyl: the disc is centered in
-	 * the content box, so padding-top pushes it down by half of this value. */
-	padding-top: 8px;
+	padding: 0;
 }
+/* status/source/quality badges now live in .ui6-np-info (full card width), not over
+ * the cover box: on mobile 3 badges could not fit inside the old 132px box and the
+ * wrapped labels looked garbled. */
 .ui6-np-cover-tags {
-	position: absolute;
-	left: 6px;
-	top: 6px;
-	right: 6px;
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	gap: 4px;
-	/* above the record: .ui6-vinyl is z-index:0 (its own stacking context), the
-	 * badges must stay clickable/readable over it, so they need a higher z-index */
-	z-index: 5;
+	width: 100%;
+}
+.ui6-np-cover-tags .ui6-badge,
+.ui6-np-cover-tags .ui6-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+.ui6-np-cover-tags .ui6-state {
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: #2f3640;
+	color: #9aa4ae;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.ui6-np-cover-tags .ui6-state.playing {
+	color: #7fd07f;
+}
+.ui6-np-cover-tags .ui6-state.paused {
+	color: #f0c36c;
+}
+.ui6-np-cover-tags .icon {
+	margin: 0;
+	width: auto;
+	height: auto;
+	line-height: 1;
+	font-size: 12px;
 }
 .ui6-np-line {
 	position: relative;
@@ -1033,8 +1052,8 @@ body {
  * this sheet as .ui6-vinyl-fig. Only the disc rotates: 20s linear infinite while
  * playing (the NetEase record spin), paused/stopped freezes in place. No tonearm.
  * Size comes from --ui6-vinyl-size (vinyl.js inline style: 220px now-playing,
- * 44px playbar). In the now-playing cover box the badges row sits ABOVE the disc,
- * so the box switches to a column flex when data-cover="0". */
+ * 44px playbar). The status/source/quality badges live in the info column below,
+ * so the cover box only holds the disc (or cover art). */
 .ui6-vinyl {
 	position: relative;
 	z-index: 0;
@@ -1060,25 +1079,10 @@ body {
 .ui6-vinyl[data-spin="0"] .ui6-vinyl-fig {
 	animation-play-state: paused;
 }
-/* now-playing cover box with the default record: text above, disc below */
+/* now-playing cover box with the default/static record: just the disc on the card */
 .ui6-np-cover[data-cover="0"] {
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	padding-top: 6px;
-}
-.ui6-np-cover[data-cover="0"] .ui6-np-cover-tags {
-	position: static;
-	order: 0;
-	flex: 0 0 auto;
-	width: 100%;
-	justify-content: flex-start;
-}
-.ui6-np-cover[data-cover="0"] .ui6-vinyl {
-	order: 1;
-	width: 170px;
-	height: 170px;
+	background: transparent;
+	padding: 0;
 }
 @media screen and (prefers-reduced-motion: reduce) {
 	.ui6-vinyl-fig {
@@ -2260,21 +2264,30 @@ body {
 		background: rgba(0, 0, 0, .45);
 		z-index: 42;
 	}
+	/* 2.0: mobile now-playing card — stacked layout, square cover/vinyl sized from the
+	 * viewport (was a fixed 132px box that could not fit the three badges and left an
+	 * 84px disc). The badges now sit in the info column below; the disc is centered. */
 	.ui6-np-body {
 		flex-direction: column;
+		gap: 10px;
 	}
 	.ui6-np-cover {
-		flex: 0 0 132px;
-		width: 132px;
-		height: 132px;
+		flex: 0 0 auto;
+		width: min(220px, 64vw);
+		height: auto;
+		aspect-ratio: 1 / 1;
+		margin: 0 auto;
+		padding: 0;
 	}
 	.ui6-np-cover[data-cover="0"] {
-		gap: 2px;
-		padding-top: 2px;
+		background: transparent;
 	}
 	.ui6-np-cover[data-cover="0"] .ui6-vinyl {
-		width: 84px;
-		height: 84px;
+		width: var(--ui6-vinyl-size, 220px);
+		height: var(--ui6-vinyl-size, 220px);
+	}
+	.ui6-np-cover-tags {
+		justify-content: flex-start;
 	}
 	.ui6-np-title {
 		font-size: 16px;

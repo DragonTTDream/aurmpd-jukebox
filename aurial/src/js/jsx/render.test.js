@@ -1147,10 +1147,14 @@ function main() {
 		await tick(); await tick();
 		vEvents.publish({event: 'mpdstatus', data: {state: 2, currentsongid: 7, elapsedTime: 1, totalTime: 0, volume: 50, queueLength: 0}});
 		await tick();
-		step('vinyl-no-current-track-box-stays-empty',
-			!vinylBox.querySelector('.ui6-vinyl') && !!vinylBox.querySelector('.ui6-np-cover') &&
-			vinylBox.querySelector('.ui6-np-cover').getAttribute('data-cover') === '0',
-			'record=' + !!vinylBox.querySelector('.ui6-vinyl'));
+		var idleRec = vinylBox.querySelector('.ui6-vinyl');
+		step('vinyl-no-current-track-shows-static-record-no-badge-text',
+			!!idleRec && idleRec.getAttribute('data-spin') === '0' &&
+			idleRec.getAttribute('data-size') === '220' &&
+			vinylBox.querySelector('.ui6-np-cover').getAttribute('data-cover') === '0' &&
+			!vinylBox.querySelector('.ui6-np-cover-tags'),
+			'record=' + !!idleRec + ' spin=' + (idleRec && idleRec.getAttribute('data-spin')) +
+			' tags=' + !!vinylBox.querySelector('.ui6-np-cover-tags'));
 
 		/* bottom bar (shared bus, PlaybackBar mounted at the top of this file):
 		 * the old .ui6-pb-cover-ph placeholder becomes the same record at 44px
@@ -1180,10 +1184,13 @@ function main() {
 
 		events.publish({event: 'songchange', data: null});
 		await tick();
-		step('vinyl-playbar-no-track-placeholder-back',
-			!!pbBox && !pbBox.querySelector('.ui6-vinyl') && !!pbBox.querySelector('.ui6-pb-cover-ph') &&
+		var pbIdle = pbBox ? pbBox.querySelector('.ui6-vinyl') : null;
+		step('vinyl-playbar-no-track-shows-static-record-44',
+			!!pbIdle && pbIdle.getAttribute('data-spin') === '0' &&
+			pbIdle.getAttribute('data-size') === '44' &&
+			!pbBox.querySelector('.ui6-pb-cover-ph') &&
 			pbBox.getAttribute('data-has-track') === '0',
-			'ph=' + (pbBox && !!pbBox.querySelector('.ui6-pb-cover-ph')) +
+			'record=' + !!pbIdle + ' spin=' + (pbIdle && pbIdle.getAttribute('data-spin')) +
 			' track=' + (pbBox && pbBox.getAttribute('data-has-track')));
 
 		/* fetch call sites of the touched files, byte-counted like the sources.test.js
@@ -1236,26 +1243,37 @@ function main() {
 		 * the badge row must not sit on the rim of the disc (three rules) ---- */
 		step('vinyl-css-cover-box-has-own-stacking-context',
 			/\.ui6-vinyl\s*\{[^}]*z-index:\s*0/.test(cssSrc), 'no z-index:0 on .ui6-vinyl');
-		step('vinyl-css-cover-tags-z-index-above-record',
-			/\.ui6-np-cover-tags\s*\{[^}]*z-index:\s*5/.test(cssSrc), 'no z-index:5 on .ui6-np-cover-tags');
-		step('vinyl-css-cover-box-padding-top-8px',
-			/\.ui6-np-cover\s*\{[^}]*padding-top:\s*8px/.test(cssSrc), 'no padding-top on .ui6-np-cover');
+		var tagsRule = cssSrc.match(/\.ui6-np-cover-tags\s*\{[^}]*\}/);
+		step('vinyl-css-cover-tags-moved-out-of-cover-box',
+			!!tagsRule && !/position:\s*absolute/.test(tagsRule[0]) &&
+			/width:\s*100%/.test(tagsRule[0]),
+			tagsRule ? tagsRule[0].replace(/\s+/g, ' ').slice(0, 90) : 'no rule');
+		step('vinyl-css-cover-box-has-no-tag-padding',
+			/\.ui6-np-cover\s*\{[^}]*padding:\s*0/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\{[^}]*background:\s*transparent/.test(cssSrc),
+			'padding/background');
 
 		/* ---- 4h) 2.0.0: no tonearm at all; badges above, disc below ---- */
 		step('vinyl-css-no-tonearm-rules-left',
 			!/\.ui6-vinyl-arm/.test(cssSrc) && !/ui6-vinyl-arm/.test(vinylSrc) &&
 			!/ui6-vinyl-progress/.test(cssSrc),
 			'armInCss=' + /\.ui6-vinyl-arm/.test(cssSrc) + ' armInJs=' + /ui6-vinyl-arm/.test(vinylSrc));
-		step('vinyl-css-cover-vinyl-is-column-text-above-disc',
-			/\.ui6-np-cover\[data-cover="0"\]\s*\{[^}]*flex-direction:\s*column/.test(cssSrc) &&
-			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-np-cover-tags\s*\{[^}]*position:\s*static/.test(cssSrc) &&
-			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*width:\s*170px/.test(cssSrc) &&
-			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*height:\s*170px/.test(cssSrc),
-			'column/static/170px');
-		step('vinyl-css-mobile-vinyl-shrinks-to-84px',
-			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*width:\s*84px/.test(cssSrc) &&
-			/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-vinyl\s*\{[^}]*height:\s*84px/.test(cssSrc),
-			'mobile 84px');
+		step('vinyl-css-cover-box-only-holds-disc-clean-background',
+			!/\.ui6-np-cover\[data-cover="0"\]\s*\{[^}]*flex-direction:\s*column/.test(cssSrc) &&
+			!/\.ui6-np-cover\[data-cover="0"\]\s*\.ui6-np-cover-tags/.test(cssSrc) &&
+			/\.ui6-np-cover\[data-cover="0"\]\s*\{[^}]*background:\s*transparent/.test(cssSrc),
+			'cover box still has old column/tags rules');
+		var npSrcForIcons = fs.readFileSync(NOWPLAYING_PATH, 'utf8');
+		step('nowplaying-source-icon-glyph-exists-and-state-pill-styled',
+			/hdd outline icon/.test(npSrcForIcons) && !/\bhdd icon\b/.test(npSrcForIcons) &&
+			/\.ui6-np-cover-tags \.ui6-state\s*\{/.test(cssSrc) &&
+			/\.ui6-np-cover-tags \.icon\s*\{/.test(cssSrc),
+			'hdd=' + /hdd outline icon/.test(npSrcForIcons) + ' state=' + /\.ui6-state\s*\{/.test(cssSrc));
+		step('vinyl-css-mobile-cover-follows-viewport',
+			/\.ui6-np-cover\s*\{[^}]*width:\s*min\(220px,\s*64vw\)/.test(cssSrc) &&
+			/\.ui6-np-cover\s*\{[^}]*aspect-ratio:\s*1\s*\/\s*1/.test(cssSrc) &&
+			!/width:\s*84px/.test(cssSrc) && /!\.ui6-np-cover-tags/.test(cssSrc) === false,
+			'mobile cover not viewport-sized');
 		/* 2.0.0: the shipped community image exists in src/css and its hash is in the record */
 		var vinylAssetPath = path.join(AURIAL, 'css', 'vinyl-record.svg');
 		var vinylAsset = fs.existsSync(vinylAssetPath) ? fs.readFileSync(vinylAssetPath) : null;
@@ -1300,7 +1318,7 @@ function main() {
 		step('vinyl-progress-kept-as-data-attribute-not-css-var',
 			progAttr !== null && Number(progAttr) >= 0 && Number(progAttr) <= 100 &&
 			rec1.style.getPropertyValue('--ui6-vinyl-progress') === '' &&
-			/vinyl = <VinylCover size=\{220\} spin=\{stateCode == 2\} progress=\{Math\.round\(percent\)\}/
+			/vinyl = <VinylCover size=\{220\} spin=\{haveTrack && stateCode == 2\} progress=\{haveTrack \? Math\.round\(percent\) : 0\}/
 				.test(fs.readFileSync(NOWPLAYING_PATH, 'utf8')),
 			'attr=' + progAttr);
 
