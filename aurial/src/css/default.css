@@ -2474,37 +2474,30 @@ body {
 	.ui6-fav-card .ui6-fav-list {
 		min-height: 0;
 	}
-	/* P1：设置页两列（去掉空导航列）：左设置卡限宽 900/表单 880，右列依次 输出 / 音源管理 / 音源明细 */
+	/* 2.0.1：输出与状态、音源管理已并入设置子页，设置卡单列居中不再有右栏 */
 	.ui6-app[data-view="settings"] .ui6-main {
-		grid-template-columns: minmax(0, 1fr) minmax(380px, 460px);
-		max-width: 1440px;
+		grid-template-columns: minmax(0, 1fr);
+		max-width: 1000px;
+		margin-left: auto;
+		margin-right: auto;
 		align-items: start;
 	}
 	.ui6-app[data-view="settings"] .ui6-settings-card {
 		grid-column: 1;
-		grid-row: 1 / span 3;
-		max-width: 900px;
+		grid-row: auto;
+		max-width: 1000px;
 		width: 100%;
+		margin: 0 auto;
 	}
 	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form,
 	.ui6-app[data-view="settings"] .ui6-settings-card form.ui.form {
-		max-width: 880px;
+		max-width: none;
 	}
-	.ui6-app[data-view="settings"] .ui6-output-card {
-		grid-column: 2;
-		grid-row: 1;
-	}
-	.ui6-app[data-view="settings"] .ui6-sources-card {
-		grid-column: 2;
-		grid-row: 2;
-	}
+	.ui6-app[data-view="settings"] .ui6-output-card,
+	.ui6-app[data-view="settings"] .ui6-sources-card,
 	.ui6-app[data-view="settings"] .ui6-manage-card {
-		grid-column: 2;
-		grid-row: 3;
-	}
-	.ui6-app[data-view="settings"] .ui6-manage-card .lx-cards {
-		max-height: none;
-		overflow: visible;
+		grid-column: auto;
+		grid-row: auto;
 	}
 }
 /* P1：1024–1439 中间列较窄，行模板压紧；≥1440 右列 360–480、整页限宽 1760 */
@@ -3671,4 +3664,51 @@ body {
 	.ui6-app[data-view="settings"] .ui6-main > .ui6-output-card { order: 2; }
 	.ui6-app[data-view="settings"] .ui6-main > .ui6-sources-card { order: 3; }
 	.ui6-app[data-view="settings"] .ui6-main > .ui6-manage-card { order: 4; }
+}
+
+/* 2.0.1: 输出与状态 / 音源管理 / 在线导入脚本 embedded inside settings tabs */
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-embed {
+	margin: 0 0 4px;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-output-card,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-manage-card {
+	display: block;
+	width: auto;
+	max-width: none;
+	height: auto;
+	max-height: none;
+	margin: 0 0 16px;
+	padding: 0;
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+	overflow: visible;
+	grid-column: auto;
+	grid-row: auto;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-output-card > .ui6-card-head,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card > .ui6-card-head,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-manage-card > .ui6-card-head {
+	margin-bottom: 10px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid #2f3640;
+	font-size: 15px;
+	font-weight: 600;
+	color: #e8eaed;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card .ui6-src-playsource-label,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card .lx-import-head,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card .lx-count,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-manage-card .lx-count {
+	color: #cfd6de;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-sources-card,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-manage-card {
+	color-scheme: dark;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-manage-card .lx-cards {
+	max-height: none;
+	overflow: visible;
 }

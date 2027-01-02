@@ -1450,19 +1450,19 @@ export default class Sources extends Component {
 			var favBusy = (self.state.kuwoPlayBusy === ('entityfav:' + (item.id == null ? '' : item.id)));
 			return (
 				<span className="ui6-res-act">
-					<button className="ui mini primary button" disabled={entityBusy}
+					<button type="button" className="ui mini primary button" disabled={entityBusy}
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playEntity(item, kind, false); }}>
 						{entityBusy ? t('sources.busy') : t('nowplaying.play')}
 					</button>
-					<button className="ui mini basic button" disabled={entityBusy}
+					<button type="button" className="ui mini basic button" disabled={entityBusy}
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playEntity(item, kind, true); }}>
 						{t('panel.enqueue')}
 					</button>
-					<button className="ui mini basic button" disabled={favBusy}
+					<button type="button" className="ui mini basic button" disabled={favBusy}
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.favoriteEntity(item, kind); }}>
 						{favBusy ? t('sources.busy') : t('fav.addAll')}
 					</button>
-					<button className="ui mini basic button"
+					<button type="button" className="ui mini basic button"
 						onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.searchSongFor(item.name); }}>
 						{t('search.bySong')}
 					</button>
@@ -1528,7 +1528,7 @@ export default class Sources extends Component {
 						return <option key={f.id} value={f.id}>{String(f.name || f.id) + ' (' + count + ')'}</option>;
 					})}
 				</select>
-				<button className="ui mini basic button" disabled={this.selectedCount() === 0}
+				<button type="button" className="ui mini basic button" disabled={this.selectedCount() === 0}
 					onClick={function () { self.favoriteSelected(); }}>
 					{t('fav.addSelected', {count: this.selectedCount()})}
 				</button>
@@ -1616,19 +1616,19 @@ export default class Sources extends Component {
 							<span className="ui6-res-dur">{item.songTimeMinutes}</span>
 							<span className="ui6-res-act">
 								{/* D2（spec/ui6b.md §一 D2）：每行两个操作〔播放｜加入队列〕，沿用现成事件，不新增网络调用点 */}
-								<button className="ui mini primary button" disabled={busy}
+								<button type="button" className="ui mini primary button" disabled={busy}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playItemBySource(item); }}>
 									{busy ? t('sources.busy') : t('nowplaying.play')}
 								</button>
-								<button className="ui mini basic button" disabled={busy}
+								<button type="button" className="ui mini basic button" disabled={busy}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.playItemBySource(item, true); }}>
 									{t('panel.enqueue')}
 								</button>
-								<button className={'ui mini basic button ui6-fav-btn' + (favNow ? ' active' : '')}
+								<button type="button" className={'ui mini basic button ui6-fav-btn' + (favNow ? ' active' : '')}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.openFavMenu(key); }}>
 									{favNow ? '★ ' + t('fav.added') : '★ ' + t('fav.add')}
 								</button>
-								<button className="ui mini basic button" disabled={downloading}
+								<button type="button" className="ui mini basic button" disabled={downloading}
 									onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.downloadItem(item); }}>
 									{downloading ? t('download.busy') : t('download.button')}
 								</button>
@@ -1637,7 +1637,7 @@ export default class Sources extends Component {
 										<span className="ui6-fav-menu-title">{t('fav.addToFolder')}</span>
 										{favFolders.map(function (f) {
 											return (
-												<button key={f.id} className="ui mini basic button"
+												<button type="button" key={f.id} className="ui mini basic button"
 													onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.addItemToFolder(item, f.id); }}>
 													{String(f.name || f.id)}
 												</button>
@@ -1647,7 +1647,7 @@ export default class Sources extends Component {
 											<input className="ui6-fav-newfolder" type="text" placeholder={t('fav.newFolder')}
 												value={self.state.favNewFolder || ''}
 												onInput={self.onFavNewFolderInput} />
-											<button className="ui mini basic button"
+											<button type="button" className="ui mini basic button"
 												onClick={function (e) { if (e && e.stopPropagation) e.stopPropagation(); self.createFolderAndAdd(item); }}>
 												{t('fav.createFolder')}
 											</button>
@@ -2368,9 +2368,9 @@ export default class Sources extends Component {
 						<input type="checkbox" checked={rec.enabled !== false} onClick={function () { self.toggleEnabled(rec); }} />
 						{t('sources.enabledLabel')}
 					</label>
-					<button className="ui mini basic button" disabled={rec.status !== 'ok'}
+					<button type="button" className="ui mini basic button" disabled={rec.status !== 'ok'}
 						onClick={function () { self.testRecord(rec); }}>{t('sources.test')}</button>
-					<button className="ui mini basic red button"
+					<button type="button" className="ui mini basic red button"
 						onClick={function () { self.removeRecord(rec); }}>{t('sources.delete')}</button>
 				</div>
 			</div>
@@ -2442,7 +2442,7 @@ export default class Sources extends Component {
 							value={this.state.onlineUrl}
 							onInput={this.onOnlineUrlInput}
 							onKeydown={function (e) { if (e.key === 'Enter') self.importOnline(); }} />
-						<button className="ui mini primary button" disabled={this.state.importing}
+						<button type="button" className="ui mini primary button" disabled={this.state.importing}
 							onClick={this.importOnline}>{this.state.importing ? t('sources.importing') : t('sources.import')}</button>
 					</div>
 					{/* UI-6d 本地文件导入：输入框是 render 树真实节点，change 交回现成 onFilePicked（sources.js:670），
@@ -2451,7 +2451,7 @@ export default class Sources extends Component {
 						<input className="lx-file-input" type="file" accept=".js,.text,.javascript"
 							ref={(el) => { this.fileInput = el; }}
 							onChange={this.onFilePicked} />
-						<button className="ui mini basic button"
+						<button type="button" className="ui mini basic button"
 							onClick={this.pickFile}>{t('sources.importFile')}</button>
 					</div>
 				</div>
@@ -2510,7 +2510,7 @@ export default class Sources extends Component {
 							value={this.state.playSong}
 							onInput={function (e) { self.setState({playSong: e.target.value}); }}
 							onKeydown={function (e) { if (e.key === 'Enter') self.kuwoSearch(1); }} />
-						<button className="ui mini primary button" disabled={this.state.kuwoBusy}
+						<button type="button" className="ui mini primary button" disabled={this.state.kuwoBusy}
 							onClick={function () { self.kuwoSearch(1); }}>
 							{this.state.kuwoBusy ? t('kuwo.searching') : t('kuwo.search')}
 						</button>
@@ -2524,12 +2524,12 @@ export default class Sources extends Component {
 					<div className="kuwo-empty">{t('panel.resultsHint')}</div>}
 				{isKuwo ? (
 					<div className="ui6-res-pager">
-						<button className="ui mini basic button" disabled={this.state.kuwoBusy || pn <= 1}
+						<button type="button" className="ui mini basic button" disabled={this.state.kuwoBusy || pn <= 1}
 							onClick={function () { self.kuwoSearch(pn - 1); }}>{t('panel.prev')}</button>
 						<span className="ui6-res-page">{total === null ?
 							t('kuwo.noSearchYet') :
 							t('panel.page', {pn: pn, pages: pages}) + ' · ' + t('kuwo.total', {total: total})}</span>
-						<button className="ui mini basic button" disabled={this.state.kuwoBusy}
+						<button type="button" className="ui mini basic button" disabled={this.state.kuwoBusy}
 							onClick={this.kuwoNextPage}>{t('kuwo.next')}</button>
 					</div>
 				) : null}

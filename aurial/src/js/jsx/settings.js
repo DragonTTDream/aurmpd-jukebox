@@ -1044,6 +1044,8 @@ export default class Settings extends Component {
 					</div>
 
 					<div className={"ui6-settings-section" + (this.state.settingsTab === 'service' ? ' active' : '')} data-settings-section="port">
+					{/* 2.0.1: 原右栏「输出与状态」卡并入「服务」子页 */}
+					<div className="ui6-settings-embed" data-embed="output-status">{this.props.outputCard}</div>
 					{/* 端口设置卡：写进服务端 .mpd/aurmpd-settings.json，重启 aurmpd 才生效（全仓只有一个 mg_http_listen 调用点，不做运行时换监听）。
 					    输入框形状与上面的 Subsonic 地址逐字一致（type=text，仓库里 0 处数字输入控件，不新造控件形制）；
 					    校验用 settingsStore.validatePort（1024-65535 且 != 6600，与后端同一规则），不过只写红字不发请求 */}
@@ -1232,6 +1234,8 @@ export default class Settings extends Component {
 					</div>
 
 					<div className={"ui6-settings-section" + (this.state.settingsTab === 'sources' ? ' active' : '')} data-settings-section="dldirs">
+					{/* 2.0.1: 原右栏「音源 (n/20)」「在线导入脚本」两卡并入「音源」子页 */}
+					<div className="ui6-settings-embed" data-embed="sources-manage">{this.props.sourcesManage}</div>
 					{/* Step 3：下载目录（可保存多个，默认目录可改；改动即 POST /api/download/dirs） */}
 					<h3 className="ui dividing header">{t('settings.downloadDirs')}</h3>
 					<div className="field dl-dirs-field">

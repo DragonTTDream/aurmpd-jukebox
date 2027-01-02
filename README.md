@@ -49,7 +49,8 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| **Windows x64** | `jukebox-2.0.0-win64.zip` | **推荐**：解压即用，自带 mpd 0.23.9 与托盘启动器（GUI 启动，无 cmd 窗口） |
+| **Windows x64** | `jukebox-2.0.0-win64-setup.exe` | **推荐安装包**：NSIS 3.11 + MUI2 现代向导，每用户安装（无需管理员权限），含开始菜单/桌面快捷方式与卸载器 |
+| Windows x64（便携） | `jukebox-2.0.0-win64.zip` | 解压即用，自带 mpd 0.23.9 与托盘启动器（GUI 启动，无 cmd 窗口） |
 | **Linux x86_64** | `jukebox-2.0.0-linux-x86_64.tar.gz` | 需自行安装并运行 mpd（及 `libmpdclient2`） |
 | 只换前端 | `aurmpd-frontend-update.zip` | 只含 2.0.0 的 `htdocs/`：覆盖到程序目录即生效，不必重启 |
 

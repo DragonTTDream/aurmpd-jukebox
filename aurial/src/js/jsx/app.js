@@ -170,11 +170,13 @@ export default class App extends Component {
 		// 在任何视图下都有订阅者执行搜索；manage 实例在 receive 里忽略 ui6Search，避免重复请求。
 		var sourcesResults = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="results" active={this.state.view === 'search'} />;
 		var sourcesManage = <Sources subsonic={this.state.subsonic} events={this.events} iconSize="20" section="manage" />;
-		var settings = <Settings subsonic={this.state.subsonic} events={this.events} />;
+		/* 2.0.1: 输出与状态、音源管理并入设置子页（「服务」「音源」），不再作为设置页右栏独立卡。 */
+		var output = <OutputStatus events={this.events} />;
+		var settings = <Settings subsonic={this.state.subsonic} events={this.events}
+			sourcesManage={sourcesManage} outputCard={output} />;
 
 		var messages = <Messages events={this.events} />;
 		var playbar = <PlaybackBar events={this.events} subsonic={this.state.subsonic} />;
-		var output = <OutputStatus events={this.events} />;
 
 		var view = this.state.view;
 		var navCard = <NavCard view={view} onNav={this.nav} />;
@@ -256,9 +258,7 @@ export default class App extends Component {
 						{queue}
 						{sourcesResults}
 					</div>
-					{output}
 					{navCard}
-					{view === 'settings' ? sourcesManage : null}
 					{extraFirst ? null : extra}
 				</div>
 				<div className="ui6-scrim" onClick={this.closeDrawer}></div>
