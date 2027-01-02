@@ -36,7 +36,7 @@ CC0 的后果：**免署名、可商用、可修改、可本地打包**；本仓
 
 复算：
 ```
-sha256sum 新版v1.1.0/aurial/src/css/vinyl-record.svg
+sha256sum 新版v2.0.0/aurial/src/css/vinyl-record.svg
 ```
 
 ## 渲染与动画（不在许可范围，供维护者看）

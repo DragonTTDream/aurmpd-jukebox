@@ -1,4 +1,4 @@
-2026-12-31T23:58	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/代码审查-2026-12-31/交叉淡变-测量-2026-12-31.txt	交付物
+2026-12-31T23:58	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/代码审查-2026-12-31/交叉淡变-测量-2026-12-31.txt	交付物
 2026-12-31T23:58	keep	/tmp/cfwork (mpd-0.23.5 源码 + cf1/cf2.mp3 + analyze.py)	中间物-受保护(可复算交叉淡变)
 2027-01-01T07:58	keep	/tmp/gate-b568.sh + /tmp/gate-b568.txt + /tmp/gate-b568.marker	中间物(B5/B6/B8 闸门脚本+日志+标记，可复跑：V110_ROOT=... bash /tmp/gate-b568.sh)
 2027-01-01T08:03	keep	/tmp/gate-b5-nc.sh + /tmp/gate-b5-nc.txt + /tmp/gate-b5-nc.marker	中间物(B5 负例闸门：根未知⇒能力位false+503，可复跑)
@@ -6,13 +6,13 @@
 2027-01-01 09:03	create	build-win/aurmpd.exe	交付物
 2027-01-01 09:03	create	build-win/cross-CMakeCache.txt	交付物
 2027-01-01 09:03	create	build-win/cross-warnings.txt	交付物
-2027-01-01T10:41	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/aurial/src/js/jsx/vinyl.js	交付物
-2027-01-01T10:41	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/gate-vinyl-cover.txt	中间物(前端闸门日志，可复跑：babel 解析 + 9 份单测 + git 名单，命令见文件内)
-2027-01-01T12:59	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/aurial/src/js/jsx/cacheStore.js	交付物
-2027-01-01T12:59	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/gate-s2-frontend.txt	交付物
-2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/取证-本地曲库两版对照-2027-01-01.md	交付物
-2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/libprobe-2027-01-01/	交付物
-2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v1.1.0/记录/gate-libprobe-2027-01-01.txt	交付物
+2027-01-01T10:41	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/aurial/src/js/jsx/vinyl.js	交付物
+2027-01-01T10:41	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/gate-vinyl-cover.txt	中间物(前端闸门日志，可复跑：babel 解析 + 9 份单测 + git 名单，命令见文件内)
+2027-01-01T12:59	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/aurial/src/js/jsx/cacheStore.js	交付物
+2027-01-01T12:59	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/gate-s2-frontend.txt	交付物
+2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/取证-本地曲库两版对照-2027-01-01.md	交付物
+2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/libprobe-2027-01-01/	交付物
+2027-01-01T17:05	create	/home/loong/文档/Develop/JukeboxSongMachine/新版v2.0.0/记录/gate-libprobe-2027-01-01.txt	交付物
 2027-01-01T17:05	create	/tmp/libprobe/htdocs/	中间物
 2027-01-01T17:05	create	/tmp/libprobe/out/	中间物
 2027-01-01T17:05	create	/tmp/libprobe/driver_lib.py	中间物
