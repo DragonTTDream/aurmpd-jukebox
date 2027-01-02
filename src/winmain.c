@@ -36,8 +36,8 @@ typedef int bool;
 #define RESTART_RESULT_FILE  L".mpd\\restart-result"
 
 /* 浏览器打开的地址跟着「保存端口」走（.mpd\aurmpd-settings.json，与 aurmpd.exe 同一份文件）：
- * 端口设置写入文件后要重启才生效，重启时启动器读到的就是新端口，两处 ShellExecuteW 与
- * aurmpd.exe 的 -p 用的是同一个读取函数，不会出现「浏览器打开旧端口、程序听新端口」。
+ * 端口设置写入文件后要重启才生效，重启时启动器读到的就是新端口，托盘右键「打开页面」的
+ * ShellExecuteW 与 aurmpd.exe 的 -p 用的是同一个读取函数，不会出现「浏览器打开旧端口、程序听新端口」。
  * 读不到（没有文件 / 内容坏 / 越界）一律回默认 8600。 */
 #define TARGET_URL_FMT L"http://127.0.0.1:%d"
 #define TARGET_URL_DEFAULT L"http://127.0.0.1:8600"
@@ -525,11 +525,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 CloseHandle(pi.hThread);                 
             }
             
-            // 启动后打开浏览器并访问指定网址
+            /* 2.0: 启动后只驻留托盘，不自动打开浏览器；用户需要时在托盘右键菜单点「打开页面」。
+             * 原来的启动即 ShellExecuteW 会每次开机/启动都弹默认浏览器，已去掉。 */
             ShowWindow(hwnd, SW_HIDE); 
-            wchar_t targetUrl[64];
-            BuildTargetUrl(targetUrl, sizeof(targetUrl) / sizeof(targetUrl[0]));
-            ShellExecuteW(hwnd, L"open", targetUrl, NULL, NULL, SW_SHOWNOACTIVATE);
 
             // 定时检查「音频输出设备切换」请求（aurmpd 写 .mpd\restart-request）
             SetTimer(hwnd, IDT_RESTART_CHECK, 1000, NULL);
@@ -605,7 +603,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     BOOL autostartOn = IsAutostartEnabled();
                     // 创建弹出菜单
                     HMENU hMenu = CreatePopupMenu();
-                    AppendMenuW(hMenu, MF_STRING, IDM_OPEN, L"Open");
+                    AppendMenuW(hMenu, MF_STRING, IDM_OPEN, L"打开页面 / Open");
                     AppendMenuW(hMenu, MF_STRING | (autostartOn ? MF_CHECKED : MF_UNCHECKED), IDM_AUTOSTART, L"开机自启 / Auto start");
                     AppendMenuW(hMenu, MF_STRING, IDM_ABOUT, L"About");
                     AppendMenuW(hMenu, MF_STRING, IDM_EXIT, L"Exit");
