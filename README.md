@@ -54,6 +54,8 @@
 | **Linux x86_64** | `jukebox-2.0.0-linux-x86_64.tar.gz` | 需自行安装并运行 mpd（及 `libmpdclient2`） |
 | 只换前端 | `aurmpd-frontend-update.zip` | 只含 2.0.0 的 `htdocs/`：覆盖到程序目录即生效，不必重启 |
 
+Windows 安装包默认装到 `%LOCALAPPDATA%\JukeboxSongMachine`（每用户安装、无需管理员权限），设置/队列/缓存在安装目录的 `.mpd` 与 `cache`；完整说明见 `部署包/现役部署.md`。
+
 ### 1.0.4 精简版（保留，不删除）
 
 原 1.0 最终版（分支 `v1.0-lite` / tag `v1.0.4`）的发布包继续可用：
