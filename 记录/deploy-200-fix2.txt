@@ -1,0 +1,29 @@
+local build-win/aurmpd.exe 08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d want=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d
+local build-win/winaurmpd.exe abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd want=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd
+local build/htdocs/index.js daddc2a5ae0630beaaff29cb9a6620a1c8e34ea0d97fc3686983d74d2cf50a4e want=daddc2a5ae0630beaaff29cb9a6620a1c8e34ea0d97fc3686983d74d2cf50a4e
+local build/htdocs/css/default.css becf86e9e535c7661d49d18cc8c8a7d74b20f46fd134ca3ea76fc4ce3d26bab2 want=becf86e9e535c7661d49d18cc8c8a7d74b20f46fd134ca3ea76fc4ce3d26bab2
+[PRE]
+"winaurmpd.exe","4752","Console","1","2,000 K"
+"mpd.exe","1404","Console","1","2,004 K"
+"aurmpd.exe","5804","Console","1","2,000 K"
+queue_before=24
+pids tray=4752 mpd=1404 aurmpd=5804
+remote new a=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d t=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd i=daddc2a5ae0630beaaff29cb9a6620a1c8e34ea0d97fc3686983d74d2cf50a4e c=becf86e9e535c7661d49d18cc8c8a7d74b20f46fd134ca3ea76fc4ce3d26bab2
+成功: 成功创建计划任务 "\aurmpd-tray-202"。
+成功: 已终止 PID 为 4752 的进程。
+移动了         1 个文件。
+移动了         1 个文件。
+移动了         1 个文件。
+移动了         1 个文件。
+remote final a=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d t=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd i=daddc2a5ae0630beaaff29cb9a6620a1c8e34ea0d97fc3686983d74d2cf50a4e c=becf86e9e535c7661d49d18cc8c8a7d74b20f46fd134ca3ea76fc4ce3d26bab2
+成功: 尝试运行 "\aurmpd-tray-202"。
+[POST]
+"winaurmpd.exe","1960","Console","1","6,952 K"
+"mpd.exe","3688","Console","1","15,416 K"
+"aurmpd.exe","4564","Console","1","5,936 K"
+queue_after=24
+cap_version ok
+sources_get status=200 valid_json=True
+sources_post_bad status=400
+download_ssrf status=400 body={"error":"internal-target"}
+成功: 计划的任务 "\aurmpd-tray-202" 被成功删除。

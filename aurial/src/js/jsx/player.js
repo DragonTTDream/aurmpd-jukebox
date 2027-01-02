@@ -6,7 +6,7 @@ import {VinylCover} from './vinyl'
 import {Messages} from './app'
 import {t, getLanguage, setLanguage} from '../i18n'
 import {APP_VERSION, UPSTREAM_NAME} from '../version'
-import {queueCacheRequest} from './queueCacheStore'
+import {postQueueCache} from './queueCacheStore'
 import {API} from '../api.js'
 import {EVENTS} from '../wsProtocol.js'
 
@@ -172,6 +172,8 @@ export default class Player extends Component {
 					if (event.data.tracks) this.enqueue(event.data.action, event.data.tracks);
 				} else if (Array.isArray(event.data.tracks)) {
 					this.enqueue(event.data.action, event.data.tracks);
+				} else if (event.data.tracks && typeof event.data.tracks === 'object') {
+					this.enqueue(event.data.action, [event.data.tracks]);
 				}
 				break;
 			case "playerVolume": this.volume(event.data); break;
@@ -262,7 +264,7 @@ export default class Player extends Component {
 		if (action === 'REPLACE' || action === 'ADD' || action === 'ADDPLAY') {
 			if (!Array.isArray(list)) return;
 			for (var j = 0; j < list.length; j++) {
-				if (!('url' in list[j]))
+				if (!('url' in list[j]) && this.props.subsonic && typeof this.props.subsonic.getStreamUrl === 'function')
 					list[j].url = this.props.subsonic.getStreamUrl(list[j]);
 			}
 		}
@@ -293,16 +295,10 @@ export default class Player extends Component {
 		}
 
 		if(action === 'ADD'){
-			// 在线曲目走「先入队再缓存」（/api/queue/cache action=add）；本地条目保持旧端点
-			var reqAdd = queueCacheRequest('add', list);
-			fetch(reqAdd.url, reqAdd.options)
-			.then(response =>{
-				if (!response.ok) {
-					throw new Error(t('errors.httpFailed', {status: response.status}));
-				}
-				return response.json();//注意：返回的是JavaScript 对象
-			})
-			.then((data) => {
+			// 在线曲目走「先入队再缓存」（/api/queue/cache action=add）；本地条目保持旧端点。
+			// 混合批由 postQueueCache 按连续段拆分并顺序提交，在线项不再整批退回旧端点。
+			postQueueCache('add', list)
+			.then(() => {
 				this.enqueueResult('ADD', list);
 			})
 			.catch(error => {
@@ -313,15 +309,8 @@ export default class Player extends Component {
 
 		if(action === 'ADDPLAY'){ // add to queue and play
 			// 在线曲目走 /api/queue/cache action=play；本地条目保持旧端点
-			var reqPlay = queueCacheRequest('play', list);
-			fetch(reqPlay.url, reqPlay.options)
-			.then(response =>{
-				if (!response.ok) {
-					throw new Error(t('errors.httpFailed', {status: response.status}));
-				}
-				return response.json();//注意：返回的是JavaScript 对象
-			})
-			.then((data) => {
+			postQueueCache('play', list)
+			.then(() => {
 				this.enqueueResult('ADDPLAY', list);
 			})
 			.catch(error => {
@@ -792,6 +781,7 @@ class PlayerVolume extends Component {
 
 	onPointerCancel(event) {
 		this.drag = false;
+		if (this.props.onDragChange) this.props.onDragChange(false);
 	}
 
 	/* 比例必须按**可视轨道**量（与进度条同一写法，见 PlayerProgress.ratioFromEvent :666-674）。

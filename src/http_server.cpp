@@ -102,6 +102,10 @@ extern "C" void library_refresh_if_needed(void) {
     LQ.clear();
     if (LQ.getMpdDB()) {
         s_libJson = LQ.allAlbumToJson();     // 快照写入也在锁内 ⇒ 读侧不会看到半成品
+    } else {
+        /* Refresh failed after clearing LQ: keep GET/POST consistent instead of
+         * serving an old snapshot while album queries return []. */
+        s_libJson = "[]";
     }
     mpd_unlock();
 }
@@ -1603,13 +1607,19 @@ static bool downloadAddrDenied(const struct sockaddr *sa, int family) {
     return false;
 }
 
-static bool downloadHostResolvesDenied(const std::string &url) {
+/* Resolve the URL host once and build a curl --resolve pin. Returning false
+ * (DNS failure, denied address, or no usable address) is a DENY now: the old
+ * code let DNS failures through to curl and curl re-resolved later (TOCTOU). */
+static bool downloadResolvePinned(const std::string &url, std::string &resolveSpec) {
+    resolveSpec.clear();
     struct mg_str hs = mg_url_host(url.c_str());
-    if (hs.len == 0 || hs.len >= 256) return true;
+    if (hs.len == 0 || hs.len >= 256) return false;
     std::string host(hs.buf, hs.len);
     if (host.size() >= 2 && host[0] == '[' && host[host.size() - 1] == ']')
         host = host.substr(1, host.size() - 2);
-    if (host.empty()) return true;
+    if (host.empty()) return false;
+    unsigned short port = mg_url_port(url.c_str());
+    if (port == 0) port = (url.rfind("https://", 0) == 0) ? 443 : 80;
 
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
@@ -1617,16 +1627,25 @@ static bool downloadHostResolvesDenied(const std::string &url) {
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
     int rc = getaddrinfo(host.c_str(), NULL, &hints, &res);
-    if (rc != 0 || res == NULL) return false;  // DNS 失败交给 curl 报错；没有结果可判内部地址
+    if (rc != 0 || res == NULL) return false;
     bool denied = false;
+    std::string ip4, ip6;
     for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
         if (ai->ai_addr != NULL && downloadAddrDenied(ai->ai_addr, ai->ai_family)) {
             denied = true;
             break;
         }
+        char num[NI_MAXHOST];
+        if (ai->ai_addr != NULL && ai->ai_addrlen > 0 &&
+            getnameinfo(ai->ai_addr, ai->ai_addrlen, num, sizeof num, NULL, 0, NI_NUMERICHOST) == 0) {
+            if (ai->ai_family == AF_INET && ip4.empty()) ip4 = num;
+            else if (ai->ai_family == AF_INET6 && ip6.empty()) ip6 = std::string("[") + num + "]";
+        }
     }
     freeaddrinfo(res);
-    return denied;
+    if (denied || (ip4.empty() && ip6.empty())) return false;
+    resolveSpec = host + ":" + std::to_string((int) port) + ":" + (ip4.empty() ? ip6 : ip4);
+    return true;
 }
 
 static std::string sanitizeFilename(const std::string &in) {
@@ -1704,9 +1723,12 @@ static std::wstring quoteW(const std::wstring &a) {
  * inherited pipe so the worker can log the HTTP code next to the curl exit code.
  * rc semantics are unchanged (curl's exit code), so every existing caller behaves
  * exactly as before. */
-static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut) {
-    std::wstring cmd = L"curl.exe -L --fail --silent --show-error --max-redirs 3 --proto-redir =http,https " +
-        (httpCodeOut != NULL ? std::wstring(L"-w %{http_code} ") : std::wstring()) +
+static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut,
+                             const std::string &resolveSpec = "") {
+    std::wstring cmd = L"curl.exe -L --fail --silent --show-error --max-redirs 3 --proto-redir =http,https ";
+    if (!resolveSpec.empty())
+        cmd += L"--resolve " + quoteW(utf8ToWide(resolveSpec)) + L" ";
+    cmd += (httpCodeOut != NULL ? std::wstring(L"-w %{http_code} ") : std::wstring()) +
         L"-o " + quoteW(utf8ToWide(fullPath)) + L" " + quoteW(utf8ToWide(url));
     std::vector<wchar_t> cmdline(cmd.begin(), cmd.end());
     cmdline.push_back(L'\0');
@@ -1791,26 +1813,38 @@ static bool curlExists(void) {
  * stdout; when httpCodeOut != NULL, stdout is redirected into a side file through the
  * spawn file actions, so the worker logs the HTTP code next to the curl exit code.
  * rc semantics unchanged (curl's exit code) => every existing caller behaves as before. */
-static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut) {
-    char *argv_plain[] = {
-        (char *) "curl", (char *) "-L", (char *) "--fail", (char *) "--silent",
-        (char *) "--show-error", (char *) "--max-redirs", (char *) "3",
-        (char *) "--proto-redir", (char *) "=http,https",
-        (char *) "-o", (char *) fullPath.c_str(),
-        (char *) url.c_str(), NULL
-    };
-    char *argv_code[] = {
-        (char *) "curl", (char *) "-L", (char *) "--fail", (char *) "--silent",
-        (char *) "--show-error", (char *) "--max-redirs", (char *) "3",
-        (char *) "--proto-redir", (char *) "=http,https", (char *) "-w", (char *) "%{http_code}",
-        (char *) "-o", (char *) fullPath.c_str(),
-        (char *) url.c_str(), NULL
-    };
+static int runCurlDirectHttp(const std::string &fullPath, const std::string &url, long *httpCodeOut,
+                             const std::string &resolveSpec = "") {
+    std::vector<char *> args;
+    args.push_back((char *) "curl");
+    args.push_back((char *) "-L");
+    args.push_back((char *) "--fail");
+    args.push_back((char *) "--silent");
+    args.push_back((char *) "--show-error");
+    args.push_back((char *) "--max-redirs");
+    args.push_back((char *) "3");
+    args.push_back((char *) "--proto-redir");
+    args.push_back((char *) "=http,https");
+    std::string resolveArg;
+    if (!resolveSpec.empty()) {
+        resolveArg = resolveSpec;
+        args.push_back((char *) "--resolve");
+        args.push_back((char *) resolveArg.c_str());
+    }
+    if (httpCodeOut != NULL) {
+        args.push_back((char *) "-w");
+        args.push_back((char *) "%{http_code}");
+    }
+    args.push_back((char *) "-o");
+    args.push_back((char *) fullPath.c_str());
+    args.push_back((char *) url.c_str());
+    args.push_back(NULL);
+    char **argv = args.data();
     pid_t pid;
     std::string codePath;
 
     if (httpCodeOut == NULL) {
-        if (posix_spawnp(&pid, "curl", NULL, NULL, argv_plain, environ) != 0) return -1;
+        if (posix_spawnp(&pid, "curl", NULL, NULL, argv, environ) != 0) return -1;
     } else {
         posix_spawn_file_actions_t fa;
         *httpCodeOut = 0;
@@ -1823,7 +1857,7 @@ static int runCurlDirectHttp(const std::string &fullPath, const std::string &url
             posix_spawn_file_actions_destroy(&fa);
             return -1;
         }
-        if (posix_spawnp(&pid, "curl", &fa, NULL, argv_code, environ) != 0) {
+        if (posix_spawnp(&pid, "curl", &fa, NULL, argv, environ) != 0) {
             posix_spawn_file_actions_destroy(&fa);
             remove(codePath.c_str());
             return -1;
@@ -1883,7 +1917,8 @@ static std::string joinPath(const std::string &dir, const std::string &filename)
     return full;
 }
 
-static void runDownloadTask(std::string id, std::string url, std::string dir, std::string filename) {
+static void runDownloadTask(std::string id, std::string url, std::string dir, std::string filename,
+                            const std::string &resolveSpec) {
     std::string fullPath = joinPath(dir, filename);
     int rc = -1;
 #ifdef _WIN32
@@ -1891,7 +1926,7 @@ static void runDownloadTask(std::string id, std::string url, std::string dir, st
 #else
     ensureDirPosix(dir);
 #endif
-    rc = runCurlDirect(fullPath, url);
+    rc = runCurlDirectHttp(fullPath, url, NULL, resolveSpec);
     long long bytes = (rc == 0) ? fileSizeOf(fullPath) : 0;
     long long now = (long long) time(NULL);
     DlLock lock;
@@ -1915,11 +1950,12 @@ struct DownloadJob {
     std::string url;
     std::string dir;
     std::string filename;
+    std::string resolveSpec;
 };
 
 static void runDownloadJob(DownloadJob *job) {
     if (job == NULL) return;
-    runDownloadTask(job->id, job->url, job->dir, job->filename);
+    runDownloadTask(job->id, job->url, job->dir, job->filename, job->resolveSpec);
     delete job;
 }
 
@@ -1945,12 +1981,14 @@ static void markDownloadLaunchFailed(const std::string &id) {
 }
 
 static void launchDownloadTask(const std::string &id, const std::string &url,
-                               const std::string &dir, const std::string &filename) {
+                               const std::string &dir, const std::string &filename,
+                               const std::string &resolveSpec) {
     DownloadJob *job = new DownloadJob();
     job->id = id;
     job->url = url;
     job->dir = dir;
     job->filename = filename;
+    job->resolveSpec = resolveSpec;
 #ifdef _WIN32
     uintptr_t th = _beginthread(downloadThreadEntry, 0, job);
     if (th == 0 || th == (uintptr_t) -1) {
@@ -2012,8 +2050,9 @@ static void handleDownloadPost(struct mg_connection *c, struct mg_http_message *
         return;
     }
     if (!sameOrigin && isOwnOriginUrl(url, hm)) sameOrigin = true;
+    std::string resolveSpec;
     if (!sameOrigin && (proxy_url_target_denied(url.c_str()) ||
-                        downloadHostResolvesDenied(url))) {
+                        !downloadResolvePinned(url, resolveSpec))) {
         // 与 /api/proxy 相同的内部目标判定：回环/私网/链路本地/元数据段一律拒绝
         json err;
         err["error"] = "internal-target";
@@ -2073,7 +2112,7 @@ static void handleDownloadPost(struct mg_connection *c, struct mg_http_message *
             if (!victim.empty()) g_dlTasks.erase(victim);
         }
     }
-    launchDownloadTask(id, url, dir, filename);
+    launchDownloadTask(id, url, dir, filename, resolveSpec);
     json out;
     out["ok"] = true;
     out["task"] = id;
@@ -3114,7 +3153,11 @@ static int cacheAddLocalToMpd(const std::string &filename) {
         unsigned uid = mpd_status_get_update_id(st);
         mpd_status_free(st);
         if (uid == 0 || uid != job) break;
+        /* Do not hold mpd_lock across the 100ms wait: up to 30 iterations used to
+         * block every HTTP queue read and WS reply for up to ~3 seconds. */
+        mpd_unlock();
         cacheWaitMs(100);
+        mpd_lock();
     }
     new_id = mpd_run_add_id(mpd.conn, filename.c_str());
     if (new_id < 0) {
@@ -4263,6 +4306,11 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 }
                 fclose(f);
                 if (body.empty()) body = "{\"records\":[],\"playSource\":\"\"}";
+                /* Validate before replying: a corrupt/NUL-containing file must not
+                 * be echoed with %s (which truncates at NUL). */
+                json inCheck;
+                if (!parseJsonObjectText(body, inCheck))
+                    body = "{\"records\":[],\"playSource\":\"\"}\n";
                 mg_http_reply(c, 200, "Content-Type: application/json\r\n", "%s", body.c_str());
             }
         } else if (mg_match(hm->method, mg_str("POST"), NULL)) {
@@ -4270,15 +4318,14 @@ void callback_http(struct mg_connection *c,struct mg_http_message *hm,const char
                 replyBadRequest(c);
                 return;
             }
-            FILE *f = fopen(sfile, "wb");
-            if (f == NULL) {
-                mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"error\":\"cannot write sources file\"}\n");
+            std::string body(hm->body.buf, (size_t) hm->body.len);
+            json inCheck;
+            if (!parseJsonObjectText(body, inCheck)) {
+                replyBadRequest(c);
                 return;
             }
-            size_t wr = fwrite(hm->body.buf, 1, hm->body.len, f);
-            fclose(f);
-            if (wr != (size_t) hm->body.len) {
-                mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"error\":\"write incomplete\"}\n");
+            if (!writeTextFileAtomic(sfile, body)) {
+                mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"error\":\"cannot write sources file\"}\n");
                 return;
             }
             mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"status\":1}\n");

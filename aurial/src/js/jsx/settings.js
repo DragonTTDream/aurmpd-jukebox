@@ -105,6 +105,7 @@ export default class Settings extends Component {
 
 	constructor(props, context) {
 		super(props, context);
+		this._dead = false;
 
 		this.save = this.save.bind(this);
 		this.change = this.change.bind(this);
@@ -166,6 +167,13 @@ export default class Settings extends Component {
 		props.events.subscribe(this._eventSub);
 	}
 
+	/* 卸载后所有异步回调的 setState 一律忽略（Preact 10 静默丢弃，但避免旧请求
+	 * 回调改写已卸载组件的 state / 触发额外工作）。 */
+	setState(patch, cb) {
+		if (this._dead) return;
+		return Component.prototype.setState.call(this, patch, cb);
+	}
+
 	componentDidMount() {
 		// 设置页在应用启动时就已挂载（标签页只是被 CSS 隐藏），所以这里先查一次，
 		// 再在每次点开设置标签时重查，保证看到的是服务端当前值
@@ -190,6 +198,7 @@ export default class Settings extends Component {
 	}
 
 	componentWillUnmount() {
+		this._dead = true;
 		this.clearAutostartTimer();
 		this.clearAudioTimer();
 		this.removeStateListener();
@@ -395,8 +404,15 @@ export default class Settings extends Component {
 			if (!msg || msg.type != EVENTS.STATE || !msg.data) return;
 			var cf = Number(msg.data.crossfade);
 			if (isNaN(cf)) return;
-			if (cf === this.state.crossfade && this.state.crossfadePending === null) return;
-			this.setState({crossfade: cf, crossfadePending: null});
+			var pending = this.state.crossfadePending;
+			if (cf === this.state.crossfade && (pending === null || pending === undefined)) return;
+			if (cf === this.state.crossfade && Math.round(cf * 1000) !== pending) return;
+			var next = {crossfade: cf};
+			/* 只有服务端回显值等于刚点的预设(ms)时才清 pending；任意 1Hz STATE
+			 * 广播（其它播放状态变化）不能提前把等待态清掉。 */
+			if (pending === null || pending === undefined || Math.round(cf * 1000) === pending)
+				next.crossfadePending = null;
+			this.setState(next);
 		}.bind(this);
 		socket.addEventListener('message', this._onSocketMessage);
 	}
@@ -500,6 +516,14 @@ export default class Settings extends Component {
 	save(e) {
 		e.preventDefault();
 
+		// G3 代流基址先校验：非法时整次保存都不做（不能先写别的项/报“已保存”）
+		var relayBase = String(this.state.relayBase || '').trim();
+		if (!/^(\/|https?:\/\/)/.test(relayBase)) {
+			this.setState({relayBaseBad: true});
+			Messages.message(this.props.events, t('settings.relayBadBase'), "error", "warning sign");
+			return;
+		}
+
 		localStorage.setItem('url', this.state.url);
 		localStorage.setItem('username', this.state.user);
 
@@ -512,15 +536,8 @@ export default class Settings extends Component {
 		localStorage.setItem('notifications', this.state.notifications);
 		localStorage.setItem('backgroundArt', this.state.backgroundArt);
 		localStorage.setItem('trackBuffer', this.state.trackBuffer);
-		// G3 代流基址：以 http(s):// 或以 / 开头（同源相对，G7-S3）才收，非法就当页内红字提示，不改旧值
-		var relayBase = String(this.state.relayBase || '').trim();
-		if (/^(\/|https?:\/\/)/.test(relayBase)) {
-			localStorage.setItem(RELAY_KEY, relayBase);
-			this.setState({relayBase: relayBase, relayBaseBad: false});
-		} else {
-			this.setState({relayBaseBad: true});
-			Messages.message(this.props.events, t('settings.relayBadBase'), "error", "warning sign");
-		}
+		localStorage.setItem(RELAY_KEY, relayBase);
+		this.setState({relayBase: relayBase, relayBaseBad: false});
 
 		Messages.message(this.props.events, t('settings.saved'), "success", "Save");
 
@@ -1170,7 +1187,9 @@ export default class Settings extends Component {
 								</div>
 								<div className="capabilities-ws">
 									<div className="capabilities-subhead">{t('settings.capWsCommands')}</div>
-									{(this.state.capabilities.wsCommands || []).map(function (cmd) {
+									{(this.state.capabilities.wsCommands || []).length === 0 ? (
+										<div className="capabilities-empty">{t('settings.capabilitiesWsEmpty')}</div>
+									) : (this.state.capabilities.wsCommands || []).map(function (cmd) {
 										return <span className="capability-ws-cmd" key={cmd}>{cmd}</span>;
 									})}
 								</div>
@@ -1278,7 +1297,11 @@ export default class Settings extends Component {
 					</div>
 					</div>
 
-										<button className="ui blue button" type="submit">{t('settings.save')}</button>
+					{['general', 'subsonic', 'sources'].indexOf(this.state.settingsTab) >= 0 ? (
+						<div className="ui6-settings-actions">
+							<button className="ui blue button" type="submit">{t('settings.save')}</button>
+						</div>
+					) : null}
 				</form>
 
 				<Prompt ref={(r) => {this.demoPrompt = r;} } title={t('settings.demoTitle')}

@@ -3197,28 +3197,177 @@ body {
 	flex-wrap: wrap;
 	gap: 6px;
 	margin: 0 0 12px;
-	padding-bottom: 8px;
-	border-bottom: 1px solid #2f3640;
+	padding: 6px;
+	border: 1px solid #2f3640;
+	border-radius: 8px;
+	background: #232830;
 }
 .ui6-settings-tab {
-	padding: 6px 12px;
-	border: 1px solid #2f3640;
+	min-height: 32px;
+	padding: 6px 13px;
+	border: 1px solid transparent;
 	border-radius: 6px;
-	background: #232830;
+	background: transparent;
 	color: #cfd6de;
 	cursor: pointer;
 	font-size: 13px;
+	line-height: 1.2;
+}
+.ui6-settings-tab:hover {
+	background: rgba(74, 158, 255, .10);
+	color: #e8eaed;
 }
 .ui6-settings-tab.active {
-	background: rgba(74, 158, 255, .15);
+	background: rgba(74, 158, 255, .18);
 	border-color: #4a9eff;
-	color: #4a9eff;
+	color: #8ec5ff;
+	font-weight: 600;
 }
 .ui6-settings-section {
 	display: none;
 }
 .ui6-settings-section.active {
 	display: block;
+}
+
+/* ---------------- 2.0.1 settings readability / alignment ----------------
+ * Semantic UI's form defaults assume a light background (labels/headers dark
+ * #333). The settings card is dark, so labels/headers looked almost invisible.
+ * Theme the whole settings page (left card + right output/sources cards). */
+.ui6-app[data-view="settings"] .ui6-settings-card,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form,
+.ui6-app[data-view="settings"] .ui6-settings-card form.ui.form {
+	color: #cfd6de;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card h3.ui.header,
+.ui6-app[data-view="settings"] .ui6-output-card h3.ui.header,
+.ui6-app[data-view="settings"] .ui6-sources-card h3.ui.header,
+.ui6-app[data-view="settings"] .ui6-manage-card h3.ui.header {
+	color: #e8eaed;
+	font-weight: 600;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card h3.ui.dividing.header {
+	margin: 18px 0 10px;
+	padding-bottom: 6px;
+	border-bottom: 1px solid #2f3640;
+	font-size: 15px;
+	line-height: 1.3;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-section > h3.ui.dividing.header:first-child {
+	margin-top: 4px;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form label,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.checkbox label {
+	color: #cfd6de;
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.4;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form .field {
+	margin-bottom: 14px;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="text"],
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="password"],
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form select,
+.ui6-app[data-view="settings"] .ui6-sources-card input[type="text"],
+.ui6-app[data-view="settings"] .ui6-manage-card input[type="text"] {
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 34px;
+	background: #1b1f24;
+	color: #e8eaed;
+	border: 1px solid #3a424d;
+	border-radius: 6px;
+	font-size: 13px;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="text"]:focus,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="password"]:focus,
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form select:focus {
+	border-color: #4a9eff;
+	outline: none;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form select option {
+	background: #1b1f24;
+	color: #e8eaed;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input::placeholder {
+	color: #7f8a96;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .cache-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .local-library-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .port-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .relay-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .crossfade-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .dl-dir-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .bookmarks-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .capabilities-hint,
+.ui6-app[data-view="settings"] .ui6-settings-card .subsonic-hint {
+	color: #9aa4ae;
+	font-size: 12px;
+	line-height: 1.55;
+	margin: 4px 0 0;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .cache-state,
+.ui6-app[data-view="settings"] .ui6-settings-card .local-library-state,
+.ui6-app[data-view="settings"] .ui6-settings-card .port-state {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+	color: #9aa4ae;
+	font-size: 12px;
+	line-height: 1.4;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .cache-current,
+.ui6-app[data-view="settings"] .ui6-settings-card .local-library-current,
+.ui6-app[data-view="settings"] .ui6-settings-card .port-effective,
+.ui6-app[data-view="settings"] .ui6-settings-card .port-saved {
+	color: #9aa4ae;
+	word-break: break-all;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.button:not(.blue):not(.red):not(.primary):not(.positive),
+.ui6-app[data-view="settings"] .ui6-sources-card .ui.button:not(.blue):not(.red),
+.ui6-app[data-view="settings"] .ui6-manage-card .ui.button:not(.blue):not(.red) {
+	background: #2f3640;
+	color: #e8eaed;
+	border: 1px solid #3a424d;
+	box-shadow: none;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui.button:not(.blue):not(.red):hover,
+.ui6-app[data-view="settings"] .ui6-sources-card .ui.button:not(.blue):not(.red):hover,
+.ui6-app[data-view="settings"] .ui6-manage-card .ui.button:not(.blue):not(.red):hover {
+	border-color: #4a9eff;
+	color: #fff;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-actions {
+	display: flex;
+	justify-content: flex-start;
+	margin: 18px 0 4px;
+}
+.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-actions .ui.button {
+	min-width: 140px;
+	padding: 8px 22px;
+	margin: 0;
+}
+.ui6-app[data-view="settings"] .ui6-output-card .ui6-out-row,
+.ui6-app[data-view="settings"] .ui6-sources-card,
+.ui6-app[data-view="settings"] .ui6-manage-card {
+	color: #cfd6de;
+}
+.ui6-app[data-view="settings"] .ui6-sources-card label,
+.ui6-app[data-view="settings"] .ui6-sources-card p,
+.ui6-app[data-view="settings"] .ui6-manage-card label,
+.ui6-app[data-view="settings"] .ui6-manage-card p {
+	color: #cfd6de;
+}
+.ui6-app[data-view="settings"] .ui6-sources-card .ui.button,
+.ui6-app[data-view="settings"] .ui6-manage-card .ui.button {
+	box-shadow: none;
+}
+.ui6-app[data-view="settings"] .ui6-sources-card .lx-cards,
+.ui6-app[data-view="settings"] .ui6-manage-card .lx-cards {
+	color: #cfd6de;
 }
 /* ---------------- 2.0.0 local library album list: bounded scroll + pagination ---------------- */
 .ui6-lib-card .library-album-list {
@@ -3348,7 +3497,7 @@ body {
 		position: sticky;
 		top: 0;
 		z-index: 2;
-		background: #1b1f24;
+		background: #232830;
 	}
 }
 
@@ -3457,4 +3606,69 @@ body {
 	.ui6-lib-card .accordion.artistList {
 		flex: 0 0 auto;
 	}
+}
+
+/* ---------------- 2.0.1 mobile settings: 3x2 tabs + comfortable touch/readability ---------------- */
+@media screen and (max-width: 767px) {
+	.ui6-app[data-view="settings"] .ui6-settings-card {
+		padding: 10px;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-tabs {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 6px;
+		padding: 6px;
+		margin-bottom: 10px;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-tab {
+		width: 100%;
+		min-height: 36px;
+		padding: 8px 4px;
+		font-size: 12px;
+		text-align: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form .two.fields {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form .two.fields > .field {
+		margin-bottom: 0;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .subsonic-actions {
+		flex-wrap: wrap;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-actions {
+		margin-top: 14px;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui6-settings-actions .ui.button {
+		width: 100%;
+		min-width: 0;
+	}
+	.ui6-app[data-view="settings"] .ui6-settings-card .cache-state,
+	.ui6-app[data-view="settings"] .ui6-settings-card .local-library-state,
+	.ui6-app[data-view="settings"] .ui6-settings-card .port-state {
+		align-items: flex-start;
+	}
+	/* 16px stops iOS Safari zooming the page when an input gets focus. */
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="text"],
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form input[type="password"],
+	.ui6-app[data-view="settings"] .ui6-settings-card .ui.form select,
+	.ui6-app[data-view="settings"] .ui6-sources-card input[type="text"],
+	.ui6-app[data-view="settings"] .ui6-manage-card input[type="text"] {
+		font-size: 16px;
+		min-height: 38px;
+	}
+}
+
+/* 2.0.1: on phone/tablet the settings card must come FIRST; output/sources cards
+ * follow (their order:0 used to put sources above the actual settings form). */
+@media screen and (max-width: 1023px) {
+	.ui6-app[data-view="settings"] .ui6-main > .ui6-settings-card { order: 1; }
+	.ui6-app[data-view="settings"] .ui6-main > .ui6-output-card { order: 2; }
+	.ui6-app[data-view="settings"] .ui6-main > .ui6-sources-card { order: 3; }
+	.ui6-app[data-view="settings"] .ui6-main > .ui6-manage-card { order: 4; }
 }

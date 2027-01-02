@@ -2,7 +2,7 @@ import { h, Component } from 'preact';
 import {loadServerSources, saveServerSources} from './sourceStore'
 import {getFavorites, getFolders, isFavorite, toggleFavorite, loadFavorites, subscribeFavorites, subscribeFolders, addFavorites, createFolder} from './favStore'
 import {fetchDownloadDirs, startDownload, waitDownloadTask, buildFilename} from './downloadStore'
-import {queueCacheRequest, postQueueCache} from './queueCacheStore'
+import {queueCacheRequests, postQueueCache} from './queueCacheStore'
 /* S3b（2027-01-02）记账本：入队那一刻记下这条在线歌的来源与取链参数（本地文件不记） */
 import {mintWrite, PROVIDER_KUWO, PROVIDER_RECORD} from './mintBook'
 import {entityTrack, resolveEntityTracks, entityShouldFetchNextPage, MAX_ENTITY_SONGS, MAX_ENTITY_PAGES} from './entityQueue'
@@ -1187,13 +1187,19 @@ export default class Sources extends Component {
 
 	/** 在线点歌：POST /api/queue/cache（先入队再后台缓存）；请求形状由 queueCacheStore 生成 */
 	postAddPlay(tracks) {
-		var req = queueCacheRequest('play', tracks);
-		return fetch(req.url, req.options).then(function (response) {
-			if (!response.ok) {
-				throw new Error(t('errors.httpFailed', {status: response.status}));
-			}
-			return response;
+		var reqs = queueCacheRequests('play', tracks);
+		var chain = Promise.resolve({ok: true, status: 200});
+		reqs.forEach(function (req) {
+			chain = chain.then(function () {
+				return fetch(req.url, req.options).then(function (response) {
+					if (!response.ok) {
+						throw new Error(t('errors.httpFailed', {status: response.status}));
+					}
+					return response;
+				});
+			});
 		});
+		return chain;
 	}
 
 	// 注入头（kw.js 常量逐字两键）→ 代流的 h（base64，走 G3 的 b64Json，中文按 UTF-8 字节上线）
@@ -2131,8 +2137,7 @@ export default class Sources extends Component {
 				name: song, song: song, singer: '', duration: 0,
 				url: playUrl, target: url
 			});
-			var req = queueCacheRequest('play', tracks);
-			return fetch(req.url, req.options).then(function (response) {
+			return self.postAddPlay(tracks).then(function (response) {
 				self.setState({playBusy: false});
 				if (!response.ok) {
 					var err = new Error(t('errors.httpFailed', {status: response.status}));

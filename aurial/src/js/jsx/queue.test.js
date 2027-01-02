@@ -290,8 +290,8 @@ var storageInSources = (SOURCES_SRC.match(/(localStorage|sessionStorage)\.(getIt
 var storageInMint = (fs.readFileSync(path.join(JSX_DIR, 'mintBook.js'), 'utf8').match(/(localStorage|sessionStorage)\.(getItem|setItem|removeItem|clear)/g) || []).length;
 /* 2.0.0 server-side mint book: +1 fetch in queue.js (GET /api/mint-book?fp=)
    and +1 in mintBook.js (POST /api/mint-book after enqueue); sources stays 4. */
-step('fetch-call-sites-sources4-queue2-mint1',
-	fetchIn.sources === 4 && fetchIn.queue === 2 && fetchIn.mint === 1,
+step('fetch-call-sites-sources3-queue2-mint1',
+	fetchIn.sources === 3 && fetchIn.queue === 2 && fetchIn.mint === 1,
 	'sources=' + fetchIn.sources + ' queue=' + fetchIn.queue + ' mint=' + fetchIn.mint);
 step('sources-localstorage-sites-stay-7-and-mint-owns-its-storage',
 	storageInSources === 7 && storageInMint === 1,
@@ -315,7 +315,7 @@ step('refetch-uses-only-existing-request-functions',
 	/relayTargetUrl\(link\.url, KUWO_HOMEPAGE, kuwoHeadersJson\(\)\)/.test(refetchBody) &&
 	/this\.hostRequest\(record, 'musicUrl', key/.test(refetchBody) &&
 	/relayTargetUrl\(target, record\.homepage, record\.headersJson\)/.test(refetchBody) &&
-	(fetchIn.sources === 4),
+	(fetchIn.sources === 3),
 	'bodyLen=' + refetchBody.length);
 
 step('refetch-runs-only-in-the-always-mounted-results-instance',
@@ -326,7 +326,7 @@ step('refetch-runs-only-in-the-always-mounted-results-instance',
 
 step('refetch-replies-through-mintRefetchResult-only',
 	(SOURCES_SRC.match(/event: 'mintRefetchResult'/g) || []).length === 1 &&
-	(fetchIn.sources === 4) &&
+	(fetchIn.sources === 3) &&
 	(refetchBody.indexOf('fetch(') < 0) &&
 	/event: 'mintRefetch'/.test(QUEUE_SRC),
 	'replySites=' + (SOURCES_SRC.match(/event: 'mintRefetchResult'/g) || []).length + ' bodyFetch=' + refetchBody.indexOf('fetch('));

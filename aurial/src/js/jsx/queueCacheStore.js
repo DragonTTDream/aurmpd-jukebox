@@ -38,10 +38,7 @@ function toCacheTrack(t) {
 	};
 }
 
-/* action: 'play' (point-and-play) or 'add' (enqueue only). */
-function queueCacheRequest(action, tracks) {
-	var list = tracks instanceof Array ? tracks : (tracks ? [tracks] : []);
-	var online = list.length > 0 && list.every(isCacheableOnlineTrack);
+function buildDescriptor(action, list, online, original) {
 	if (online) {
 		return {
 			url: API.QUEUE_CACHE,
@@ -60,6 +57,7 @@ function queueCacheRequest(action, tracks) {
 	}
 	/* Local / Subsonic / already-downloaded playlists stay on the old endpoints. */
 	var endpoint = queueAddEndpoint(action);
+	var body = (list.length === 1 && original && !Array.isArray(original)) ? original : list;
 	return {
 		url: endpoint,
 		options: {
@@ -68,31 +66,62 @@ function queueCacheRequest(action, tracks) {
 				'Content-Type': 'application/json',
 				'Accept': 'application/json'
 			},
-			body: JSON.stringify(tracks)
+			body: JSON.stringify(body)
 		}
 	};
 }
 
+/* Split a mixed batch into contiguous online/local runs, preserving order.
+ * Only the first run keeps the original action (play/add); later runs always enqueue
+ * with 'add' so a 'play' request still plays just the first track. */
+function queueCacheRequests(action, tracks) {
+	var list = tracks instanceof Array ? tracks : (tracks ? [tracks] : []);
+	if (list.length === 0) return [buildDescriptor(action, list, false, tracks)];
+	var out = [];
+	var i = 0;
+	var first = true;
+	while (i < list.length) {
+		var online = isCacheableOnlineTrack(list[i]);
+		var j = i + 1;
+		while (j < list.length && isCacheableOnlineTrack(list[j]) === online) j++;
+		var seg = list.slice(i, j);
+		out.push(buildDescriptor(first ? action : 'add', seg, online, tracks));
+		first = false;
+		i = j;
+	}
+	return out;
+}
+
+/* action: 'play' (point-and-play) or 'add' (enqueue only). Kept for callers/tests that
+ * only need the single-request (homogeneous) case. */
+function queueCacheRequest(action, tracks) {
+	return queueCacheRequests(action, tracks)[0];
+}
+
 /*
- * POST a whole batch in one request (2026-12-31).
- * Used by the entity/playlist enqueue path in sources.js: the caller resolves
- * every play url first and sends one descriptor, so a 50-track playlist is one
- * POST /api/queue/cache action=add instead of 50 enqueue events/POSTs.
- * The fetch lives here (new module) so sources.js keeps its 4 fetch call sites.
- * Rejects with err.status on a non-2xx response.
+ * POST a batch, splitting mixed online/local tracks into ordered requests.
+ * Used by entity/playlist enqueue paths and player ADD/ADDPLAY. Rejects with
+ * err.status on a non-2xx response.
  */
 function postQueueCache(action, tracks) {
-	var req = queueCacheRequest(action, tracks);
-	return fetch(req.url, req.options).then(function (response) {
-		if (response.ok) return response.json();
-		var err = new Error('HTTP ' + response.status);
-		err.status = response.status;
-		throw err;
+	var reqs = queueCacheRequests(action, tracks);
+	var chain = Promise.resolve(null);
+	reqs.forEach(function (req) {
+		chain = chain.then(function () {
+			return fetch(req.url, req.options).then(function (response) {
+				if (response.ok) return response.json();
+				var err = new Error('HTTP ' + response.status);
+				err.status = response.status;
+				throw err;
+			});
+		});
 	});
+	return chain;
 }
 
 module.exports = {
 	isCacheableOnlineTrack: isCacheableOnlineTrack,
 	queueCacheRequest: queueCacheRequest,
+	queueCacheRequests: queueCacheRequests,
 	postQueueCache: postQueueCache
 };

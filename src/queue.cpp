@@ -74,8 +74,9 @@ bool  Queue::erase(const Song& song){
 bool Queue::updateSonge(const Song& song){
     for (auto it = m_songQueue.begin(); it != m_songQueue.end(); ++it) {
         if (it->getQueueSId() == song.getQueueSId()) {
-            m_songQueue.erase(it);
-            addSong(song);
+            /* 原地替换：旧实现 erase + push_back 会把被更新的条目挪到队尾，
+             * 仅更新 stale/元数据就会打乱 /api/queue 与重启快照的顺序。 */
+            *it = song;
             return true;
         }
     }

@@ -710,8 +710,9 @@ function main() {
 			'dir=' + browseBox.querySelectorAll('.ui6-browse-dir').length +
 			' song=' + browseBox.querySelectorAll('.ui6-browse-song').length +
 			' pl=' + browseBox.querySelectorAll('.ui6-browse-pl').length);
-		step('browse-directory-row-shows-server-dir-path',
-			browseText('.ui6-browse-dir', '.ui6-browse-dir-text') === 'Jay/Fantasy',
+		step('browse-directory-row-shows-basename-with-full-path-title',
+			browseText('.ui6-browse-dir', '.ui6-browse-dir-text') === 'Fantasy' &&
+			browseBox.querySelector('.ui6-browse-dir .ui6-browse-dir-text').getAttribute('title') === 'Jay/Fantasy',
 			'text=' + JSON.stringify(browseText('.ui6-browse-dir', '.ui6-browse-dir-text')));
 		step('browse-song-row-shows-title-and-duration-from-server',
 			browseText('.ui6-browse-song', '.ui6-browse-title') === 'Cowboy Busy' &&
@@ -734,6 +735,9 @@ function main() {
 		step('browse-load-more-sends-next-offset',
 			sent.join('|').indexOf('MPD_API_GET_BROWSE,137,/') >= 0,
 			'sent=' + sent.join('|'));
+		// server replies in order: consume the load-more pending before the next request
+		events.publish({event: 'mpdMessage', data: {type: 'browse', data: []}});
+		await tick();
 		var upBtn = browseBox.querySelector('.ui6-browse-up');
 		step('browse-root-path-shown-and-up-disabled-at-root',
 			browseBox.querySelector('.ui6-browse-path').textContent === i18nT('browse.rootCache') &&
@@ -1200,7 +1204,7 @@ function main() {
 		var fetchNp = (fs.readFileSync(NOWPLAYING_PATH, 'utf8').match(/fetch\(/g) || []).length;
 		var fetchPb = (fs.readFileSync(PLAYER_PATH, 'utf8').match(/fetch\(/g) || []).length;
 		step('vinyl-new-code-adds-zero-fetch-call-sites',
-			fetchVinyl === 0 && fetchNp === 2 && fetchPb === 5,
+			fetchVinyl === 0 && fetchNp === 2 && fetchPb === 3,
 			'vinyl=' + fetchVinyl + ' nowplaying=' + fetchNp + ' player=' + fetchPb);
 
 		/* CSS side, read-file assertions like the ones above: the keyframes, the two

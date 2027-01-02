@@ -88,7 +88,12 @@ export default class LibraryBrowse extends Component {
 		this.clearSearch = this.clearSearch.bind(this);
 		this.openDir = this.openDir.bind(this);
 		this.searchTimer = null;
+		/* Browse/search replies carry no request id. WebSocket replies are in-order
+		 * with the commands we send, so keep a FIFO of pending requests and only
+		 * apply the reply of the latest browse/search; stale replies are dropped. */
+		this.browseSeq = 0;
 		this.searchSeq = 0;
+		this._pending = [];
 		this.goUp = this.goUp.bind(this);
 		this.enqueueSong = this.enqueueSong.bind(this);
 		this.playSong = this.playSong.bind(this);
@@ -101,6 +106,7 @@ export default class LibraryBrowse extends Component {
 
 	componentWillUnmount() {
 		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+		this._pending = [];
 		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
 			this.props.events.unsubscribe(this._eventSub);
 		}
@@ -111,6 +117,9 @@ export default class LibraryBrowse extends Component {
 		var p = String(path == null ? ROOT : path);
 		if (p === '') p = ROOT;
 		var off = Number(offset) > 0 ? Math.floor(Number(offset)) : 0;
+		this.browseSeq++;
+		this._pending.push({kind: 'browse', seq: this.browseSeq, path: p, offset: off,
+			root: (p === USER_ROOT || p.indexOf(USER_ROOT + '/') === 0) ? 'user' : 'cache'});
 		var more = off > 0 && !this.state.loading;
 		this.setState({loading: !more, loadingMore: more, error: '', pendingOffset: off});
 		sendCommand(EVENTS.MPD_API_GET_BROWSE + ',' + off + ',' + p);
@@ -151,13 +160,15 @@ export default class LibraryBrowse extends Component {
 		if (q === '') return;
 		q = q.replace(/[\r\n]/g, ' ');
 		this.searchSeq++;
+		this._pending.push({kind: 'search', seq: this.searchSeq, term: q,
+			root: (this.state.path === USER_ROOT || String(this.state.path || '').indexOf(USER_ROOT + '/') === 0) ? 'user' : 'cache'});
 		this.setState({searchTerm: q, searching: true, searchResults: [], searchWrapped: false, searchError: ''});
 		sendCommand(EVENTS.MPD_API_SEARCH + ',' + q);
 	}
 
 	clearSearch() {
 		if (this.searchTimer) { clearTimeout(this.searchTimer); this.searchTimer = null; }
-		this.searchSeq++;
+		this.searchSeq++;   /* invalidates any in-flight search reply */
 		if (this.searchInput) this.searchInput.value = '';
 		this.setState({search: '', searchTerm: '', searching: false, searchResults: [], searchWrapped: false, searchError: ''});
 	}
@@ -166,22 +177,34 @@ export default class LibraryBrowse extends Component {
 		if (event.event !== 'mpdMessage') return;
 		var msg = event.data;
 		if (!msg) return;
-		// 2.0.0: errors (e.g. MPD "No such directory") used to leave the view stuck on
-		// "loading this folder" forever; show the server message instead.
+		var takePending = function (kind) {
+			for (var i = 0; i < this._pending.length; i++) {
+				if (this._pending[i].kind === kind) return this._pending.splice(i, 1)[0];
+			}
+			return null;
+		}.bind(this);
 		if (msg.type === 'error') {
-			if (this.state.searching) {
-				this.setState({searching: false, searchError: String(msg.data || 'error')});
+			/* One MPD reply per command, in order => an error belongs to the oldest pending request. */
+			var perr = this._pending.shift();
+			if (!perr) {
+				if (this.state.searching) this.setState({searching: false, searchError: String(msg.data || 'error')});
+				else if (this.state.loading || this.state.loadingMore) this.setState({loading: false, loadingMore: false, pendingOffset: 0, error: String(msg.data || 'error')});
 				return;
 			}
-			if (!this.state.loading && !this.state.loadingMore) return;
-			this.setState({loading: false, loadingMore: false, pendingOffset: 0,
-				error: String(msg.data || 'error')});
+			if (perr.kind === 'search') {
+				if (perr.seq !== this.searchSeq) return;
+				this.setState({searching: false, searchError: String(msg.data || 'error')});
+			} else {
+				if (perr.seq !== this.browseSeq) return;
+				this.setState({loading: false, loadingMore: false, pendingOffset: 0, error: String(msg.data || 'error')});
+			}
 			return;
 		}
 		if (msg.type === EVENTS.SEARCH) {
-			if (!this.state.searching) return;
+			var reqS = takePending('search');
+			if (!reqS || reqS.seq !== this.searchSeq || !this.state.searching) return;
 			var sraw = Array.isArray(msg.data) ? msg.data : [];
-			var isUserRoot = this.state.root === 'user';
+			var isUserRoot = reqS.root === 'user';
 			var results = [];
 			var swrapped = false;
 			for (var k = 0; k < sraw.length; k++) {
@@ -199,7 +222,8 @@ export default class LibraryBrowse extends Component {
 			return;
 		}
 		if (msg.type !== EVENTS.BROWSE) return;
-		// 服务端 browse 回包不带请求路径，按「最近一次请求」归属：只认在飞请求期间的回包
+		var reqB = takePending('browse');
+		if (!reqB || reqB.seq !== this.browseSeq) return;
 		if (!this.state.loading && !this.state.loadingMore) return;
 		var raw = Array.isArray(msg.data) ? msg.data : [];
 		var entries = [];
@@ -209,11 +233,11 @@ export default class LibraryBrowse extends Component {
 			if (kind === 'wrap') { wrap = Number(raw[i].count) || 0; continue; }
 			if (kind === null) continue;
 			/* 缓存根不列出 local：它是用户自定义音乐目录的 junction，单独归「用户自定义音乐目录」根 */
-			if (kind === 'directory' && this.state.root === 'cache' &&
+			if (kind === 'directory' && reqB.root === 'cache' &&
 				String(raw[i].dir || '') === USER_ROOT) continue;
 			entries.push({kind: kind, raw: raw[i]});
 		}
-		var off = Number(this.state.pendingOffset) || 0;
+		var off = Number(reqB.offset) || 0;
 		var merged = off > 0 ? (this.state.entries || []).concat(entries) : entries;
 		this.setState({entries: merged, wrap: wrap, offset: off, pendingOffset: 0,
 			loading: false, loadingMore: false, error: ''});
@@ -283,7 +307,7 @@ export default class LibraryBrowse extends Component {
 							<button className="ui6-browse-dir-name" data-dir={entry.raw.dir}
 								onClick={function () { self.openDir(entry); }}>
 								<i className="folder icon"></i>
-								<span className="ui6-browse-dir-text">{entry.raw.dir}</span>
+								<span className="ui6-browse-dir-text" title={entry.raw.dir}>{baseName(entry.raw.dir) || entry.raw.dir}</span>
 							</button>
 							<span className="ui6-browse-kind">{t('browse.directory')}</span>
 						</div>
@@ -293,7 +317,7 @@ export default class LibraryBrowse extends Component {
 					return (
 						<div className="ui6-browse-row ui6-browse-pl" key={prefix + 'p' + i} data-kind="playlist"
 							data-path={entry.raw.plist}>
-							<span className="ui6-browse-pl-name" data-plist={entry.raw.plist}>{entry.raw.plist}</span>
+							<span className="ui6-browse-pl-name" data-plist={entry.raw.plist} title={entry.raw.plist}>{baseName(entry.raw.plist) || entry.raw.plist}</span>
 							<span className="ui6-browse-kind">{t('browse.playlist')}</span>
 						</div>
 					);

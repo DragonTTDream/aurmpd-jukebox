@@ -1,0 +1,39 @@
+[W1 13:41:42] linux gate re-run (build + E2E)
+W1 skipped by request; prior marker=ok
+W1_rc=0 linux_marker=ok
+[W2 13:41:42] windows cross-compile (mingw + libmpdclient 2.28 static)
+[05:41:42] apt: mingw toolchain
+update_rc=0
+apt_rc=0
+toolchain=x86_64-w64-mingw32-gcc (GCC) 14-win32
+dl=200 82816
+sha=3b744c991c2ae9ba80e09a8b73cdbbfe50ef01fa396303757aefe07ccf600d9a want=3b744c991c2ae9ba80e09a8b73cdbbfe50ef01fa396303757aefe07ccf600d9a
+src=/tmp/wk/libmpdclient-2.28
+cross_file_lines=12
+meson_setup_rc=0
+meson_compile_rc=0
+lmc_lib=/tmp/wk/b11/libmpdclient.a bytes=234138
+generated_version_h=/tmp/wk/b11/include/mpd/version.h
+version_h_bytes=947
+hdr=albumart.h async.h audio_format.h binary.h capabilities.h client.h compiler.h connection.h database.h directory.h entity.h error.h feature.h fingerprint.h idle.h list.h meson.build message.h mixer.h mount.h neighbor.h output.h pair.h parser.h partition.h password.h player.h playlist.h position.h protocol.h queue.h readpicture.h recv.h replay_gain.h response.h search.h send.h settings.h socket.h song.h stats.h status.h sticker.h stringnormalization.h tag.h version.h version.h.in
+shim=1 shim_size=38
+toolchain_file=10 lines
+cfg_rc=0
+build_rc=0 warnings=3
+exe_shape=PE32+ executable for MS Windows 5.02 (GUI), x86-64, 18 sections
+exe_bytes=3489591
+exe_sha256=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d
+tray_shape=PE32+ executable for MS Windows 5.02 (GUI), x86-64, 19 sections
+tray_bytes=449692
+tray_sha256=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd
+tray_imports=ole32.dll ADVAPI32.dll KERNEL32.dll msvcrt.dll SHELL32.dll USER32.dll 
+imports=ADVAPI32.dll KERNEL32.dll msvcrt.dll WINMM.dll WS2_32.dll 
+staged_bytes=3489591
+staged_sha=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d
+staged_tray_bytes=449692
+staged_tray_sha=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd
+W2-DONE
+rc=0 tag=w2
+[W3 13:43:01] closing assertions
+host_tray_sha=abe663e7f5cbf3a21a172b74b82dcc0e6cb814cda2014e7081c89bc82075e0fd
+host_sha=08a5fd0f3ad2c83858b15509ca71afbbef322e0512310e1a2c0b313745c9678d

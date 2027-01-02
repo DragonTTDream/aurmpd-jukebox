@@ -61,6 +61,7 @@ export default class PlayerQueue extends Component {
 		dlRunning: false,
 		dlStatus: '',
 		dlError: '',
+		favError: '',
 		/* S3b：queue_sid -> 标记（'stale' | 'refetching' | 'failed' | 'manual'），加一行卡片内提示 */
 		stale: {},
 		staleNote: ''
@@ -73,6 +74,7 @@ export default class PlayerQueue extends Component {
 		this.setState({favorites: getFavorites(), favFolders: getFolders()});
 	}
 	componentWillUnmount(){
+		this._queueReq = (this._queueReq || 0) + 1;
 		if (this.unsubFav) { this.unsubFav(); this.unsubFav = null; }
 		if (this.unsubFolders) { this.unsubFolders(); this.unsubFolders = null; }
 		if (this._eventSub && this.props && this.props.events && typeof this.props.events.unsubscribe == 'function') {
@@ -101,7 +103,10 @@ export default class PlayerQueue extends Component {
 		var folder = String(this.state.favFolder || 'default');
 		var wasFav = isFavorite(item, folder);
 		toggleFavorite(item, folder).then(function (ok) {
-			if (!ok) self.setState({dlError: t('fav.failed')});
+			if (!ok) self.setState({favError: t('fav.failed')});
+			else self.setState({favError: ''});
+		}, function () {
+			self.setState({favError: t('fav.failed')});
 		});
 	}
 	/* Batch download: queue entries, at most two curl tasks in flight at once. */
@@ -366,7 +371,8 @@ export default class PlayerQueue extends Component {
 				break;
 			case "mpdMessage": this.onMpdMessage(event.data); break;
 			case "mintRefetchResult": this.onRefetchResult(event.data); break;
-			case "playerEnqueued":
+			case "playerEnqueued": {
+				var reqId = (this._queueReq = (this._queueReq || 0) + 1);
 				fetch(API.QUEUE)
 				.then(response =>{
 					if (!response.ok) {
@@ -375,6 +381,7 @@ export default class PlayerQueue extends Component {
 					return response.json();//注意：返回的是JavaScript 对象
 				})
 				.then((data) => {
+					if (reqId !== this._queueReq) return;
 					// D9（spec/ui6b.md §一 D9）：入口兜底，非数组一律当空队列
 					var list = Array.isArray(data) ? data : [];
 					this.setState({queue: list});
@@ -382,9 +389,12 @@ export default class PlayerQueue extends Component {
 					this.scanStale(list);   // S3b: 队列数据入口检测 stale
 				})
 				.catch(error => {
+					if (reqId !== this._queueReq) return;
 					console.error('request error:', error.message);
+					Messages.message(this.props.events, t('player.queueUpdateFailed', {error: error.message}), 'error', 'warning sign');
 				});
 				break;
+			}
 		}
 	}
 
@@ -526,6 +536,7 @@ export default class PlayerQueue extends Component {
 					</div>
 				) : null}
 				{this.state.staleNote ? <div className="ui6-q-stale-note" data-stale-note="1">{this.state.staleNote}</div> : null}
+				{this.state.favError ? <div className="ui6-dl-error" data-fav-error="1">{this.state.favError}</div> : null}
 				{this.state.dlError ? <div className="ui6-dl-error">{this.state.dlError}</div> : null}
 				{this.state.dlStatus ? <div className="ui6-dl-status">{this.state.dlStatus}</div> : null}
 			</div>

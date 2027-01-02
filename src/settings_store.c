@@ -140,17 +140,20 @@ static int skip_value(const char *s, size_t n, size_t *i) {
 }
 
 /* Read an integer value at *i; *i moves to its terminator. */
-static int read_int_value(const char *s, size_t n, size_t *i, long *out, const char **why) {
+static int read_int_value(const char *s, size_t n, size_t *i, long long *out, const char **why) {
     size_t p = *i;
-    long v = 0;
+    long long v = 0;
     int neg = 0, digits = 0;
     if (p < n && (s[p] == '-' || s[p] == '+')) {
         if (s[p] == '-') neg = 1;
         p++;
     }
     while (p < n && s[p] >= '0' && s[p] <= '9') {
-        if (v > 4294967295L) { *why = "port value is too large"; return 0; }
-        v = v * 10 + (long) (s[p] - '0');
+        int d = (int) (s[p] - '0');
+        /* Check before multiplying: long is 32-bit on Windows (LLP64), so the
+         * old `v > 4294967295L` guard was always false and huge values wrapped. */
+        if (v > (4294967295LL - d) / 10) { *why = "port value is too large"; return 0; }
+        v = v * 10 + d;
         digits++;
         p++;
     }
@@ -182,7 +185,7 @@ static int parse_port_field(const char *s, size_t n, int *port_out, const char *
         i++;
         skip_ws(s, n, &i);
         if (strcmp(key, "port") == 0) {
-            long v = 0;
+            long long v = 0;
             if (read_int_value(s, n, &i, &v, why) == 0) return 0;
             *port_out = (int) v;
             return 1;
@@ -228,17 +231,18 @@ int settings_read_port(const char *path, int fallback, char *errbuf, size_t errl
 
 /* Read an integer value at *i for the generic field parser (same rules as
  * read_int_value, with key-neutral messages). 2027-01-02, cache-max-files. */
-static int read_int_generic(const char *s, size_t n, size_t *i, long *out, const char **why) {
+static int read_int_generic(const char *s, size_t n, size_t *i, long long *out, const char **why) {
     size_t p = *i;
-    long v = 0;
+    long long v = 0;
     int neg = 0, digits = 0;
     if (p < n && (s[p] == '-' || s[p] == '+')) {
         if (s[p] == '-') neg = 1;
         p++;
     }
     while (p < n && s[p] >= '0' && s[p] <= '9') {
-        if (v > 4294967295L) { *why = "value is too large"; return 0; }
-        v = v * 10 + (long) (s[p] - '0');
+        int d = (int) (s[p] - '0');
+        if (v > (4294967295LL - d) / 10) { *why = "value is too large"; return 0; }
+        v = v * 10 + d;
         digits++;
         p++;
     }
@@ -253,7 +257,7 @@ static int read_int_generic(const char *s, size_t n, size_t *i, long *out, const
 /* Find one integer key in a JSON object. 1 = found (*value set), 0 = not found
  * or the document is unusable (*why explains). Same walker as parse_port_field,
  * only the key is a parameter. */
-static int parse_int_field(const char *s, size_t n, const char *key, long *value, const char **why) {
+static int parse_int_field(const char *s, size_t n, const char *key, long long *value, const char **why) {
     size_t i = 0;
     *why = NULL;
     skip_ws(s, n, &i);
@@ -305,7 +309,7 @@ static size_t read_document(const char *path, char *buf, size_t cap, const char 
 int settings_read_cache_max(const char *path, int fallback, char *errbuf, size_t errlen) {
     char buf[SS_MAX_FILE_BYTES + 1];
     const char *why = NULL;
-    long v = 0;
+    long long v = 0;
     int missing = 0;
     size_t got;
 

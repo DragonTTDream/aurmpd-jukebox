@@ -621,11 +621,15 @@ static int mpd_api_set_audio_device(const char *cmd, char *buffer)
     /* 队列在 mpd 侧，重启 mpd 会丢 —— 先存一份，重连后自动恢复 */
     qsaved = (mpd.conn_state == MPD_CONNECTED) ? audio_queue_save() : -1;
 
-    if (audio_conf_set_device("mpd.conf", devs[found].arg, err, sizeof(err)) != 0)
+    if (audio_conf_set_device("mpd.conf", devs[found].arg, err, sizeof(err)) != 0) {
+        if (qsaved == 0) remove(AUDIO_QUEUE_FILE);
         return audio_err(buffer, err);
+    }
 
-    if (audio_write_restart_request(devs[found].id) != 0)
+    if (audio_write_restart_request(devs[found].id) != 0) {
+        if (qsaved == 0) remove(AUDIO_QUEUE_FILE);
         return audio_err(buffer, "cannot write .mpd/restart-request (is winaurmpd.exe running here?)");
+    }
 
     s_audio_restart_pending = 1;
     s_audio_restart_deadline = time(NULL) + AUDIO_RESTART_TIMEOUT;
@@ -979,6 +983,8 @@ out_update_url:
             break;
         case MPD_API_GET_BROWSE:
             p_charbuf = strdup(wm->data.buf);
+            if (p_charbuf == NULL)
+                break;
             if(strcmp(strtok(p_charbuf, ","), "MPD_API_GET_BROWSE"))
                 goto out_browse;
 
@@ -988,6 +994,8 @@ out_update_url:
 
 			free(p_charbuf);
             p_charbuf = strdup(wm->data.buf);
+            if (p_charbuf == NULL)
+                break;
             n = mpd_put_browse(mpd.buf, get_arg2(p_charbuf), uint_buf);
 out_browse:
 			free(p_charbuf);
@@ -1120,25 +1128,18 @@ out_search:
             free(p_charbuf);
             break;
         case MPD_API_SEND_MESSAGE:
-            p_charbuf = strdup(wm->data.buf);
-            if(strcmp(strtok(p_charbuf, ","), "MPD_API_SEND_MESSAGE"))
-				goto out_send_message;
-
-            if((token = strtok(NULL, ",")) == NULL)
-                goto out_send_message;
-
-			free(p_charbuf);
             p_charbuf = strdup(get_arg1(wm->data.buf));
-
-            if ( strtok(p_charbuf, ",") == NULL )
-                goto out_send_message;
-
-            if ( (token = strtok(NULL, ",")) == NULL )
-                goto out_send_message;
-
-			mpd_run_send_message(mpd.conn, p_charbuf, token);
-out_send_message:
+            if (p_charbuf == NULL)
+                break;
+            /* channel is the first token; the message is everything after the
+             * next comma (commas inside the message must survive verbatim). */
+            token = strchr(p_charbuf, ',');
+            if (token != NULL && p_charbuf[0] != '\0' && token[1] != '\0') {
+                *token = '\0';
+                mpd_run_send_message(mpd.conn, p_charbuf, token + 1);
+            }
             free(p_charbuf);
+            p_charbuf = NULL;
             break;
 #ifdef WITH_MPD_HOST_CHANGE
         /* Commands allowed when disconnected from MPD server */
@@ -1228,15 +1229,27 @@ out_set_pass:
 
     if (n >= (size_t) MAX_SIZE) n = (size_t) MAX_SIZE - 1;
 
+    /* Copy the reply while mpd_lock is still held: mpd.buf is shared with the
+     * 1Hz poll thread (mpd_put_state writes the same buffer). Sending after
+     * unlock directly from mpd.buf could race and corrupt/garble the reply. */
+    char *reply_copy = NULL;
+    if (n > 0) {
+        reply_copy = (char *) malloc(n + 1);
+        if (reply_copy != NULL) {
+            memcpy(reply_copy, mpd.buf, n);
+            reply_copy[n] = '\0';
+        }
+    }
     mpd_unlock();
 
-    if(n > 0){
+    if (reply_copy != NULL) {
         /* 2.0.0: command replies go straight to the requesting WS connection.
          * Previously they went through mg_wakeup (UDP socketpair); a big browse
          * reply (100+ tracks) exceeded the datagram handling and was silently
          * dropped, leaving the UI stuck on "loading this folder". */
         (void) p;
-        mg_ws_send(c, mpd.buf, n, WEBSOCKET_OP_TEXT);
+        mg_ws_send(c, reply_copy, n, WEBSOCKET_OP_TEXT);
+        free(reply_copy);
     }
     return;
 }

@@ -179,7 +179,7 @@ step('storage-call-sites-unchanged-7-and-no-sessionStorage',
 var fetchSites = (src.match(/fetch\(/g) || []).length;
 var relayWrap = src.indexOf("relayWrappedUrl(String(target || ''), relayBase(), this.kuwoHeadersB64())");
 step('fetch-call-sites-unchanged-4-and-kuwo-path-relay-wrapped',
-	fetchSites === 4 && relayWrap >= 0,
+	fetchSites === 3 && relayWrap >= 0,
 	'fetch=' + fetchSites + ' relayWrappedAt=' + relayWrap);
 
 /* 13. 平台端点字面量只许待在注释里（直连 wapi 必被 CORS 挡 ⇒ 一律经代流，端点常量只在 kw.js） */

@@ -1,0 +1,75 @@
+apt_rc=0
+build_rc=0 bin=963424
+2027-01-02T05:55:41 decoder: Decoder plugin "wildmidi" is unavailable: configuration file does not exist: /etc/timidity/timidity.cfg
+2027-01-02T05:55:41 exception: Failed to open "/tmp/mpd2/database": No such file or directory
+post_set={"default":"/root/Music","dir":"/tmp/locallib","effective":"/tmp/locallib","exists":true,"link":"local","linked":true,"ok":true}
+albums_n=36 albums=Album 01,Album 02,Album 03,Album 04,Album 05,Album 06,
+queue_body_len=353
+queue_post=200 qlen=2
+mpc_status=Tester - Song One [playing] #1/2   0:03/1:00 (5%) volume:100%   repeat: off   random: off   single: off   consume: off 
+mpc_list=0123456789abcdef.mp3,local/a01.mp3,local/a02.mp3,local/a03.mp3,local/a04.mp3,local/a05.mp3,local/a06.mp3,local/a07.mp3,local/a08.mp3,local/a09.mp3,local/a10.mp3,local/a11.mp3,local/a12.mp3,local/a13.mp3,local/a14.mp3,local/a15.mp3,local/a16.mp3,local/a17.mp3,local/a18.mp3,local/a19.mp3,local/a20.mp3,local/a21.mp3,local/a22.mp3,local/a23.mp3,local/a24.mp3,local/a25.mp3,local/a26.mp3,local/a27.mp3,local/a28.mp3,local/a29.mp3,local/a30.mp3,local/a31.mp3,local/a32.mp3,local/a33.mp3,local/a34.mp3,local/a35.mp3,local/local1.mp3,local/local2.mp3,
+FACTS {"vinyl": true, "spin": "1", "fig": true, "arm": false, "anim": "ui6-vinyl-spin 20s", "vinylTop": 130, "vinylBottom": 350, "tagsBottom": 394, "tagsInCover": false, "tagsInInfo": true, "sign": "aurmpd · 点歌机 v2.0.0", "topver": "v2.0.0"}
+shot P2_nowplaying_full.png bytes=128941
+shot P2_vinyl_cover_t0.png bytes=109526
+shot P2_vinyl_cover_t1.png bytes=108876
+TABS ["general", "playback", "library", "sources", "service", "subsonic"]
+TABSTATE {"libSection": "block", "langSection": "none", "playSection": "none", "subSection": "none"}
+SETTINGS_STYLE {"hColor": "rgb(232, 234, 237)", "labColor": "rgb(207, 214, 222)", "inpBg": "rgb(27, 31, 36)", "inpColor": "rgb(232, 234, 237)", "hintColor": "rgb(154, 164, 174)", "tabsBg": "rgb(35, 40, 48)", "btnW": -1, "cardW": 900, "btnRight": -1, "cardRight": 916}
+shot P2_settings_full.png bytes=116864
+SETTINGS {"block": true, "dir": "/tmp/locallib", "eff": "/tmp/locallib", "input": "/tmp/locallib", "text": "本地曲库目录音乐文件夹浏览…该文件夹下的音乐文件会出现在「本地曲库」里。留空则使用系统默认的「音乐」文件夹。当前目录：/tmp/locallib保存"}
+shot P2_settings_locallib_block.png bytes=40233
+PICKER1 {"open": true, "path": "/tmp/locallib", "dirs": 1, "roots": 1, "sub": "sub1"}
+shot P2_dirbrowser_open.png bytes=19583
+shot P2_settings_picker.png bytes=123497
+PICKER2 {"path": "/tmp/locallib/sub1"}
+PICKER3 {"path": "/tmp/locallib"}
+PICKER4 {"open": false, "input": "/tmp/locallib"}
+TABSTATE2 {"playSection": "block", "libSection": "none"}
+shot P2_settings_playback.png bytes=108001
+TABSTATE3 {"sub": "block", "play": "none", "inputs": 3, "demo": true, "test": 2}
+shot P2_settings_subsonic.png bytes=120456
+SCROLLBOX {"rows": 36, "more": false, "moreText": "", "overflow": "auto", "clientH": 469, "scrollH": 2282}
+shot P2_lib_scrollbox.png bytes=172206
+shot P2_locallib_view.png bytes=172150
+LOCALLIB720 {"cardH": 568, "listH": 289, "scrollH": 2282, "innerH": 720, "docH": 720}
+shot P2_locallib_expanded.png bytes=172934
+LOCALLIB {"card": true, "text": "本地曲库本地曲库全选加入所选（0）扫描曲库Album 01[2024] 1 首播放入队Track 01Tester - Album 01Album 02[2024] 1 首播放入队Album 03[2024] 1 首播放入队Album 04[2024] 1 首播放入队Album 05[2024] 1 首播放入队Album 06[2024] 1 首播放入队Album 07[2024] 1 首播放入队Album 08[2024] 1 首播放入队Album 09[2024] 1 首播放入队Album 10[2024] 1 首播放入队Album 11[2024] 1 首播放入队Album 12[2024] 1 首播放入队Album 13[2024] 1 首播放入队Album 14[2024] 1 首播放入队Album 15[2024] 1 首播放入队Album 16[2024] 1 首播放入队Album 17[2024] 1 首播放入队Album 18[2024] 1 首播放入队Album 19[2024] 1 首播放入队Album 20[2024] 1 首播放入队Album 21[2024] 1 首播放入队Album 22[2024] 1 首播放入队Album 23[2024] 1 首播放入队Album 24[2024] 1 首播放入队Album 25[2024] 1 首播放入队Album 26[2024] 1 首播放入队Album 27[2024] 1 首播放入队Album 28[2024] 1 首播放入队Album 29[2024] 1 首播放入队Album 30[2024] 1 首播放入队Album 31[2024] 1 首播放入队Album 32[2024] 1 首播放入队Album 33[2024] 1 首播放入队Album 34[2024] 1 首播放入队Album 35[2024] 1 首播放入队My Album[2024] 2 首播放入队", "albums": 36, "rows": 1, "rowsText": "Track 01Tester - Album 01"}
+NAV {"count": 7, "ids": ["search", "local", "browse", "libsearch", "playlists", "queue", "favorites"]}
+BROWSE_CACHE {"root": "cache", "path": "缓存", "loading": "0", "dirs": 0, "songs": 1, "hasLocal": false, "roots": 2}
+shot P2_browse_cache.png bytes=124403
+BROWSE_USER {"root": "user", "path": "用户自定义音乐目录", "loading": "0", "dirs": 1, "songs": 37}
+shot P2_browse_user.png bytes=165003
+BROWSE_SEARCH_USER {"area": true, "rows": 35, "status": "匹配“Track”的单曲（35 首）", "dirs": 0}
+shot P2_browse_search.png bytes=169607
+BROWSE_SEARCH_CACHE {"area": true, "rows": 1, "titles": ["Cached Track - Online"]}
+LIBSEARCH {"hasList": true, "rows": 36, "val": "Track"}
+VIEWS900 {"browse": {"view": "browse", "cardH": 748, "cardW": 816, "innerH": 900, "innerW": 1440, "docH": 900, "docW": 1440, "panelDisplay": "none", "scrollOverflow": "auto", "scrollH": 572, "clientH": 572, "sideH": 748}, "local": {"view": "local", "cardH": 748, "cardW": 816, "innerH": 900, "innerW": 1440, "docH": 900, "docW": 1440, "panelDisplay": "none", "scrollOverflow": "auto", "scrollH": 0, "clientH": 0, "sideH": 748}, "libsearch": {"view": "libsearch", "cardH": 748, "cardW": 816, "innerH": 900, "innerW": 1440, "docH": 900, "docW": 1440, "panelDisplay": "none", "scrollOverflow": "auto", "scrollH": 1486, "clientH": 641, "sideH": 748}, "playlists": {"view": "playlists", "cardH": 748, "cardW": 816, "innerH": 900, "innerW": 1440, "docH": 900, "docW": 1440, "panelDisplay": "none", "scrollOverflow": "auto", "scrollH": 685, "clientH": 685, "sideH": 748}}
+VIEWS720 {"cardH": 568, "innerH": 720, "docH": 720}
+VIEWS1200x720 {"cardH": 568, "cardW": 576, "innerH": 720, "innerW": 1200, "docW": 1200}
+MOBILE_NP {"coverW": 220, "coverH": 220, "vinylW": 220, "vinylH": 220, "tagsInCover": false, "tagsInInfo": true, "stateIconContent": "\"\"", "srcIconContent": "\"\"", "badgeRights": [89, 174, 258], "cardRight": 378, "innerW": 390, "docW": 390}
+shot P2_nowplaying_mobile.png bytes=76868
+MOBILE_SETTINGS {"view": "settings", "tabsCols": "96.6562px 96.6719px 96.6562px", "tabH": 36, "tabsW": 316, "labColor": "rgb(207, 214, 222)", "innerW": 390, "docW": 390, "cardTop": 101, "srcTop": 1062, "cardRight": 378}
+shot P2_settings_mobile.png bytes=46718
+ASSERT OK vinyl=True spin=1 anim=ui6-vinyl-spin 20s above=None ver=v2.0.0 block=True lib_text_has_local=True frames=109526/108876
+GATE cmd='python3 /drv.py' exit=0 files=%s card=preview200
+driver_rc=0
+aur_log_tail=5c873945 2 main.cpp:148:server_callback GET /css/aurial_200.png 0 -> 304 58 5c874a11 2 main.cpp:159:server_callback mg_ws_message : MPD_API_SEARCH,Track len:20 5c875503 2 main.cpp:159:server_callback mg_ws_message : MPD_API_GET_PLAYLISTS len:21 5c875c75 2 main.cpp:159:server_callback mg_ws_message : MPD_API_GET_BROWSE,0,/ len:22 5c8770d6 2 main.cpp:148:server_callback GET /api/queue 0 -> 200 459 5c8770d6 2 main.cpp:148:
+mpd_log_tail=2027-01-02T05:55:48 update: added local/a32.mp3 2027-01-02T05:55:48 update: added local/a33.mp3 2027-01-02T05:55:48 update: added local/a34.mp3 2027-01-02T05:55:48 update: added local/a35.mp3 2027-01-02T05:56:41 exception: Failed to create Avahi client: Daemon not running 2027-01-02T05:56:55 player: played "local/local1.mp3" 
+montage_rc=0
+-rw-r--r--. 1 root root 172150 Jan  2 05:56 P2_locallib_view.png
+-rw-r--r--. 1 root root 128941 Jan  2 05:56 P2_nowplaying_full.png
+-rw-r--r--. 1 root root  76868 Jan  2 05:57 P2_nowplaying_mobile.png
+-rw-r--r--. 1 root root 116864 Jan  2 05:56 P2_settings_full.png
+-rw-r--r--. 1 root root  40233 Jan  2 05:56 P2_settings_locallib_block.png
+-rw-r--r--. 1 root root  46718 Jan  2 05:57 P2_settings_mobile.png
+-rw-r--r--. 1 root root 123497 Jan  2 05:56 P2_settings_picker.png
+-rw-r--r--. 1 root root 108001 Jan  2 05:56 P2_settings_playback.png
+-rw-r--r--. 1 root root 120456 Jan  2 05:56 P2_settings_subsonic.png
+-rw-r--r--. 1 root root 109526 Jan  2 05:56 P2_vinyl_cover_t0.png
+-rw-r--r--. 1 root root 108876 Jan  2 05:56 P2_vinyl_cover_t1.png
+-rw-r--r--. 1 root root 471144 Jan  2 05:57 sheet.png
+PV-DONE
+docker_rc=0
+pngs=18
+run_rc=0 ok=1 npng=18
+marker=preview-ok npng=18

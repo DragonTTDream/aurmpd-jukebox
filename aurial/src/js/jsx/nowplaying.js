@@ -250,6 +250,12 @@ export default class NowPlaying extends Component {
 		.catch(error => {
 			if (reqId !== this._queueReq) return;
 			console.error('request error:', error.message);
+			if (this.props.events) {
+				this.props.events.publish({
+					event: 'message',
+					data: {text: t('player.queueUpdateFailed', {error: error.message}), type: 'error', icon: 'warning sign'}
+				});
+			}
 		});
 	}
 
@@ -345,28 +351,26 @@ export default class NowPlaying extends Component {
 
 		/** 落地：对号成功进 state.lyric；早到只进按键缓存，缓存里那份不会被别的歌渲染 */
 		function land(result) {
-			if (!cacheOnly) { self.setState({lyric: result}); return; }
+			if (!cacheOnly) { self.setState({lyric: result}); return result; }
 			var cache = {};
 			var old = self.state.lyricCache || {};
 			Object.keys(old).forEach(function (k) { cache[k] = old[k]; });
 			cache[key] = result;
 			self.setState({lyricCache: cache});
+			return result;
 		}
 
 		if (data.error) {
-			land(shell('error', {message: t('lyric.fetchFailed', {error: String(data.error)})}));
-			return;
+			return land(shell('error', {message: t('lyric.fetchFailed', {error: String(data.error)})}));
 		}
 		// 本地条目不发取词请求（spec §一.3 末句）：sources.js 直接回 local 标记 ⇒ 降级形态
 		if (data.local) {
-			land(shell('none', {message: t('lyric.localNote')}));
-			return;
+			return land(shell('none', {message: t('lyric.localNote')}));
 		}
 
 		var parsed = parseLrc(data.lyric);
 		if (!parsed.valid || parsed.lines.length === 0) {
-			land(shell('none', {message: t('lyric.none')}));
-			return;
+			return land(shell('none', {message: t('lyric.none')}));
 		}
 
 		var hasLx = (typeof data.lxlyric === 'string' && data.lxlyric.length > 0);
@@ -378,7 +382,7 @@ export default class NowPlaying extends Component {
 		var tl = (typeof data.tlyric === 'string' && data.tlyric.length > 0) ? parseLrc(data.tlyric) : null;
 		var tlines = (tl && tl.valid) ? shiftLines(tl.lines, tl.offset) : [];
 
-		land(shell('ok', {
+		return land(shell('ok', {
 			raw: parsed.lines, offset: parsed.offset, ktvRaw: ktvRaw, tlines: tlines,
 			hasLx: hasLx, ktvUnparsed: ktvUnparsed
 		}));
@@ -439,9 +443,8 @@ export default class NowPlaying extends Component {
 			hasLx: false, ktvUnparsed: false, message: t('lyric.localLoading')
 		}});
 		fetchLocalLyric(path).then(function (text) {
-			self.applyLyricResult({url: key, lyric: text});
-			var cur = self.state.lyric;
-			var count = (cur && cur.key === key && cur.raw) ? cur.raw.length : 0;
+			var landed = self.applyLyricResult({url: key, lyric: text});
+			var count = (landed && landed.raw) ? landed.raw.length : 0;
 			if (self.props.events) self.props.events.publish({
 				event: 'message',
 				data: {text: t('lyric.localOk', {count: count}), type: 'success', icon: 'music'}
@@ -457,6 +460,7 @@ export default class NowPlaying extends Component {
 
 	/** 粘贴歌词：只在内存里解析、显示（spec §一.5：不写浏览器本地存储、不写文件、不发网络） */
 	onApplyPaste() {
+		if (this.state.playing == null) return;
 		var parsed = parseLrc(this.state.paste);
 		var key = uriOf(this.state.playing);
 		if (!parsed.valid || parsed.lines.length === 0) {
@@ -511,7 +515,7 @@ export default class NowPlaying extends Component {
 		var prefs = this.state.prefs;
 		var lyric = this.state.lyric;
 		var playingKey = uriOf(playing);
-		var lyricOk = !!(lyric && lyric.status === 'ok' && lyric.key === playingKey && lyric.raw.length > 0);
+		var lyricOk = !!(playing != null && lyric && lyric.status === 'ok' && lyric.key === playingKey && lyric.raw.length > 0);
 		var lyricLines = [], lyricIndex = -1, lyricRows = [], lyricKtv = null, lyricTrans = null;
 		if (lyricOk) {
 			var delta = (lyric.offset || 0) + prefs.offset;

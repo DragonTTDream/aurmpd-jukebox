@@ -467,7 +467,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }            
             // 创建系统托盘图标
             NOTIFYICONDATA nid;
-            nid.cbSize = sizeof(NOTIFYICONDATA);
+            ZeroMemory(&nid, sizeof(nid));
+            nid.cbSize = sizeof(nid);
             nid.hWnd = hwnd;
             nid.uID = IDI_AurmpdICON;
             nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -505,6 +506,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // 创建mpd子进程（带托盘图标后立刻启动；音频输出切换后的重启也用同一个函数）
             if (!StartMpdProcess()) {
                 MessageBox(hwnd, "Failed to start mpd process", "Error", MB_OK | MB_ICONERROR);
+                /* 关键子进程起不来时不要留一个假托盘：移除图标并让窗口创建失败退出。 */
+                Shell_NotifyIcon(NIM_DELETE, &nid);
+                return -1;
             }
             // 创建aurmpd子进程   
             wchar_t command2[MAX_PATH * 2];
@@ -517,6 +521,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             /* 2.0.0: no console window for the server child either */
             if (!CreateProcessW(NULL, command2, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_exeDir[0] ? g_exeDir : NULL, &si, &pi)) {
                 MessageBox(hwnd, "Failed to start aurmpd process", "Error", MB_OK | MB_ICONERROR);
+                Shell_NotifyIcon(NIM_DELETE, &nid);
+                return -1;
             } else {
                 // 保存子进程的句柄
                 hChildProcess_aurmpd = pi.hProcess;
