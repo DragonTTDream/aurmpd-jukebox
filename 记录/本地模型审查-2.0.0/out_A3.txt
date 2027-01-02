@@ -1,0 +1,94 @@
+{
+  "findings": [
+    {
+      "id": "S1",
+      "category": "interaction",
+      "severity": "P1",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "save()",
+      "evidence": "if(/^(\\/|https?:\\/\\/)/.test(relayBase)){...}else{...Messages.message(...t('settings.relayBadBase')...)}；随后仍执行 Messages.message(...t('settings.saved')...) 和 publish appSettings。",
+      "impact": "代流基址校验失败未写入 localStorage，却弹出“已保存”，用户会误以为设置生效。",
+      "fix": "relayBase 非法时 return，不发 success、不发布 appSettings；仅保留红字提示。"
+    },
+    {
+      "id": "S2",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "save()",
+      "evidence": "if(this.state.password!==''){...localStorage.setItem('token', ...); localStorage.setItem('salt', salt)}；密码为空时没有 removeItem('token')/removeItem('salt')。",
+      "impact": "清空密码保存后旧 token/salt 仍保留，应用继续使用旧凭据，存在隐私与状态不一致。",
+      "fix": "else { localStorage.removeItem('token'); localStorage.removeItem('salt'); }，并按空凭据发布新 Subsonic 实例。"
+    },
+    {
+      "id": "S3",
+      "category": "algorithm",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/queueCacheStore.js",
+      "where": "queueCacheRequest()",
+      "evidence": "var online = list.length > 0 && list.every(isCacheableOnlineTrack); if(online){...API.QUEUE_CACHE...} else { var endpoint = queueAddEndpoint(action); ... }",
+      "impact": "在线/本地混合批量入队时整批走旧 /api/queue/add/*，在线曲目不会进入 POST /api/queue/cache 后台缓存流程。",
+      "fix": "按 isCacheableOnlineTrack 拆分：在线批次调用 postQueueCache，本地批次走旧 endpoint；两者分别提交。"
+    },
+    {
+      "id": "S4",
+      "category": "interaction",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "installStateListener()",
+      "evidence": "if(cf===this.state.crossfade && this.state.crossfadePending===null) return; this.setState({crossfade:cf, crossfadePending:null});",
+      "impact": "任意 STATE 广播都会清空 crossfadePending，不校验服务端值是否等于刚点下的 ms/1000，确认状态可能过早消失且显示旧值。",
+      "fix": "仅当 Math.round(cf * 1000) === this.state.crossfadePending 时清空 pending；否则保留等待状态并设超时提示。"
+    },
+    {
+      "id": "S5",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "applyAudioDevice()",
+      "evidence": "if(!this.state.audioCanSet || this.state.audioPending) return; ... sendCommand(EVENTS.MPD_API_SET_AUDIO_DEVICE + ',' + this.state.audioCurrent); audioMessage 中 devices 为空时 current = ''。",
+      "impact": "设备列表为空且 canSet=true 时可发送 SET_AUDIO_DEVICE,，服务端收到空设备 ID，触发无意义错误。",
+      "fix": "增加 if(!this.state.audioCurrent) return; 或在 audioDevices.length===0 时禁用应用按钮。"
+    },
+    {
+      "id": "S6",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "loadPort()/loadCache()/loadLocalLibrary()/loadCapabilities()/loadBookmarks()",
+      "evidence": "多个函数使用 self.setState(...)（如 loadPort 的 fetchPort().then/catch）；componentWillUnmount() 只 clearAutostartTimer、clearAudioTimer、removeStateListener，无 mounted=false。",
+      "impact": "快速卸载设置页后异步回调仍可能 setState，产生 React/Preact 警告并触发对已卸载组件的状态写入。",
+      "fix": "constructor 设 this._mounted=true；componentWillUnmount 置 false；所有 promise 回调中 if(this._mounted) self.setState(...)。"
+    },
+    {
+      "id": "S7",
+      "category": "readability",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/localLibraryStore.js",
+      "where": "fetchDirs() / settings.js render 目录选择器 .dirbrowser-dir-btn",
+      "evidence": "dirs: Array.isArray(p.dirs) ? p.dirs.filter(function(d){return d && typeof d.path==='string';}) : []；渲染处 {d.name} 显示按钮文字。",
+      "impact": "服务端返回 dirs 元素只有 path 无 name 时，目录按钮 title 有路径但可见文字为空/undefined，列表可读性差。",
+      "fix": "normalizeDirs 中 d = {..., name: (typeof d.name==='string' && d.name) ? d.name : basename(d.path)}；渲染用 dir.name || dir.path。"
+    },
+    {
+      "id": "S8",
+      "category": "readability",
+      "severity": "P3",
+      "file": "aurial/src/js/jsx/settings.js",
+      "where": "render() 的 .capabilities-ws",
+      "evidence": "(this.state.capabilities.wsCommands || []).map(function(cmd){...})；对比 endpoints 分支有 (this.state.capabilities.endpoints || []).length === 0 ? capabilitiesEmpty。",
+      "impact": "wsCommands 为空时只显示标题、无空态提示，用户无法判断是接口失败还是服务端未申报 WS 指令。",
+      "fix": "对 wsCommands.length===0 渲染 t('settings.capabilitiesWsEmpty') 或复用 capabilitiesEmpty。"
+    }
+  ],
+  "uncertain": [
+    {
+      "item": "componentDidMount() 中 querySelector('a.item[data-tab=\"settings\"]') 是否总能命中应用主标签，本批代码未包含主导航 DOM 结构，无法证明缺失时的实际 UI 行为。"
+    },
+    {
+      "item": "目录路径、下载目录、代流基址的服务端校验规则不在本批文件中；前端仅做 relayBase 粗校验，无法证明所有非法目录/特殊字符会在 UI 得到合适提示。",
+      "coverage": "审查 settings.js、settingsStore.js、localLibraryStore.js、capabilityStore.js、queueCacheStore.js；重点检查保存校验、异步状态写入、WS 输出合并、交叉淡变确认、队列缓存分流、目录选择器空态；未审样式/CSS 与服务端实现。"
+    }
+  ],
+  "coverage": "审查 settings.js、settingsStore.js、localLibraryStore.js、capabilityStore.js、queueCacheStore.js；重点检查保存校验、异步状态写入、WS 输出合并、交叉淡变确认、队列缓存分流、目录选择器空态；未审样式/CSS 与服务端实现。"
+}

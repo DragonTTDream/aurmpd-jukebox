@@ -1,0 +1,1 @@
+{"model": "strata-swift-iq3xxs-text", "elapsed_s": 103.3, "usage": {"prompt_tokens": 36157, "completion_tokens": 8297, "total_tokens": 44454, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 6767}}, "prompt_chars": 104923, "out_chars": 4030}

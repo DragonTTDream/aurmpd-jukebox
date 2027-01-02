@@ -1,0 +1,90 @@
+{
+  "findings": [
+    {
+      "id": "F1",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "src/http_server.cpp",
+      "where": "callback_http / API_SOURCES POST",
+      "evidence": "API_SOURCES POST: `fopen(sfile, \"wb\")` 后直接 `fwrite(hm->body.buf, 1, hm->body.len, f)`；无 JSON 校验、无大小上限、无原子替换。",
+      "impact": "任意以 `{` 开头的大 body 可写满磁盘；写中断会留下截断的 `.mpd/aurmpd-sources.json`，后续 GET 返回截断 JSON。",
+      "fix": "复用 `parseJsonObjectText` + `kFavoritesMaxBytes` 类限制，并用 `writeTextFileAtomic` 写 `.mpd/aurmpd-sources.json`。"
+    },
+    {
+      "id": "F2",
+      "category": "view/layout",
+      "severity": "P1",
+      "file": "src/queue.cpp",
+      "where": "Queue::updateSonge / cacheMarkStale",
+      "evidence": "`Queue::updateSonge` 对匹配 sid 的条目执行 `m_songQueue.erase(it); addSong(song);`，即移动到末尾；`cacheMarkStale` 调用 `SQ.updateSonge(*s)`。",
+      "impact": "仅更新 stale 标记会重排 SQ 镜像顺序，导致 `GET /api/queue` 顺序和 `queue_write_restart_snapshot` 写出的队列顺序失真。",
+      "fix": "`updateSonge` 应原地替换：`*it = song;`，不要 erase 后 push_back。"
+    },
+    {
+      "id": "F3",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "src/http_server.cpp",
+      "where": "callback_http / API_SOURCES GET",
+      "evidence": "GET 读取文件后 `mg_http_reply(c, 200, \"Content-Type: application/json\\r\\n\", \"%s\", body.c_str());`；`body` 由二进制 `fread` 得到，可含 NUL。",
+      "impact": "POST 未校验写入的二进制/含 NUL 文件会让 GET 响应在 NUL 处截断，前端收到不完整 JSON。",
+      "fix": "GET 前校验/规范化 JSON；回复使用长度形式，避免依赖 `c_str()` 截断。"
+    },
+    {
+      "id": "F4",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/settings_store.c",
+      "where": "read_int_value / read_int_generic",
+      "evidence": "`long v = 0; ... if (v > 4294967295L) ...; v = v * 10 + (long)(s[p] - '0');`，`v` 为 `long`，检查阈值大于 32 位 `long` 最大值。",
+      "impact": "settings 文件中的超大整数可在解析时触发 signed overflow/UB，导致端口或 cache 上限读取异常。",
+      "fix": "使用 `long long` 并在乘法前检查 `v > (LLONG_MAX - digit) / 10`，再转换到 int。"
+    },
+    {
+      "id": "F5",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/http_server.cpp",
+      "where": "parseBody",
+      "evidence": "`std::string json_str = std::string(hm->body.buf,(int) hm->body.len);` 将 `size_t` body 长度强转 `int`。",
+      "impact": "超大请求体时长度溢出为负数，构造 string 行为未定义；多个 POST 端点共用该函数。",
+      "fix": "使用 `std::string(hm->body.buf, hm->body.len)`，并在进入前限制 body 大小。"
+    },
+    {
+      "id": "F6",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/http_server.cpp",
+      "where": "cacheAddLocalToMpd",
+      "evidence": "`cacheAddLocalToMpd` 在调用方持有 `mpd_lock` 时执行 `for (int i = 0; i < 30; ++i) { ... cacheWaitMs(100); }` 轮询 MPD update 完成。",
+      "impact": "worker 线程可持 `mpd_lock` 最长约 3 秒，期间 HTTP 队列读写和 WS 队列同步被串行化阻塞。",
+      "fix": "等待 update 时释放 `mpd_lock`，完成后再重新加锁校验队列状态。"
+    },
+    {
+      "id": "F7",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/http_server.cpp",
+      "where": "downloadHostResolvesDenied / handleDownloadPost",
+      "evidence": "`downloadHostResolvesDenied` 先 `getaddrinfo` 检查 IP，随后 `runCurlDirect` 独立解析 URL；DNS 失败时 `return false` 放行。",
+      "impact": "存在 DNS rebinding/TOCTOU：检查通过后 curl 重新解析可得到内网地址；DNS 失败也直接放行。",
+      "fix": "将已解析 IP 固定传给 curl，或在 curl 层使用同一解析结果并拒绝 DNS 失败。"
+    },
+    {
+      "id": "F8",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/http_server.cpp",
+      "where": "library_refresh_if_needed",
+      "evidence": "`LQ.clear(); if (LQ.getMpdDB()) { s_libJson = LQ.allAlbumToJson(); }`；刷新失败时 `LQ` 为空但 `s_libJson` 保持旧快照。",
+      "impact": "刷新失败后 `GET /api/library` 返回旧专辑列表，而 `POST /api/library` 查询专辑因 `LQ` 为空返回 `[]`，视图状态不一致。",
+      "fix": "刷新失败时同步更新快照为空，或保留旧 `LQ` 不 clear。"
+    }
+  ],
+  "uncertain": [
+    "API_QUEUE_ADD/DEL 是否真正同步 MPD 队列无法从给定代码证明：`SQ.addSong`/`SQ.removeSongBySid` 来自未给出的 `Mpdqueue` 实现，可能内部调用 MPD。",
+    "`addTrackTompd` 对空数组返回 `-1` 且 `ok=true`，`API_QUEUE_ADD_PLAY` 会调用 `SQ.playSid(-1)`；`playSid(-1)` 行为不在本批文件中，无法确定是否故障。",
+    "`cache_request_play_by_sid` 对本地库路径 `local/...` 的缓存命中依赖 `cacheDirPath()` 与 MPD `music_directory` 完全一致；本批代码可证明路径拼接，但运行时 MPD 根目录一致性未给出。"
+  ],
+  "coverage": "检查了 http_server.cpp 的 API 路由方法校验、JSON body 解析、下载任务/SSRF、缓存调度与 MPD 队列交换、本地歌词路径校验、收藏/书签/记账本/设置持久化；检查了 api_paths.h 路由常量；检查了 queue.cpp 的队列镜像增删改查与 JSON 序列化；检查了 settings_store.c 的端口/缓存上限读写与原子替换；检查了 library.cpp 的 MPD 全库快照、缓存哈希过滤与快照搜索；检查了 song.cpp 的字段序列化。未审查 mpd_client.c、proxy.cpp、mpdqueue.cpp、前端文件及未给出的 Mpdqueue/queue_play_logic 实现。"
+}

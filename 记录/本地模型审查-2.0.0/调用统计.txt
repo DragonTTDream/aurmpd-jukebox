@@ -1,0 +1,6 @@
+out_A1b.txt | strata-swift-iq3xxs-text | elapsed=41.0s | prompt_tokens=65389 | completion_tokens=3200 | reasoning_tokens=2417
+out_A1c.txt | strata-swift-iq3xxs-text | elapsed=86.8s | prompt_tokens=65389 | completion_tokens=7000 | reasoning_tokens=5267
+out_A2.txt | strata-swift-iq3xxs-text | elapsed=103.3s | prompt_tokens=36157 | completion_tokens=8297 | reasoning_tokens=6767
+out_A3.txt | strata-swift-iq3xxs-text | elapsed=117.4s | prompt_tokens=20244 | completion_tokens=8489 | reasoning_tokens=6768
+out_B1.txt | strata-swift-iq3xxs-text | elapsed=117.2s | prompt_tokens=62084 | completion_tokens=8635 | reasoning_tokens=6767
+out_B2.txt | strata-swift-iq3xxs-text | elapsed=89.0s | prompt_tokens=32896 | completion_tokens=7435 | reasoning_tokens=6017

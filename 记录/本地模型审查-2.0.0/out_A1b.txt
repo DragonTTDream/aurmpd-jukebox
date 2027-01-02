@@ -1,0 +1,40 @@
+{
+  "findings": [
+    {
+      "id": "NP-01",
+      "category": "view",
+      "severity": "P1",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.mpdstatus",
+      "evidence": "if (current || (mpds.currentsongid != null && mpds.currentsongid >= 0)) { next.playing = current; }",
+      "impact": "当 MPD 已给出有效 currentsongid、但队列尚未刷新/队列中暂时找不到该条目时，current 为 null，本组件会把 playing 强制置空，导致现在播放卡、歌词键、封面/黑胶状态短暂回到“无曲”态；PlaybackBar 对同类抖动采用保留上一首的策略，本组件未对齐。",
+      "fix": "改为与 PlaybackBar 一致：current 为 null 时仅当 mpds.currentsongid == null 或 Number(mpds.currentsongid) < 0 才清空 playing；否则保留 this.state.playing。"
+    },
+    {
+      "id": "NP-02",
+      "category": "perf",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.receive / PlaybackBar.receive",
+      "evidence": "case \"playerEnqueued\": this.fetchQueue(); break; 与 PlaybackBar 中 case \"playerEnqueued\": this.fetchQueue(); break;",
+      "impact": "每次队列更新事件都会触发 NowPlaying 与 PlaybackBar 各自 fetch(API.QUEUE)，同一队列数据被重复请求；队列频繁变化时增加网络、JSON 解析和 setState 开销。",
+      "fix": "将队列拉取集中到单一 store/cache，组件只订阅队列快照；或让 PlaybackBar 复用 NowPlaying 的队列状态，避免同一 playerEnqueued 多次 fetch。"
+    },
+    {
+      "id": "NP-03",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.onLocalLyric",
+      "evidence": "self.applyLyricResult({url: key, lyric: text}); var cur = self.state.lyric; var count = (cur && cur.key === key && cur.raw) ? cur.raw.length : 0;",
+      "impact": "applyLyricResult 内部通过 setState 写入歌词，Preact 的 state 更新不保证同步；紧随其后的 self.state.lyric 可能仍是旧值，成功提示中的歌词行数可能为 0 或上一首行数。",
+      "fix": "让 applyLyricResult 返回落地后的 lyric 对象，或在 onLocalLyric 中自行 parseLrc(text) 后计算 count，不读取异步后的 this.state.lyric。"
+    },
+    {
+      "id": "NP-04",
+      "category": "perf",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.state.lyricCache / applyLyricResult.land",
+      "evidence": "lyricCache: {} 与 cache[key] = result; self.setState({lyricCache: cache});",
+      "impact": "歌词缓存只增不减，缓存对象包含 raw、ktvRaw、tlines 等歌词数据；长时间播放大量

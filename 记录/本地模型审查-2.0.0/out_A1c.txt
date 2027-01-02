@@ -1,0 +1,101 @@
+{
+  "findings": [
+    {
+      "id": "F1",
+      "category": "interaction",
+      "severity": "P1",
+      "file": "src/js/jsx/player.js",
+      "where": "PlayerVolume.onPointerCancel",
+      "evidence": "onPointerCancel(event) { this.drag = false; }",
+      "impact": "指针被系统取消时只清本地 drag，不调用 props.onDragChange(false)；PlaybackBar 的 this.volDrag 会长期为 true，后续 mpdstatus 音量广播被 !this.volDrag 条件吞掉，音量显示/校准卡住。",
+      "fix": "在 onPointerCancel 中同样调用 this.props.onDragChange(false)，与 onPointerUp 保持一致。"
+    },
+    {
+      "id": "F2",
+      "category": "view",
+      "severity": "P1",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "render / lyricOk",
+      "evidence": "var lyricOk = !!(lyric && lyric.status === 'ok' && lyric.key === playingKey && lyric.raw.length > 0);",
+      "impact": "无播放曲目时 playingKey 为空串；粘贴歌词后 lyric.key 也为空串，lyricOk 可为 true，歌词面板会显示无曲目的歌词行，空态被歌词内容覆盖。",
+      "fix": "lyricOk 增加 playing != null 条件，例如 playing != null && lyric.key === playingKey。"
+    },
+    {
+      "id": "F3",
+      "category": "interaction",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "onLocalLyric",
+      "evidence": "self.applyLyricResult({url: key, lyric: text}); var cur = self.state.lyric; var count = (cur && cur.key === key && cur.raw) ? cur.raw.length : 0;",
+      "impact": "applyLyricResult 通过 setState 写入歌词，Preact 的 state 更新不是同步可读；成功提示里的 count 很可能读取旧 state，显示 0 条歌词。",
+      "fix": "让 applyLyricResult 返回解析后的 lyric 对象，或在本地解析成功后直接用 parsed.lines.length 发提示，不读 this.state.lyric。"
+    },
+    {
+      "id": "F4",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "fetchQueue",
+      "evidence": ".catch(error => { if (reqId !== this._queueReq) return; console.error('request error:', error.message); });",
+      "impact": "队列请求失败只写 console，不发布 message 事件；用户看不到队列刷新失败，界面可能停留在旧队列。",
+      "fix": "catch 中通过 this.props.events.publish 发送带 t('errors.httpFailed') 的错误提示，并保留 reqId 守卫。"
+    },
+    {
+      "id": "F5",
+      "category": "interaction",
+      "severity": "P2",
+      "file": "src/js/jsx/player.js",
+      "where": "Player.receive / playerEnqueue",
+      "evidence": "else if (Array.isArray(event.data.tracks)) { this.enqueue(event.data.action, event.data.tracks); }",
+      "impact": "enqueue 支持单条 object，但 receive 只接受 Array.isArray(tracks)；单条 object 入队事件会被静默忽略。",
+      "fix": "改为 if (Array.isArray(event.data.tracks) || (event.data.tracks && typeof event.data.tracks === 'object')) this.enqueue(...)。"
+    },
+    {
+      "id": "F6",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/js/jsx/player.js",
+      "where": "Player.enqueue",
+      "evidence": "if (!('url' in list[j])) list[j].url = this.props.subsonic.getStreamUrl(list[j]);",
+      "impact": "未检查 this.props.subsonic 是否存在；Subsonic 未配置时入队会抛 TypeError，队列操作失败且无用户反馈。",
+      "fix": "调用前判断 this.props.subsonic && typeof this.props.subsonic.getStreamUrl === 'function'，缺失时跳过在线 URL 补全并给出错误提示。"
+    },
+    {
+      "id": "F7",
+      "category": "interaction",
+      "severity": "P2",
+      "file": "src/js/jsx/player.js",
+      "where": "PlayerProgress.mpdstatus",
+      "evidence": "if (!this.drag) this.setState(next); else this.setState({totalTime: totalTime, songId: next.songId, playerProgress: percent});",
+      "impact": "拖动期间若 mpdstatus 不含 currentsongid，next.songId 为 undefined，会被写入 state，导致 seekable() 变 false，拖动中进度条失去跳转能力。",
+      "fix": "拖动分支只在 next.songId !== undefined 时更新 songId，例如 songId: next.songId === undefined ? cur.songId : next.songId。"
+    },
+    {
+      "id": "F8",
+      "category": "interaction",
+      "severity": "P2",
+      "file": "src/js/jsx/player.js",
+      "where": "Player.volume",
+      "evidence": "sendCommand(EVENTS.MPD_API_SET_VOLUME+','+Math.floor(volume).toString()+' ')",
+      "impact": "音量命令末尾带空格，命令字符串不是干净的 volume,<0-100>；若后端按精确字符串解析，可能产生多余参数或解析失败。",
+      "fix": "去掉末尾空格：sendCommand(EVENTS.MPD_API_SET_VOLUME + ',' + Math.floor(volume));"
+    },
+    {
+      "id": "F9",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "onApplyPaste",
+      "evidence": "var key = uriOf(this.state.playing); ... this.setState({lyric: { key: key, status: 'ok', raw: parsed.lines, ... }});",
+      "impact": "无播放曲目时 key 为空串，粘贴歌词仍写入 state.lyric；与 lyricOk 的空键匹配叠加，会形成无曲目的歌词状态。",
+      "fix": "无 playing 时禁用应用按钮，或在 onApplyPaste 开头 if (!this.state.playing) return。"
+    },
+    {
+      "id": "F10",
+      "category": "layout",
+      "severity": "P2",
+      "file": "src/css/default.css",
+      "where": ".ui6-np-cover[data-cover=\"0\"] .ui6-vinyl",
+      "evidence": ".ui6-np-cover[data-cover=\"0\"] .ui6-vinyl { width: var(--ui6-vinyl-size, 220px); height: var(--ui6-vinyl-size, 220px); }",
+      "impact": "手机断点下 .ui6-np-cover 使用 min(220px, 64vw)，但无封面黑胶内部仍固定 220px；窄屏封面盒小于 220px 时黑胶会溢出封面盒，破坏居中/裁切。",
+     

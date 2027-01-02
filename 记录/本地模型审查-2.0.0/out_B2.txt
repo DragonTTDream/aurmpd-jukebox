@@ -1,0 +1,90 @@
+{
+  "findings": [
+    {
+      "id": "F1",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "src/mpd_client.c",
+      "where": "callback_mpd",
+      "evidence": "mpd_unlock(); if(n > 0){ mg_ws_send(c, mpd.buf, n, WEBSOCKET_OP_TEXT); }",
+      "impact": "解锁后共享 mpd.buf 可被 1Hz 轮询线程覆盖，WS 回复与命令应答错位/损坏。",
+      "fix": "在锁内把 mpd.buf 复制到局部 buffer，解锁后发送局部 buffer。"
+    },
+    {
+      "id": "F2",
+      "category": "algorithm",
+      "severity": "P1",
+      "file": "src/mpd_client.c",
+      "where": "callback_mpd / MPD_API_GET_BROWSE",
+      "evidence": "uint_buf = strtoul(strtok(NULL, \",\"), NULL, 10); ... mpd_put_browse(mpd.buf, get_arg2(p_charbuf), uint_buf);",
+      "impact": "GET_BROWSE 把第二字段当 offset、把第二逗号后内容当 path，browse 路径/分页解析错位。",
+      "fix": "path 取 get_arg1(p_charbuf)，offset 取第三字段；避免 get_arg2 作为 path。"
+    },
+    {
+      "id": "F3",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/mpd_client.c",
+      "where": "callback_mpd / MPD_API_GET_BROWSE",
+      "evidence": "p_charbuf = strdup(wm->data.buf); if(strcmp(strtok(p_charbuf, \",\"), \"MPD_API_GET_BROWSE\"))",
+      "impact": "strdup 返回 NULL 时 strtok(NULL) 触发未定义行为，内存压力下可崩溃。",
+      "fix": "所有 strdup 后检查 NULL；失败走 out_browse 并返回错误。"
+    },
+    {
+      "id": "F4",
+      "category": "algorithm",
+      "severity": "P2",
+      "file": "src/mpd_client.c",
+      "where": "callback_mpd / MPD_API_SEND_MESSAGE",
+      "evidence": "strtok(p_charbuf, \",\"); token = strtok(NULL, \",\"); mpd_run_send_message(mpd.conn, p_charbuf, token);",
+      "impact": "message 含逗号时只发送第一个逗号前片段，消息被截断。",
+      "fix": "channel 后剩余整段作为 message，不再对 message strtok。"
+    },
+    {
+      "id": "F5",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/mpd_client.c",
+      "where": "mpd_api_set_audio_device",
+      "evidence": "qsaved = ... audio_queue_save(); if (audio_conf_set_device(...) != 0) return audio_err(...);",
+      "impact": "写 mpd.conf 失败后队列快照文件残留，后续任意重连会意外恢复旧队列。",
+      "fix": "audio_conf_set_device 或写 restart-request 失败时 remove(AUDIO_QUEUE_FILE)。"
+    },
+    {
+      "id": "F6",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/mpd_client.c",
+      "where": "callback_mpd / MPD_API_SET_VOLUME",
+      "evidence": "sscanf(wm->data.buf, \"MPD_API_SET_VOLUME,%ud\", &uint_buf)",
+      "impact": "%ud 不是标准 scanf 转换，解析行为不可移植，音量设置可能失效。",
+      "fix": "改为 \"MPD_API_SET_VOLUME,%u\"。"
+    },
+    {
+      "id": "F7",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/winmain.c",
+      "where": "WndProc / WM_CREATE",
+      "evidence": "if (!StartMpdProcess()) { MessageBox(...); } ... if (!CreateProcessW(... command2 ...)) { MessageBox(...); }",
+      "impact": "mpd/aurmpd 启动失败后托盘仍驻留，用户看到图标但服务不可用。",
+      "fix": "关键子进程启动失败后 DestroyWindow(hwnd) 或退出消息循环。"
+    },
+    {
+      "id": "F8",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "src/winmain.c",
+      "where": "WndProc / WM_CREATE",
+      "evidence": "NOTIFYICONDATA nid; nid.cbSize = sizeof(NOTIFYICONDATA); nid.hWnd = hwnd; nid.uID = IDI_AurmpdICON;",
+      "impact": "nid 未整体清零，uVersion、dwInfoTip 等字段可能为栈垃圾，托盘注册/提示不稳定。",
+      "fix": "使用 NOTIFYICONDATA nid = {0}; 并设置 nid.cbSize = sizeof(nid)。"
+    }
+  ],
+  "uncertain": [
+    "RETURN_ERROR_AND_RECOVER 宏定义不在本批文件中，无法确认其是否在所有调用点都正确收尾 MPD 响应。",
+    "audio_conf_set_device、audio_device_check、queue_sync_from_mpd、cache_poll_tick 等外部函数实现未给出，无法审查其内部协议/线程安全。",
+    "winmain.c 的命名管道 CLOSE 协议依赖 aurmpd.exe 侧实现，本批文件无法证明其可靠性。"
+  ],
+  "coverage": "审查 mpd_client.c 的 MPD 命令解析、共享连接锁、WS 回复、browse/search/queue/playlist JSON、音频设备重启与队列保存恢复；审查 winmain.c 的托盘启动、子进程 Job 生命周期、mpd.conf 生成、端口读取、开机自启注册表与重启请求处理。"
+}

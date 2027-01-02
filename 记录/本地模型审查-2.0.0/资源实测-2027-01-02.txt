@@ -1,0 +1,14 @@
+时间：2027-01-02（生产 192.168.1.12，Windows）
+进程（PowerShell Get-Process WorkingSet64 / PrivateMemorySize64 / Threads）：
+  aurmpd   PID 5804  WS=2.2MB  Priv=3.6MB  Threads=4  CPU累计=38.9s
+  mpd      PID 1404  WS=10.0MB Priv=12.8MB Threads=9  CPU累计=216.7s
+  winaurmpd PID 4752 WS=2.0MB  Priv=1.4MB  Threads=1  CPU累计=0.1s
+5 秒空闲 CPU 增量（同一时刻实测）：
+  aurmpd 0.02s/5s = 0.4% ; mpd 0s = 0% ; winaurmpd 0s = 0%
+静态资源（HTTP 下载实测）：
+  /index.js 497,626 B 82ms
+  /css/default.css 78,373 B 23ms
+  /api/queue 6,196 B 13ms
+  /semantic.min.css 404（不是实际引用 URL，未计入）
+前端预览：1440x900 与 390x844 全绿；390 下现在播放卡 cover 220x220 居中、无横向溢出。
+本地模型：llama-swap 127.0.0.1:1234，strata-swift-iq3xxs-text，inference lane 串行，未卸载；审查期间 MemAvailable 从 ~4.7GB 降到 ~3.5GB（模型自身驻留），结束后 4.1GB。

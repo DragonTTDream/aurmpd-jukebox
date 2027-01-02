@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "id": "NP-001",
+      "category": "view",
+      "severity": "P1",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.receive / applyLyricResult",
+      "evidence": "case \"lxOnlineMeta\": ... this.setState({ lxmeta: event.data, lyric: { key: String(event.data && event.data.url ? event.data.url : ''), status: 'loading', ... } });",
+      "impact": "任意在线取链元数据都会把当前歌词面板强制切到 loading；如果 lxOnlineMeta 的 url 与当前 playing 的 url 不一致（例如上一首/队列抖动/多源返回），用户会看到“歌词加载中”覆盖原本可用歌词，且没有超时/回退，面板长期停在 loading。",
+      "fix": "lxOnlineMeta 只在 event.data.url === uriOf(this.state.playing) 时设置 lyric loading；否则只更新 lxmeta，不覆盖 lyric。"
+    },
+    {
+      "id": "NP-002",
+      "category": "interaction",
+      "severity": "P1",
+      "file": "src/js/jsx/nowplaying.js",
+      "where": "NowPlaying.onLocalLyric",
+      "evidence": "fetchLocalLyric(path).then(function (text) { self.applyLyricResult({url: key, lyric: text}); ... }, function (err) { ... self.setState({lyric: { key: key, status: 'none', ... message: t('lyric.localNone', {error: detail})}}); });",
+      "impact": "本地歌词请求失败后只把 lyric.status 设为 'none'，没有把 lyric.key 与当前 playingKey 对齐的失败态保护；若请求期间切歌，旧请求失败回调仍会覆盖新歌词状态，导致当前歌曲显示上一首的“本地歌词不存在/错误”。",
+      "fix": "成功/失败回调都先检查 self.state.playing 的 uriOf(self.state.playing) === key；不匹配则丢弃回调。"
+    },
+    {
+      "id": "NP-00

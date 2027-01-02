@@ -1,0 +1,90 @@
+{
+  "findings": [
+    {
+      "id": "F1",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "aurial/src/js/jsx/libbrowse.js",
+      "where": "LibraryBrowse.receive",
+      "evidence": "browse 回包只按 `if (!this.state.loading && !this.state.loadingMore) return;` 归属，`merged = off > 0 ? ... : entries`，不校验请求 path。",
+      "impact": "切目录/返回上级后，旧目录的 browse 回包会写入当前 path，导致列表显示上一目录内容。",
+      "fix": "为每次 load 记录 requestPath/requestSeq，receive 中只接受与当前 path 且 seq 匹配的回包。"
+    },
+    {
+      "id": "F2",
+      "category": "algorithm",
+      "severity": "P1",
+      "file": "aurial/src/js/jsx/libbrowse.js",
+      "where": "LibraryBrowse.runSearch / receive",
+      "evidence": "`runSearch` 递增 `this.searchSeq`，但 `receive` 中 `if (!this.state.searching) return;` 后直接 `setState({searchResults: results...})`，未校验 seq/term。",
+      "impact": "连续输入触发多次搜索时，旧搜索回包可覆盖新搜索结果，显示错误关键词的结果。",
+      "fix": "runSearch 保存当前 seq/term，receive 仅处理 `msg.seq === this.searchSeq` 且 term 匹配的回包。"
+    },
+    {
+      "id": "F3",
+      "category": "robustness",
+      "severity": "P1",
+      "file": "aurial/src/js/jsx/queue.js",
+      "where": "PlayerQueue.onMpdMessage",
+      "evidence": "`if (m.type === EVENTS.UPDATE_URL) { ... if (m.ok === true) { ... } return; }`，没有处理 `m.ok === false`。",
+      "impact": "服务端返回 update_url 失败时，行标记停留在 refetching，用户看不到失败状态。",
+      "fix": "对 `m.ok !== true` 调用 markFailure/markStale('failed'|'manual') 并更新 staleNote。"
+    },
+    {
+      "id": "F4",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/queue.js",
+      "where": "PlayerQueue.receive",
+      "evidence": "`case \"playerEnqueued\": fetch(API.QUEUE)... .then((data) => { this.setState({queue: list}); ... })`，无请求序号/取消机制。",
+      "impact": "队列连续变化时，旧 /api/queue 响应可覆盖新队列，出现短暂旧队列。",
+      "fix": "为 playerEnqueued fetch 增加 seq，仅应用最新 seq 的响应；卸载时忽略后续 setState。"
+    },
+    {
+      "id": "F5",
+      "category": "readability",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/queue.js",
+      "where": "PlayerQueue.toggleFav",
+      "evidence": "`toggleFavorite(item, folder).then(function (ok) { if (!ok) self.setState({dlError: t('fav.failed')}); });`",
+      "impact": "收藏失败被写入 `dlError`，在队列卡中显示为下载失败区域，语义误导。",
+      "fix": "新增 favError 状态/提示区，收藏失败不要复用 download 错误字段。"
+    },
+    {
+      "id": "F6",
+      "category": "robustness",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/queue.js",
+      "where": "PlayerQueue.toggleFav",
+      "evidence": "`toggleFavorite(item, folder).then(function (ok) { ... });` 无 `.catch`。",
+      "impact": "toggleFavorite 若 reject，会产生未捕获 Promise rejection，收藏失败无 UI 反馈。",
+      "fix": "补 `.catch`，设置收藏错误提示并避免未捕获拒绝。"
+    },
+    {
+      "id": "F7",
+      "category": "readability",
+      "severity": "P2",
+      "file": "aurial/src/js/jsx/libbrowse.js",
+      "where": "LibraryBrowse.render / makeRows",
+      "evidence": "目录行 `<span className=\"ui6-browse-dir-text\">{entry.raw.dir}</span>`，歌单行 `{entry.raw.plist}`，均显示完整路径。",
+      "impact": "深层目录/长路径在 390px 宽度下易溢出或挤压操作区，用户难以识别当前层级名称。",
+      "fix": "目录/歌单显示 `baseName(entry.raw.dir)` 或 `baseName(entry.raw.plist)`，完整路径放 title。"
+    },
+    {
+      "id": "F8",
+      "category": "algorithm",
+      "severity": "P3",
+      "file": "aurial/src/js/jsx/libbrowse.js",
+      "where": "LibraryBrowse.render",
+      "evidence": "`if (entries[c].kind === 'directory') dirs++; else if (entries[c].kind === 'song') songs++;`，playlist 不计入计数。",
+      "impact": "目录含歌单时，`browse.count` 只统计文件夹和歌曲，计数与可见行数不一致。",
+      "fix": "增加 playlists 计数并更新 `browse.count` 文案/参数，或明确文案只统计文件夹/歌曲。"
+    }
+  ],
+  "uncertain": [
+    "libsearch.js 的 receive 也存在无请求序号的搜索竞态，模式与 libbrowse 搜索相同，但本批已选 libbrowse 搜索竞态作为代表。",
+    "queue.js 的 downloadQueue 在组件卸载后仍可能 setState，Preact 下通常静默，是否构成实际故障取决于运行时版本。",
+    "api.js 中 QUEUE_ADD/QUEUE_REPLACE 的尾斜杠是否与后端路由完全匹配，需要 queueCacheStore.js 实际拼接方式才能证明。"
+  ],
+  "coverage": "检查了 libbrowse.js、libsearch.js、queue.js、api.js、wsProtocol.js、i18n.js；重点覆盖浏览分页/搜索防抖与竞态、WS 回包归属、队列刷新与 stale 重取、收藏/下载错误提示、路径显示、i18n 键与占位符。"
+}
